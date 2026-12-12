@@ -14,7 +14,8 @@
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
   - Real-time 3D spring-damper **breast & booty jiggle physics** (`SEC_L/R_Full_Breast`, `MH_L/R_Butt`, `BM_pelvisRear`) and **male genital rig posing** (`MH_C_PenisBase..Tip`).
   - Dynamic **FaceEngine facial expressions** (eye-gaze, eyelids, mouth/jaw, oral mouth-lock) and **native GTA 6 VOFX voice audio**.
-  - **Scene Orbit & POV Camera** (`Game`, `Free Orbit`, `Jason POV`, `Mandy POV`, `Cinematic Close-Up`).
+  - **Scene Orbit & POV Camera** (`Game`, `Free Orbit`, `Jason POV`, `Mandy POV`, `Cinematic Close-Up`) with non-invasive raw mouse sharing (compatible with both LARP and VODKA's aiming thread).
+  - **Whole-Scene Positioning & Clean HUD:** Move, lift, and rotate both actors together cleanly out of furniture/walls on controller (`RB` + sticks/D-Pad) or keyboard (`Numpad`), plus a **Scene Status Notifications** toggle in **Mod Settings → Intimacy** for a clean HUD.
   - **Atomic outfit stripping & restoration** — strips actors cleanly for scenes and restores every worn piece atomically on exit.
   - **2 Included Drop-In `.panim` Animation Packs (19 Positions):**
     - `mandy_bedroom_core` — 11 positions (Standing Kiss & Foreplay, Kneeling Oral, Missionary Slow/Fast, Mating Press, Cowgirl, Reverse Cowgirl, Doggystyle Slow/Fast, Spooning, Standing Face-to-Face)
@@ -51,10 +52,10 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 
 ### Option 1: Via BBC Mod Manager (Recommended)
 
-1. Download **`BBC-Mod-Manager.exe`** from **[fxceless/bbc-mods Releases](https://github.com/fxceless/bbc-mods/releases)**.
-2. Select your **LARP or VODKA** folder and click **Install** (this installs the universal DLL loader, VISF, and both `.panim` animation packs automatically).
-3. Open the **Mods** tab → **VISF (VI Sex Framework — WIP)** → turn on **Intimacy Framework** (and apply the **1-click Mandy Areola Patch** right on the same tab).
-4. Click **Play**. *(If you have other mods enabled and hit any glitches, try disabling other mods while using VISF.)*
+1. Download **`BBC-Mod-Manager.exe`** (`v0.3.15+`) from **[fxceless/bbc-mods Releases](https://github.com/fxceless/bbc-mods/releases)**.
+2. In Step 1, pick **LARP** or **VODKA** (BBC Mod Manager auto-detects both and lets you switch in 1 click) and click **Install** — this installs the universal DLL loader, VISF, and both `.panim` animation packs into the exact layout for LARP or VODKA automatically.
+3. Open the **Mods** tab → **VISF (VI Sex Framework — WIP)** → turn on **Intimacy Framework** (and apply the **1-click Mandy Areola Patch** right on the same tab — auto-detects your GTA 6 folder from `game-dir.txt` on LARP or `launcher-config.json` on VODKA).
+4. Click **Play** (or **Open VODKA** on VODKA to launch `vodka-launcher.exe`). *(If you have other mods enabled and hit any glitches, try disabling other mods while using VISF.)*
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
@@ -83,7 +84,9 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 | Cycle Undress Level | `F9` | `LB + Y` |
 | Adjust Erection Angle | `Numpad 1/3` | — |
 | Hide Scene Status Notifications | **Mod Settings → Intimacy → Scene Status Notifications** | **Mod Settings → Intimacy → Scene Status Notifications** |
-| End Scene Cleanly | `F10` or `Backspace` | `LB + B` |
+| End Scene Cleanly | `Backspace` (recommended on VODKA) or `F10` | `LB + B` |
+
+> **VODKA note:** VODKA binds `F7` (First Person) and `F10` (Overlay) natively — use the native in-game prompt/modal to start scenes and **`Backspace`** (or controller **`LB + B`**) to exit cleanly on VODKA.
 
 ---
 
