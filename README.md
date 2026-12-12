@@ -8,7 +8,7 @@
 
 ---
 
-## Current Features (v0.1.1-wip)
+## Current Features (v0.1.2-wip)
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
@@ -26,7 +26,7 @@
   - Injects **Mandy** natively into Jason's **Contacts** and **WhatUp!** apps with native typing indicator, reply, and `Text_Alert` chime.
   - **Mode A (Away From Home):** Spawns Mandy outside her Key Lento house with a GPS route; drive over to pick her up — she joins Jason's native `CPedGroup` companion AI, boards and rides in vehicles naturally, and follows you home.
   - **Mode B (At Jason's Crib):** Mandy walks right up the stairs to your deck/house in ~5 seconds via native navmesh.
-  - **Native Safehouse Prompts:** On foot at any safehouse near Mandy, press **`Y` / `E`** (*Spend Time With Mandy*) or **`X` / `G`** (*Send Mandy Home*). Prompts automatically hide inside vehicles so `Y` exits cars cleanly.
+  - **Native Safehouse Prompts:** On foot at any safehouse near Mandy, press the displayed native prompt key/button (e.g. **`F` / `E` / `Y`** for *Spend Time With Mandy*, **`B` / `MOUSE3` / `X`** for *Send Mandy Home* — respects any custom `controls.ini`, Xbox, or DualSense layout automatically). Prompts hide inside vehicles so `F`/`Y` exits cars cleanly.
 
 ---
 
@@ -58,8 +58,8 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.1-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.1-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
+1. Download **`VISF-v0.1.2-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.2-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
 3. Run **`Mandy-Areola-Patcher.exe`** once to add Mandy's matching chest areolas (see above).
 4. Launch GTA 6, open **Pause Menu → Mod Settings → Intimacy**, and toggle **Intimacy Framework** ON (or set `intimacy.enabled=1` in `mods.ini`).
 
@@ -69,8 +69,8 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |
-| Start with Mandy at Safehouse | `E` | `Y` (on foot near Mandy) |
-| Send Mandy Home | `G` | `X` (on foot near Mandy) |
+| Start with Mandy at Safehouse | Prompt key (`F` / `E` per `controls.ini`) | `Y` (on foot near Mandy) |
+| Send Mandy Home | Prompt key (`B` / `MOUSE3` per `controls.ini`) | `X` (on foot near Mandy) |
 | Accept Mandy after *Pipework* Sink | Native Choice Modal / `F7` | Native Choice Modal |
 | Quick Replay Trigger (nearby Mandy/NPC) | `F8` | `LB + D-Pad Up` |
 | Next / Previous Animation Stage | `]` / `[` or `PgUp` / `PgDn` | `LB + D-Pad Right / Left` |

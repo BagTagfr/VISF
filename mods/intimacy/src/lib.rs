@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_E, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_G, VK_NEXT, VK_NUMPAD0, VK_NUMPAD1,
-    VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_4,
-    VK_OEM_6, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_SHIFT,
+    GetAsyncKeyState, VK_BACK, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_NEXT, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2,
+    VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_4, VK_OEM_6,
+    VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -486,14 +486,10 @@ fn tick_frame() {
     let Ok(mut pad) = PAD.lock() else { return };
     pad.poll();
 
-    let e_pressed = keys.pressed(VK_E as i32);
-    let g_pressed = keys.pressed(VK_G as i32);
     let (crib_primary, crib_secondary) = if !active && bootycall::crib_prompts_visible() {
-        (
-            e_pressed || pad.pressed(gamepad::BTN_Y),
-            g_pressed || pad.pressed(gamepad::BTN_X),
-        )
+        prompt::poll_triggered()
     } else {
+        prompt::reset_trigger_latches();
         (false, false)
     };
     bootycall::tick_frame(crib_primary, crib_secondary);

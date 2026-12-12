@@ -126,6 +126,7 @@ impl PadState {
     }
 
     /// True on the frame `btn` transitions from up -> down with neither shoulder modifier (`LB`/`RB`) held.
+    #[allow(dead_code)]
     #[inline]
     pub fn pressed(&self, btn: u16) -> bool {
         self.connected

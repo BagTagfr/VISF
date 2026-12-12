@@ -1,8 +1,12 @@
 //! Native GTA 6 bottom-right `CUiPrompt` interaction button prompts for Mandy's crib hangout
-//! (`"Spend Time With Mandy"` `[Y / E]` and `"Send Mandy Home"` `[X / G]`).
+//! (`"Spend Time With Mandy"` on `INPUT_CONTEXT_Y` and `"Send Mandy Home"` on `INPUT_CONTEXT_X`).
 //!
 //! Uses GTA 6's exact native `CPromptSystem` (`0x09E2_5800`) + `CUiPrompt` (`0xD00` bytes allocated via
 //! `rage::operator new` `0x04F9_7130`), zero external overlays and zero `scrThread` dependency.
+//! Input activation is read directly from each prompt's own `CStandardPromptMode` (`[prompt + 0xC40]`),
+//! updated every frame by GTA 6's `CPromptSystem` (`0x14042D460` -> `0x14042D5D0` -> `0x14042D670`) from
+//! live `CControl` state — so whatever keycap or controller button GTA 6 displays (custom `controls.ini`
+//! `F`/`E`/`B`/`MOUSE3`, default keyboard, Xbox, or PlayStation DualSense) works natively.
 //! Disjoint unique IDs (`0xBEBE_5201..0xBEBE_5202`) avoid any collision with vanilla prompts or `mod-burglary`.
 
 use std::ffi::CString;
@@ -71,6 +75,12 @@ const PROMPT_ID_SEND_HOME: u64 = 0x0000_0000_BEBE_5202;
 const UIPROMPT_SIZE: usize = 0xD00;
 const UIPROMPT_TEXT_OFF: usize = 0xB50;
 const UIPROMPT_DIRTY_OFF: usize = 0x124;
+/// `CUiPrompt::m_mode` (`CStandardPromptMode*`), stored by `CUiPrompt::SetMode` (`0x14050AD72`).
+const UIPROMPT_MODE_OFF: usize = 0xC40;
+/// `CStandardPromptMode::m_controlBits` (`u8`, bit 0 = control 0 pressed in `CControl`, set by `0x14042D744`).
+const STD_MODE_PRESSED_BITS_OFF: usize = 0x10;
+/// `CStandardPromptMode::m_progress` (`f32`, set to `1.0` on press by `0x14042D5B2`).
+const STD_MODE_PROGRESS_OFF: usize = 0x14;
 const FLAG_VISIBLE: u32 = 0;
 const FLAG_SCRIPT: u32 = 1;
 const FLAG_IGNORE_DISABLED_CONTROL: u32 = 61;
@@ -84,6 +94,10 @@ struct AlignedPromptParams {
 struct PromptSlot {
     ptr: usize,
     visible: bool,
+    prev_pressed: bool,
+    /// Requires observing the bound control released at least once after becoming visible so holding
+    /// `F`/`Y` to exit a vehicle near Mandy never accidentally fires the prompt on frame 1.
+    armed_release: bool,
     last_text: String,
 }
 
@@ -99,8 +113,20 @@ impl PromptManager {
             init_attempted: false,
             prologues_ok: false,
             slots: [
-                PromptSlot { ptr: 0, visible: false, last_text: String::new() },
-                PromptSlot { ptr: 0, visible: false, last_text: String::new() },
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                },
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                },
             ],
         }
     }
@@ -294,6 +320,8 @@ fn apply_slot(base: usize, slot: &mut PromptSlot, text: Option<&str>) {
                     set_prompt_enabled(base, slot.ptr, true);
                 }
                 slot.visible = true;
+                slot.prev_pressed = false;
+                slot.armed_release = false;
             }
         }
         _ => {
@@ -303,7 +331,75 @@ fn apply_slot(base: usize, slot: &mut PromptSlot, text: Option<&str>) {
                     set_prompt_flag(base, slot.ptr, FLAG_VISIBLE, false);
                 }
                 slot.visible = false;
+                slot.prev_pressed = false;
+                slot.armed_release = false;
             }
+        }
+    }
+}
+
+#[inline]
+fn step_slot_latch(prev_pressed: &mut bool, armed_release: &mut bool, down: bool) -> bool {
+    if !*armed_release {
+        if !down {
+            *armed_release = true;
+        }
+        *prev_pressed = down;
+        return false;
+    }
+    let edge = down && !*prev_pressed;
+    *prev_pressed = down;
+    edge
+}
+
+fn poll_slot_triggered(slot: &mut PromptSlot, label: &str) -> bool {
+    if !slot.visible || !is_valid_ptr(slot.ptr) {
+        slot.prev_pressed = false;
+        slot.armed_release = false;
+        return false;
+    }
+    let Some(mode) = (unsafe { rd::<usize>(slot.ptr + UIPROMPT_MODE_OFF) }) else {
+        return false;
+    };
+    if !is_valid_ptr(mode) {
+        return false;
+    }
+    let bits = unsafe { rd::<u8>(mode + STD_MODE_PRESSED_BITS_OFF) }.unwrap_or(0);
+    let progress = unsafe { rd::<f32>(mode + STD_MODE_PROGRESS_OFF) }.unwrap_or(0.0);
+    let down = (bits & 1) != 0 || progress > 0.5;
+    let triggered = step_slot_latch(&mut slot.prev_pressed, &mut slot.armed_release, down);
+    if triggered {
+        tracing::info!(
+            "intimacy::prompt: native CUiPrompt '{label}' triggered (slot={:#x}, mode={mode:#x}, bits={bits:#x}, progress={progress:.2})",
+            slot.ptr
+        );
+    }
+    triggered
+}
+
+/// Polls GTA 6's native `CStandardPromptMode` input state for both registered crib prompts.
+/// Returns `(primary_triggered, secondary_triggered)` on a clean rising edge after release.
+pub fn poll_triggered() -> (bool, bool) {
+    if !READY.load(Ordering::Acquire) {
+        return (false, false);
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return (false, false);
+    };
+    let primary = poll_slot_triggered(&mut mgr.slots[0], "Spend Time With Mandy");
+    let secondary = poll_slot_triggered(&mut mgr.slots[1], "Send Mandy Home");
+    (primary, secondary)
+}
+
+/// Clears trigger edge latches while prompts are inactive/occluded so stale presses never fire later.
+pub fn reset_trigger_latches() {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut mgr) = PROMPTS.try_lock() {
+        for slot in &mut mgr.slots {
+            slot.prev_pressed = false;
+            slot.armed_release = false;
         }
     }
 }
@@ -348,5 +444,23 @@ mod tests {
         assert_ne!(PROMPT_ID_SPEND_TIME, PROMPT_ID_SEND_HOME);
         assert!(PROMPT_ID_SPEND_TIME > 0xBEBE_5000);
         assert!(PROMPT_ID_SEND_HOME > 0xBEBE_5000);
+    }
+
+    #[test]
+    fn prompt_latch_requires_release_before_firing_rising_edge() {
+        let mut prev = false;
+        let mut armed = false;
+        // Button already held when prompt first appears (e.g. exiting car with F/Y) -> must not fire.
+        assert!(!step_slot_latch(&mut prev, &mut armed, true));
+        assert!(!armed);
+        assert!(!step_slot_latch(&mut prev, &mut armed, true));
+        // Release arms the latch.
+        assert!(!step_slot_latch(&mut prev, &mut armed, false));
+        assert!(armed);
+        // Next fresh press fires once, held frame does not re-fire.
+        assert!(step_slot_latch(&mut prev, &mut armed, true));
+        assert!(!step_slot_latch(&mut prev, &mut armed, true));
+        assert!(!step_slot_latch(&mut prev, &mut armed, false));
+        assert!(step_slot_latch(&mut prev, &mut armed, true));
     }
 }
