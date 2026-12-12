@@ -179,6 +179,58 @@ const TXT_ESCORT_REPLY: u32 = 0xBEBE_5363;
 const TXT_ESCORT_RESP_AGAIN: u32 = 0xBEBE_5364;
 const RAW_ESCORT_JASON_MSG: &CStr = c"Saw your Fappages ad — I'm ready to book tonight.";
 const RAW_ESCORT_RESP_AGAIN: &CStr = c"Book again / head over?";
+const RAW_PESTER_JASON_MSG: &CStr = c"Hey! Saw we matched on Pester — let's link up!";
+const RAW_PESTER_RESP_AGAIN: &CStr = c"Still down to hang out?";
+const PESTER_CHAT_OFFSET: i32 = 1000;
+
+struct ActivePartnerInfo {
+    display_name: &'static str,
+    name_label_hash: u32,
+    portrait_tex_id: u64,
+    chat_opening_cstr: &'static CStr,
+    chat_resp_cstr: &'static CStr,
+    chat_jason_cstr: &'static CStr,
+    chat_reply_crib_cstr: &'static CStr,
+    chat_reply_spot_cstr: &'static CStr,
+    chat_resp_again_cstr: &'static CStr,
+    companion_spec: crate::bootycall::CompanionSpec,
+}
+
+fn active_partner_info(slot_idx: i32) -> Option<ActivePartnerInfo> {
+    if slot_idx >= 0 && (slot_idx as usize) < crate::fappages::AD_COUNT {
+        let idx = slot_idx as usize;
+        let ad = &crate::fappages::FAPPAGES_ADS[idx];
+        return Some(ActivePartnerInfo {
+            display_name: ad.display_name,
+            name_label_hash: ad.name_label_hash(idx),
+            portrait_tex_id: ad.portrait_tex_id,
+            chat_opening_cstr: ad.chat_opening_cstr,
+            chat_resp_cstr: ad.chat_resp_cstr,
+            chat_jason_cstr: RAW_ESCORT_JASON_MSG,
+            chat_reply_crib_cstr: ad.chat_reply_crib_cstr,
+            chat_reply_spot_cstr: ad.chat_reply_club_cstr,
+            chat_resp_again_cstr: RAW_ESCORT_RESP_AGAIN,
+            companion_spec: ad.to_companion_spec(idx),
+        });
+    }
+    if slot_idx >= PESTER_CHAT_OFFSET && ((slot_idx - PESTER_CHAT_OFFSET) as usize) < crate::pester::PROFILE_COUNT {
+        let idx = (slot_idx - PESTER_CHAT_OFFSET) as usize;
+        let p = &crate::pester::PESTER_PROFILES[idx];
+        return Some(ActivePartnerInfo {
+            display_name: p.display_name,
+            name_label_hash: p.name_label_hash(idx),
+            portrait_tex_id: p.portrait_tex_id,
+            chat_opening_cstr: p.chat_opening_cstr,
+            chat_resp_cstr: p.chat_resp_cstr,
+            chat_jason_cstr: RAW_PESTER_JASON_MSG,
+            chat_reply_crib_cstr: p.chat_reply_crib_cstr,
+            chat_reply_spot_cstr: p.chat_reply_spot_cstr,
+            chat_resp_again_cstr: RAW_PESTER_RESP_AGAIN,
+            companion_spec: p.to_companion_spec(idx),
+        });
+    }
+    None
+}
 
 // `rage::parMember` ABI constants verified in `game_scarlett_master.exe` & `sixm-client/src/phone_ui.rs`
 const PAR_TYPE_BOOL: u8 = 0x00;
@@ -278,6 +330,7 @@ pub fn is_bootycall_enabled() -> bool {
 pub fn set_enabled(on: bool) {
     BOOTYCALL_ENABLED.store(on, Ordering::Relaxed);
     crate::fappages::set_enabled(on);
+    crate::pester::set_enabled(on);
     if !on {
         MANDY_CHAT_OPEN.store(false, Ordering::Release);
         UNLOCKED_CACHED.store(false, Ordering::Release);
@@ -307,7 +360,15 @@ pub fn take_companion_invite_accepted() -> Option<crate::bootycall::CompanionSpe
 
 #[inline]
 fn is_escort_chat_active() -> bool {
-    ACTIVE_ESCORT_IDX.load(Ordering::Acquire) >= 0 && crate::fappages::should_expose_fappages()
+    let idx = ACTIVE_ESCORT_IDX.load(Ordering::Acquire);
+    if idx >= PESTER_CHAT_OFFSET {
+        ((idx - PESTER_CHAT_OFFSET) as usize) < crate::pester::PROFILE_COUNT
+            && crate::pester::should_expose_pester()
+    } else if idx >= 0 {
+        (idx as usize) < crate::fappages::AD_COUNT && crate::fappages::should_expose_fappages()
+    } else {
+        false
+    }
 }
 
 /// Restores Mandy's stock header/avatar/sender fields in `ROOT_DATA` after an escort booking chat closes.
@@ -377,6 +438,57 @@ pub fn open_escort_booking_chat(ad_idx: usize) {
     tracing::info!(
         "intimacy/phone: opened Fappages WhatUp! booking chat for '{}' (idx={idx}, near_crib={near_crib}, exit_news_ok={ok})",
         ad.display_name
+    );
+}
+
+/// Opens a live native WhatUp! chatroom for a matched Pester date (`profile_idx`, free meetup!).
+pub fn open_pester_match_chat(profile_idx: usize) {
+    let idx = profile_idx.min(crate::pester::PROFILE_COUNT - 1);
+    let p = &crate::pester::PESTER_PROFILES[idx];
+    let name_hash = p.name_label_hash(idx);
+    let near_crib = local_player_ped()
+        .and_then(crate::rva::entity_world_pos)
+        .is_some_and(|pos| crate::bootycall::select_spawn_mode(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+    let reply_cstr = if near_crib { p.chat_reply_crib_cstr } else { p.chat_reply_spot_cstr };
+
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_OPENING, Some(p.chat_opening_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_RESP, Some(p.chat_resp_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_JASON_MSG, Some(RAW_PESTER_JASON_MSG));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_REPLY, Some(reply_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_RESP_AGAIN, Some(RAW_PESTER_RESP_AGAIN));
+
+    ACTIVE_ESCORT_IDX.store(PESTER_CHAT_OFFSET + idx as i32, Ordering::Release);
+    CHAT_STATE.store(ChatState::ReadyToInvite as u8, Ordering::Release);
+    TYPING_DONE_AT_MS.store(0, Ordering::Release);
+    ENTERED_CHAT_FROM_CONTACTS.store(false, Ordering::Release);
+    MANDY_CHAT_OPEN.store(true, Ordering::Release);
+    LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
+
+    unsafe {
+        let root = &mut *ROOT_DATA.get();
+        root.chat.header_label = name_hash;
+        root.chat.icon_tex_id = p.portrait_tex_id;
+        root.chat.group_member_count = 0;
+        root.chat.conversation_view_is_typing = 0;
+        root.chat.accept_prompt_label = TXT_PROMPT_SEND;
+        root.chat.accept_prompt_visibility = 1;
+        root.chat.back_prompt_label = TXT_PROMPT_BACK;
+        root.chat.enable_inputs = 1;
+        for m in root.msgs.iter_mut() {
+            m.sender_name = name_hash;
+            m.sender_tex_id = p.portrait_tex_id;
+        }
+    }
+
+    // Verified in `phone_launcher` (`9645f8a2a96c09f2.zmt`): `app_dating` links `exit_app` back
+    // to `app_homescreen_view`, so hop cleanly: `exit_app` -> `to_app_text_messenger` -> `to_text_messenger_chatroom`!
+    let ok = request_cellphone_transition(TRANS_EXIT_APP);
+    PENDING_TRANSITION_AT_MS.store(crate::now_ms().saturating_add(220), Ordering::Release);
+    PENDING_TRANSITION_HASH.store(TRANS_TO_APP_TEXT_MESSENGER, Ordering::Release);
+    PENDING_TRANSITION2_HASH.store(TRANS_TO_TEXT_MESSENGER_CHATROOM, Ordering::Release);
+    tracing::info!(
+        "intimacy/phone: opened Pester WhatUp! chat for '{}' (idx={idx}, near_crib={near_crib}, exit_dating_ok={ok})",
+        p.display_name
     );
 }
 
@@ -1638,10 +1750,9 @@ fn sync_chat_header_props(is_typing: bool, accept_visible: bool) {
     let escort_idx = ACTIVE_ESCORT_IDX.load(Ordering::Acquire);
     unsafe {
         let root = &mut *ROOT_DATA.get();
-        if escort_idx >= 0 && (escort_idx as usize) < crate::fappages::AD_COUNT {
-            let ad = &crate::fappages::FAPPAGES_ADS[escort_idx as usize];
-            root.chat.header_label = ad.name_label_hash(escort_idx as usize);
-            root.chat.icon_tex_id = ad.portrait_tex_id;
+        if let Some(partner) = active_partner_info(escort_idx) {
+            root.chat.header_label = partner.name_label_hash;
+            root.chat.icon_tex_id = partner.portrait_tex_id;
         } else {
             root.chat.header_label = HASH_LABEL_MANDY;
             let mandy_tex = MANDY_AVATAR_TEX_ID.load(Ordering::Acquire);
@@ -1668,6 +1779,9 @@ pub unsafe extern "win64" fn hook_ui_datamodel_path_canonicalize(path_ptr: usize
         unsafe { f(path_ptr) };
     }
     if unsafe { crate::fappages::maybe_redirect_news_path(path_ptr) } {
+        return;
+    }
+    if unsafe { crate::pester::maybe_redirect_dating_path(path_ptr) } {
         return;
     }
     let chat_allowed = should_expose_mandy() || is_escort_chat_active();
@@ -1775,25 +1889,24 @@ unsafe fn populate_mandy_chatroom(b: usize, creator: usize, container: usize) {
 
     let state = ChatState::from_u8(CHAT_STATE.load(Ordering::Acquire));
     let escort_idx = ACTIVE_ESCORT_IDX.load(Ordering::Acquire);
-    let escort_ad = (escort_idx >= 0 && (escort_idx as usize) < crate::fappages::AD_COUNT)
-        .then(|| &crate::fappages::FAPPAGES_ADS[escort_idx as usize]);
+    let partner = active_partner_info(escort_idx);
     let (lbl_open, raw_open, lbl_resp, raw_resp, lbl_jason, raw_jason, lbl_reply, raw_reply, lbl_again, raw_again) =
-        if let Some(ad) = escort_ad {
+        if let Some(p) = partner {
             let near_crib = local_player_ped()
                 .and_then(crate::rva::entity_world_pos)
-                .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
-            let reply_cstr = if near_crib { ad.chat_reply_crib_cstr } else { ad.chat_reply_club_cstr };
+                .is_some_and(|pos| crate::bootycall::select_spawn_mode(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+            let reply_cstr = if near_crib { p.chat_reply_crib_cstr } else { p.chat_reply_spot_cstr };
             (
                 TXT_ESCORT_OPENING,
-                ad.chat_opening_cstr.as_ptr(),
+                p.chat_opening_cstr.as_ptr(),
                 TXT_ESCORT_RESP,
-                RAW_ESCORT_JASON_MSG.as_ptr(),
+                p.chat_resp_cstr.as_ptr(),
                 TXT_ESCORT_JASON_MSG,
-                RAW_ESCORT_JASON_MSG.as_ptr(),
+                p.chat_jason_cstr.as_ptr(),
                 TXT_ESCORT_REPLY,
                 reply_cstr.as_ptr(),
                 TXT_ESCORT_RESP_AGAIN,
-                RAW_ESCORT_RESP_AGAIN.as_ptr(),
+                p.chat_resp_again_cstr.as_ptr(),
             )
         } else {
             (
@@ -1977,13 +2090,16 @@ pub unsafe extern "win64" fn hook_ui_item_creator_full_refresh(
     // Run vanilla population first so all stock home tiles/contacts/conversations populate cleanly at indices `0..N`
     let ret = call_orig();
 
-    // Inject native Fappages tile at the end of Jason's phone home screen (`UiHomeScreenApp._homeScreenDynamicAppList`)
+    // Inject native Fappages & Pester tiles at the end of Jason's phone home screen (`UiHomeScreenApp._homeScreenDynamicAppList`)
     if root_hash == crate::fappages::HASH_UI_HOMESCREEN_APP
         && prop_hash == crate::fappages::HASH_HOMESCREEN_DYNAMIC_APP_LIST
     {
         if let Some(container) = unsafe { query_target_container(b, target_ui_obj) } {
             IN_REFRESH_HOOK.with(|c| c.set(true));
-            unsafe { crate::fappages::inject_homescreen_tile(b, creator, container) };
+            unsafe {
+                crate::fappages::inject_homescreen_tile(b, creator, container);
+                crate::pester::inject_homescreen_tile(b, creator, container);
+            }
             IN_REFRESH_HOOK.with(|c| c.set(false));
         }
         return ret;
@@ -2228,11 +2344,12 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
         return;
     };
 
-    // Route home screen Fappages tile + Backpage feed/article events cleanly before Mandy's classifier.
+    // Route home screen Fappages & Pester tile + app events cleanly before Mandy's classifier.
     let chat_open = MANDY_CHAT_OPEN.load(Ordering::Acquire);
-    if !chat_open || crate::fappages::is_open() {
+    if !chat_open || crate::fappages::is_open() || crate::pester::is_open() {
         IN_EVENT_HOOK.with(|c| c.set(true));
-        let handled = crate::fappages::handle_cellphone_event(ev.event_hash, ev.hash_param);
+        let handled = crate::fappages::handle_cellphone_event(ev.event_hash, ev.hash_param)
+            || crate::pester::handle_cellphone_event(ev.event_hash, ev.hash_param);
         IN_EVENT_HOOK.with(|c| c.set(false));
         if handled {
             return;
@@ -2473,16 +2590,14 @@ pub fn tick() {
             } else {
                 ACTIVE_ESCORT_IDX.load(Ordering::Acquire)
             };
-            if escort_idx >= 0 && (escort_idx as usize) < crate::fappages::AD_COUNT {
-                let idx = escort_idx as usize;
-                let ad = &crate::fappages::FAPPAGES_ADS[idx];
+            if let Some(partner) = active_partner_info(escort_idx) {
                 if let Ok(mut slot) = PENDING_COMPANION_INVITE.lock() {
-                    *slot = Some(ad.to_companion_spec(idx));
+                    *slot = Some(partner.companion_spec);
                 }
                 let near_crib = local_player_ped()
                     .and_then(crate::rva::entity_world_pos)
                     .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
-                let reply_cstr = if near_crib { ad.chat_reply_crib_cstr } else { ad.chat_reply_club_cstr };
+                let reply_cstr = if near_crib { partner.chat_reply_crib_cstr } else { partner.chat_reply_spot_cstr };
                 bbc_mods::pause_entries::set_label(TXT_ESCORT_REPLY, Some(reply_cstr));
                 unsafe {
                     let root = &mut *ROOT_DATA.get();
@@ -2499,8 +2614,9 @@ pub fn tick() {
                     notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CHAT, HASH_CONVERSATION_VIEW_DATA_LIST]);
                 }
                 tracing::info!(
-                    "intimacy/phone: Fappages escort '{}' replied (Text_Alert played, companion queued)!",
-                    ad.display_name
+                    "intimacy/phone: partner '{}' replied (Text_Alert played, companion queued, rate=${})!",
+                    partner.display_name,
+                    partner.companion_spec.rate_usd
                 );
             } else {
                 BOOTYCALL_INVITE_PENDING.store(true, Ordering::Release);

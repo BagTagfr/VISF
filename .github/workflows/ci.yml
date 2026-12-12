@@ -20,3 +20,5 @@ jobs:
         run: cargo build --manifest-path payload/Cargo.toml
       - name: Test Mandy Areola Patcher
         run: cargo test --manifest-path tools/mandy-areola-patcher/Cargo.toml
+      - name: Test Pester UI Art Patcher
+        run: cargo test --manifest-path tools/pester-ui-patcher/Cargo.toml

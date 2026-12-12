@@ -27,6 +27,7 @@ mod math;
 mod mouse;
 mod native_ui;
 mod pack;
+mod pester;
 mod phone;
 mod prompt;
 mod rva;
@@ -505,6 +506,7 @@ fn tick_frame() {
 
     phone::tick();
     fappages::tick();
+    pester::tick();
 
     // Validate live actors while scene is running.
     let (active, speed, actor0, actor1) = {
@@ -549,7 +551,8 @@ fn tick_frame() {
     pad.poll();
 
     let fappages_book_visible = !active && fappages::wants_book_prompt();
-    if fappages_book_visible {
+    let pester_match_visible = !active && pester::wants_match_message_prompt();
+    if fappages_book_visible || pester_match_visible {
         let prompt_fired = prompt::poll_phone_book_triggered();
         let any_held = pad.held(gamepad::BTN_A)
             || pad.held(gamepad::BTN_Y)
@@ -563,8 +566,10 @@ fn tick_frame() {
             || keys.pressed(VK_SPACE as i32)
             || keys.pressed(VK_E as i32)
             || keys.pressed(VK_F as i32);
-        if fappages::step_book_input(now, any_held, any_pressed, prompt_fired) {
+        if fappages_book_visible && fappages::step_book_input(now, any_held, any_pressed, prompt_fired) {
             fappages::on_book_prompt_triggered();
+        } else if pester_match_visible && pester::step_match_message_input(now, any_held, any_pressed, prompt_fired) {
+            pester::on_match_message_triggered();
         }
     } else {
         prompt::reset_phone_book_latch();
@@ -1331,6 +1336,7 @@ pub fn install(base: usize) {
     native_ui::register_labels();
     phone::register_labels();
     fappages::register_labels();
+    pester::register_labels();
     let pack_count = packs().lock().map(|g| g.len()).unwrap_or(0);
     mouse::start();
     register_switches();
@@ -1339,10 +1345,11 @@ pub fn install(base: usize) {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "<none>".into());
     tracing::info!(
-        "intimacy: {placed}/{total_hooks} hooks placed ({pack_count} animation pack(s) ready, enabled={}, phone={}, fappages={}, ini={ini_display})",
+        "intimacy: {placed}/{total_hooks} hooks placed ({pack_count} animation pack(s) ready, enabled={}, phone={}, fappages={}, pester={}, ini={ini_display})",
         is_enabled(),
         phone::enabled(),
         fappages::is_enabled(),
+        pester::is_enabled(),
     );
 }
 

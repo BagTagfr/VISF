@@ -1,5 +1,16 @@
 # VISF Changelog
 
+## v0.1.6-wip (2026-12-12)
+- **NEW — Pester (Native GTA 6 Dating App / Tinder Parody, `app_dating` / `UiDatingApp`):**
+  - Injects a native **`Pester`** app tile & home screen banner (`Pester`) onto Jason's smartphone home screen alongside **Fappages** (`app_news`) and **Mandy Bootycall** (`WhatUp!`), with full keyboard, mouse, and controller support and zero savegame mutation.
+  - Features a curated roster of **20 Vice City women** (17 diverse Vice City Gym & Workout women + 3 Ocean Beach bikini women — *Valeria, Imani, Kira, Chloe, Brianna, Camila, Bailey, Kat, Andy, Priya, Mei, Elena, Nia, Sofia, Gabriela, Skylar, Tasha, Zoe, Monique, Aanya*) with custom photorealistic `512×1024` Vice City profile portraits, bios, gym/beach occupations, and verified real Vice City pickup locations (*Ajax Gym, Venus Fitness, Zenith Gym, Dynamix Fitness, Ocean Beach*).
+  - Native swipe deck (`SCRN_App_Dating_Main`): pressing **Dislike** keeps everyone in the roster and loops smoothly around (`(cur + 1) % 20`) so a misclick never loses anyone; pressing **Like** transitions natively via `to_dating_app_match` (`0x2540_5B31`) into GTA 6's **"IT'S A MATCH!"** screen (`SCRN_App_Dating_Match`) displaying Jason's avatar (`CONTACT_JASON`) alongside her photo, with a native **`Message <Name> on WhatUp!`** `CUiPrompt`.
+  - Free (`$0`) WhatUp! meetup handoff dispatches her real 3D in-game ped (`model_key` + gym/beach `outfit_id`) to meet at her Vice City gym/beach or walk up to Jason's crib, complete with exact skin-tone-matched nipples, areolas, and whitelisted `FEM_GENITALS`.
+- **NEW — Custom 128×128 Phone Home Screen Icons + 1-Click `Pester-UI-Patcher.exe`:**
+  - Replaced stock placeholder home screen icons with custom glossy circular iFruit-style icons for both **Pester** (coral/pink Tinder flame in unused `APP_ICON_CRYPTO` `0x59F8_0CD8_5776_D231` slot) and **Fappages** (neon magenta/violet `"FP"` + heart in unused `APP_ICON_GROUP_MESSENGER` `0x13F9_A5AA_F101_67D0` slot, also used for Fappages listing/article badges).
+  - Added pure-Rust **`Pester-UI-Patcher.exe`** (plus 1-click integration in **BBC Mod Manager v0.3.16**): patches ONLY 22 unused dedicated-chunk slots in `data\ttdb\ui\ttdb_ui.ttpf` in ~0.4 seconds with automatic `.bbc-orig` backup and 1-click Restore (zero copyrighted Rockstar files redistributed).
+- **Live-verified in-game** on **VODKA** (`36/36 hooks placed`, both custom Pester & Fappages home screen icons rendering cleanly, all 20 AI Pester portraits, native swipe deck with infinite Dislike wrap, Match screen, free WhatUp! handoff, 3D ped arrival, and full safehouse intimacy scene).
+
 ## v0.1.5-wip (2026-12-12)
 - **NEW — Fappages (Native Backpages-Parody Smartphone App):**
   - Injects a native **`Fappages`** app tile onto Jason's smartphone home screen (with native `Fappages` app name pill on `TXT_AppName` / `GRD_AppName` via `UIDataModel::PushPropertyToTarget`, full KB+M & controller support, zero savegame mutation).

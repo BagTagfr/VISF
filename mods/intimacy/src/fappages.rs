@@ -3,7 +3,8 @@
 //! Zero savegame mutation, zero external textures, zero fake UI overlays:
 //! - Injects a native `"Fappages"` app tile onto Jason's smartphone home screen
 //!   (`UiHomeScreenApp._homeScreenDynamicAppList` -> `app_tile`, `_cellphoneAppId = 0x4641_5050`,
-//!   native `APP_ICON_DATING` `0xA846_CC4A_AF2D_03F0` from `ttdb_ui.ttpf`) via the proven
+//!   custom `"FP"` icon `0x13F9_A5AA_F101_67D0` packed into unused `APP_ICON_GROUP_MESSENGER`
+//!   slot in `ttdb_ui.ttpf`) via the proven
 //!   `fwuiUIItemCreatorConversion::OnFullRefresh` (`0x14100C570`) + `CreateAndInsertUIItem` (`0x141998390`) hook.
 //! - Uses GTA 6's native `app_news` (`to_app_news = 0xC2B1_577A`) — zero splash screen and zero hardcoded
 //!   news logos — as an authentic classic mobile Backpage (`m.backpage.com`) classifieds feed:
@@ -55,8 +56,8 @@ pub const CLUB_NINE1NINE_POS: Vec3 = Vec3::new(-669.54, 472.70, 4.91);
 // Verified Native TiledTextureId Hashes (`GTA 6\data\ttdb\ui\ttdb_ui.ttpf`, MurmurHash3_x64 ns=2)
 // =================================================================================================
 
-const TEX_APP_ICON_DATING: u64 = 0xA846_CC4A_AF2D_03F0; // 128x128 BC7 `APP_ICON_DATING`
-const TEX_APP_ICON_DATING_SMALL: u64 = 0x60E2_6F65_10AE_41BF; // 64x64 `APP_ICON_DATING_SMALL`
+const TEX_APP_ICON_FAPPAGES: u64 = 0x13F9_A5AA_F101_67D0; // 128x128 custom Vice City "FP" + heart icon (unused `APP_ICON_GROUP_MESSENGER` slot)
+const TEX_APP_ICON_DATING_SMALL: u64 = TEX_APP_ICON_FAPPAGES; // use custom "FP" badge inside Fappages listings/articles too
 const TEX_CONTACT_VICKI: u64 = 0x9FA9_6A34_6534_3C0D; // 128x128 `CONTACT_VICKI`
 const TEX_CONTACT_NICOLE: u64 = 0xB6F5_7F01_60FD_16FC; // 128x128 `CONTACT_NICOLE`
 
@@ -481,6 +482,7 @@ static PAIR_HS_SHOW_SUB: AtomicU32 = AtomicU32::new(0);
 static LOGGED_BANNER_PUSHES: AtomicU32 = AtomicU32::new(0);
 
 static TILE_FOCUSED: AtomicBool = AtomicBool::new(false);
+static CUSTOM_BANNER_LABEL: AtomicU32 = AtomicU32::new(0);
 static VIEW_STATE: AtomicU8 = AtomicU8::new(FappagesView::Closed as u8);
 static FOCUSED_AD_IDX: AtomicI32 = AtomicI32::new(0);
 static ACTIVE_AD_IDX: AtomicI32 = AtomicI32::new(0);
@@ -1002,7 +1004,7 @@ static ROOT_DATA: SyncCell<FappagesRootData> = SyncCell::new(FappagesRootData {
     home_tile: HomeTileData {
         cellphone_app_id: FAPPAGES_APP_ID,
         is_app_enabled: 1,
-        app_tiled_tex_id: TEX_APP_ICON_DATING,
+        app_tiled_tex_id: TEX_APP_ICON_FAPPAGES,
         notification_visible: 1,
         trigger_pulse_anim: 0,
         _pad: [0; 6],
@@ -1151,6 +1153,11 @@ pub fn should_expose_fappages() -> bool {
 }
 
 #[inline]
+pub fn clear_tile_focus() {
+    TILE_FOCUSED.store(false, Ordering::Release);
+}
+
+#[inline]
 pub fn is_open() -> bool {
     VIEW_STATE.load(Ordering::Acquire) != FappagesView::Closed as u8
 }
@@ -1172,7 +1179,9 @@ pub fn pump_prompt_script_thread_locked() {
         crate::prompt::set_phone_book_prompt(Some(&lbl));
         FAPPAGES_PROMPT_SHOWN.store(true, Ordering::Release);
     } else if FAPPAGES_PROMPT_SHOWN.swap(false, Ordering::AcqRel) {
-        crate::prompt::set_phone_book_prompt(None);
+        if !crate::pester::wants_match_message_prompt() {
+            crate::prompt::set_phone_book_prompt(None);
+        }
     }
 }
 
@@ -1596,11 +1605,32 @@ fn refresh_homescreen_banner() {
     notify_datamodel_property(&[HASH_UI_HOMESCREEN_APP, HASH_FOCUSED_APP_LABEL]);
 }
 
+/// Sets or clears the native home screen `TXT_AppName` / `GRD_AppName` banner override shared by
+/// our injected custom phone apps (Fappages & Pester). Passing `Some(label_hash)` displays that
+/// localized app name; passing `None` immediately restores Rockstar's real `UiHomeScreenApp` state.
+pub fn set_custom_home_banner(label_hash: Option<u32>) {
+    match label_hash {
+        Some(h) => {
+            CUSTOM_BANNER_LABEL.store(h, Ordering::Release);
+            unsafe {
+                (*HOME_BANNER_DATA.get()).focused_app_label = h;
+                (*HOME_BANNER_DATA.get()).show_app_name = 1;
+            }
+            refresh_homescreen_banner();
+        }
+        None => {
+            if CUSTOM_BANNER_LABEL.swap(0, Ordering::AcqRel) != 0 {
+                refresh_homescreen_banner();
+            }
+        }
+    }
+}
+
 /// Detour of `UIDataModel::PushPropertyToTarget` (`0x14100AE30`).
-/// While our Fappages home screen tile is focused (`TILE_FOCUSED == true`), substitutes our real
-/// `CParDataModelProperty` stand-ins (`"Fappages"` / `true`) for `UiHomeScreenApp._appHomeScreenFocusedAppLabel`
-/// and `UiHomeScreenApp._showAppName` without ever mutating Rockstar's GC script heap or redirecting
-/// any vanilla `SCRN_HomeScreen` bindings.
+/// While a custom home screen tile (Fappages or Pester) is focused (`CUSTOM_BANNER_LABEL != 0`),
+/// substitutes our real `CParDataModelProperty` stand-ins (`"Fappages"` / `"Pester"` / `true`) for
+/// `UiHomeScreenApp._appHomeScreenFocusedAppLabel` and `UiHomeScreenApp._showAppName` without ever
+/// mutating Rockstar's GC script heap or redirecting any vanilla `SCRN_HomeScreen` bindings.
 pub unsafe extern "win64" fn hook_ui_datamodel_push_prop(
     group_count: u32,
     groups: usize,
@@ -1610,22 +1640,24 @@ pub unsafe extern "win64" fn hook_ui_datamodel_push_prop(
     target_p1: u32,
 ) {
     let mut effective_prop = source_prop;
-    if TILE_FOCUSED.load(Ordering::Acquire)
+    let banner_lbl = CUSTOM_BANNER_LABEL.load(Ordering::Acquire);
+    if banner_lbl != 0
         && BANNER_PROPS_READY.load(Ordering::Acquire)
         && is_valid_ptr(source_pair as usize)
     {
         let pair = unsafe { *source_pair };
         if pair[0] == HASH_UI_HOMESCREEN_APP {
             if pair[1] == PAIR_HS_LABEL_SUB.load(Ordering::Acquire) {
+                unsafe { (*HOME_BANNER_DATA.get()).focused_app_label = banner_lbl };
                 effective_prop = BANNER_LABEL_PROP.get() as usize;
-                if LOGGED_BANNER_PUSHES.fetch_add(1, Ordering::Relaxed) < 8 {
+                if LOGGED_BANNER_PUSHES.fetch_add(1, Ordering::Relaxed) < 12 {
                     tracing::info!(
-                        "intimacy/fappages: pushed native TXT_AppName -> 'Fappages' (target={target_p0:#010x}:{target_p1:#010x})"
+                        "intimacy/fappages: pushed native TXT_AppName -> {banner_lbl:#010x} (target={target_p0:#010x}:{target_p1:#010x})"
                     );
                 }
             } else if pair[1] == PAIR_HS_SHOW_SUB.load(Ordering::Acquire) {
                 effective_prop = BANNER_SHOW_PROP.get() as usize;
-                if LOGGED_BANNER_PUSHES.fetch_add(1, Ordering::Relaxed) < 8 {
+                if LOGGED_BANNER_PUSHES.fetch_add(1, Ordering::Relaxed) < 12 {
                     tracing::info!(
                         "intimacy/fappages: pushed native GRD_AppName.Visible -> true (target={target_p0:#010x}:{target_p1:#010x})"
                     );
@@ -1820,16 +1852,17 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
     if view == FappagesView::Closed as u8 {
         if event_hash == EV_TYPE_ITEM_FOCUSED {
             if hash_param == FAPPAGES_APP_ID {
+                crate::pester::clear_tile_focus();
                 TILE_FOCUSED.store(true, Ordering::Release);
-                refresh_homescreen_banner();
+                set_custom_home_banner(Some(TXT_FAPPAGES_APP_NAME));
                 tracing::info!("intimacy/fappages: home screen tile focused (Fappages) -> refreshing native app name banner");
                 // Swallow so Rockstar's 10-app home screen script does not blank out `_appHomeScreenFocusedAppLabel`
-                // or hide `_showAppName` for our injected 11th tile (index 10).
+                // or hide `_showAppName` for our injected custom tiles.
                 return true;
             } else if TILE_FOCUSED.swap(false, Ordering::AcqRel) {
-                // Immediately restore Rockstar's real `UiHomeScreenApp` label/visibility even if focus moved
-                // back to the same vanilla tile that was focused before Fappages (e.g. Settings).
-                refresh_homescreen_banner();
+                if hash_param != crate::pester::PESTER_APP_ID {
+                    set_custom_home_banner(None);
+                }
             }
             return false;
         }
@@ -1841,6 +1874,7 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
         if (is_launch && TILE_FOCUSED.load(Ordering::Acquire)) || is_direct_click {
             if ensure_registered_ui_thread() {
                 TILE_FOCUSED.store(false, Ordering::Release);
+                set_custom_home_banner(None);
                 FOCUSED_AD_IDX.store(0, Ordering::Release);
                 load_ad_into_details(0);
                 apply_stock_news_overrides(true);
@@ -1941,7 +1975,9 @@ pub fn tick() {
 
     // If the player pocketed the phone, clear stale home tile focus & restore vanilla News labels.
     if !is_cellphone_active() {
-        TILE_FOCUSED.store(false, Ordering::Release);
+        if TILE_FOCUSED.swap(false, Ordering::AcqRel) {
+            set_custom_home_banner(None);
+        }
         if is_open() {
             close_fappages_state();
         }

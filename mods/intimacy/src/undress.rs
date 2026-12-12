@@ -1709,7 +1709,8 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
         let undress_work = HAS_WORK.load(Ordering::Acquire);
         let bootycall_work = crate::bootycall::has_script_work();
         let fappages_prompt_work = crate::fappages::has_prompt_work();
-        if undress_work || bootycall_work || fappages_prompt_work {
+        let pester_prompt_work = crate::pester::has_prompt_work();
+        if undress_work || bootycall_work || fappages_prompt_work || pester_prompt_work {
             let entered = IN_HOOK.with(|f| {
                 if f.get() {
                     false
@@ -1727,6 +1728,9 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
                 }
                 if fappages_prompt_work {
                     crate::fappages::pump_prompt_script_thread_locked();
+                }
+                if pester_prompt_work {
+                    crate::pester::pump_prompt_script_thread_locked();
                 }
                 IN_HOOK.with(|f| f.set(false));
             }
