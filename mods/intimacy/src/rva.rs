@@ -1,0 +1,2675 @@
+#![allow(dead_code)]
+//! Verified RVAs, prologue byte checks, safe title memory reads, ped-pool iteration,
+//! and model-record resolution for `game_scarlett_master.exe` (Xbox Series X 1.0.2.1).
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::math::{Vec3, unpack_world_pos};
+
+pub static BASE: AtomicUsize = AtomicUsize::new(0);
+static SPEECH_API_VERIFIED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn speech_api_verified() -> bool {
+    SPEECH_API_VERIFIED.load(Ordering::Acquire)
+}
+
+// --- Verified detours (zero conflict with first-person, classic-mode, undress, swap) ---
+/// `crSkeleton::Update(crSkeleton*)` (`0x144DA4DB0`).
+pub const RVA_CR_SKELETON_UPDATE: usize = 0x04DA_4DB0;
+pub const ENTRY_CR_SKELETON_UPDATE: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28];
+
+/// `crSkeleton::PoseAndUpdateFused(crSkeleton*, crFrameData*, u16*)` (`0x144DA5740`).
+/// Main per-frame ped animation worker entry (`0x142BB4390` & `0x1448AB3F0`) that writes BOTH
+/// local (`pose_buf + slot*0x30`) and object (`pose_buf + N*0x30 + 0x30 + slot*0x30`) transforms.
+pub const RVA_CR_SKELETON_POSE_UPDATE: usize = 0x04DA_5740;
+pub const ENTRY_CR_SKELETON_POSE_UPDATE: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
+/// `crExpressions::ProcessAll(crExpressions*, crFrameProxy*, expr_ctx*, scratch*, u32, usize)` (`0x14011B580`).
+/// Evaluates Rockstar's `FaceEngine` facial rig expressions & GPU `MorphShape` weights from `crFrame`
+/// (`[frame_proxy + 0x08] = crSkeleton*`, `[frame_proxy + 0x20] = crFrame*`).
+pub const RVA_CR_EXPR_PROCESS_ALL: usize = 0x0011_B580;
+pub const ENTRY_CR_EXPR_PROCESS_ALL: &[u8] = &[
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x78,
+];
+
+/// `crSkeleton::ComputeUnremappedBoneObjectTransform(crSkeleton*, Transform48* out, i32 bone_idx)` (`0x144DA5AE0`).
+pub const RVA_COMPUTE_BONE_OBJ: usize = 0x04DA_5AE0;
+pub const ENTRY_COMPUTE_BONE_OBJ: &[u8] = &[0x56, 0x57, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00];
+
+/// `smhGroomInstance::UpdateBBox(groom, out_bbox, skel, lod, expand)` (`0x144EDDD90`).
+/// Sole per-frame updater of `groom[+0x60..+0x6B]` (packed FP16 quantization AABB used by
+/// `smh_pose_0CS_UpdatePosePosition` and `smh_draw_64CS_VisHair`).
+pub const RVA_SMH_UPDATE_BBOX: usize = 0x04ED_DD90;
+pub const ENTRY_SMH_UPDATE_BBOX: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00];
+
+/// `smhGroomInstance::PackBBox(groom, min_vec4, max_vec4)` (`0x144EDE010`).
+pub const RVA_SMH_PACK_BBOX: usize = 0x04ED_E010;
+pub const ENTRY_SMH_PACK_BBOX: &[u8] =
+    &[0xC5, 0xF8, 0x28, 0x02, 0xC5, 0xE8, 0x57, 0xD2, 0xC4, 0xC1, 0x78, 0x28, 0x08];
+
+/// `smhGroom::ComputeSkinnedBBox(out_bbox, asset, skel, out_sec, out_scale, has_extra)` (`0x144EDE150`).
+pub const RVA_SMH_COMPUTE_BBOX: usize = 0x04ED_E150;
+pub const ENTRY_SMH_COMPUTE_BBOX: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
+/// `camManager::PropagateFrame(camFrame*)` (`0x140F51CB0`).
+/// (`first-person` patches the call site at `0x00C6_CB20`, NOT this function's entry.)
+pub const RVA_PROPAGATE_FRAME: usize = 0x00F5_1CB0;
+pub const ENTRY_PROPAGATE_FRAME: &[u8] = &[0x56, 0x57, 0x48, 0x81, 0xEC, 0xF8, 0x00, 0x00, 0x00];
+
+/// `aud_speech_line_play_q(line, params) -> u64` (`0x141AA9BB0`).
+pub const RVA_AUD_SPEECH_PLAY: usize = 0x01AA_9BB0;
+pub const ENTRY_AUD_SPEECH_PLAY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
+
+/// `CConversationDirector::Update(CConversationDirector*)` (`0x140AD6640`, verified against 1.0.2.1).
+/// Sole caller `0x140AD64F0..0x140AD6522` acquires/releases its own lock around this call, so returning
+/// early while `MISSION_PAUSED` is true is 100% self-contained and freezes scripted speech timelines
+/// (`ig7_crash1..4`) cleanly. Exact 8-byte prologue stops before `call 0x140AD6890` (zero RIP-rel).
+pub const RVA_CONV_DIR_UPDATE: usize = 0x00AD_6640;
+pub const ENTRY_CONV_DIR_UPDATE: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+
+/// `CAnimSceneManager::Update()` (`0x143155FF0`, verified against 1.0.2.1).
+/// Sole caller `0x143155700` (`mode == 8`) already skips `0x143155FF0` when `g_AnimSceneManager == 0`.
+/// Skipping `CAnimSceneManager::Update()` (instead of per-scene `CAnimScene::Update` `0x143156430`)
+/// avoids `0x143156250` wiping `m_Scenes` count to 0 while paused, keeping Mandy's cigar-box `CAnimScene`
+/// and Bert's crash `CAnimScene` 100% intact for a seamless Pipework resume on scene exit.
+/// Exact 7-byte prologue stops before `call 0x14161C490` (zero RIP-rel).
+pub const RVA_ANIM_SCENE_MGR_UPDATE: usize = 0x0315_5FF0;
+pub const ENTRY_ANIM_SCENE_MGR_UPDATE: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30];
+
+/// `CAnimSceneManager::UpdateStage(u32 stage)` (`0x143158910`, verified against 1.0.2.1).
+/// Sole caller `0x14220CA64` holds no lock; `0x143158910` acquires/releases its own lock internally
+/// and iterates active `CAnimScene`s pushing entity transforms onto `CPed`s and `CObject`s (`0x143149B50`).
+/// Skipping while `is_engine_paused()` stops Pipework's `CAnimScene` from pulling Mandy away from the anchor.
+/// Exact 11-byte prologue stops before `lea rcx, [rip + 0x4EAA6F6]` (zero RIP-rel).
+pub const RVA_ANIM_SCENE_UPDATE_STAGE: usize = 0x0315_8910;
+pub const ENTRY_ANIM_SCENE_UPDATE_STAGE: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x89, 0xCB];
+
+/// `CAnimSceneManager::UpdateEventsStage(u32 stage)` (`0x140BB47E0`, verified against 1.0.2.1).
+/// Called 17 times per frame across phases 0..8 (`0x140BB47C0`, `0x14209FDB0`, `0x143F6AED0`,
+/// `0x143FB50D0`, `0x1431586F0`, `0x143158700`, `0x143156280`) OUTSIDE `CAnimSceneManager::Update`.
+/// First drains the global main-thread deferred callback queue (`[0x14A9ECAC8 + 0x1D8]`, inlined
+/// copy of `0x140C387B0`), then executes `CAnimScenePlayAnimEvent::OnUpdate` (`0x140661330`) &
+/// `CAnimScenePlayObjectAnimEvent::OnUpdate` (`0x140661620`) on `g_AnimSceneManager` (`0x148003108`),
+/// and tail-calls `0x143156970(stage)`. While paused, our hook still calls `0x140C387B0()` so the
+/// global deferred callback queue drains cleanly every frame, then returns early before `0x143156930`.
+/// Exact 10-byte prologue stops before `mov rdi, [rip + 0x9E382D7]` (zero RIP-rel).
+pub const RVA_ANIM_SCENE_EVENTS_STAGE: usize = 0x00BB_47E0;
+pub const ENTRY_ANIM_SCENE_EVENTS_STAGE: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x20];
+
+/// `CAnimSceneEntity::UpdateAllStages(u32 stage)` (`0x14552D250`, verified against 1.0.2.1).
+/// Sole caller `0x143156970(stage)` (reached directly for stages 0, 1, 8 from `0x1406D8CCA`,
+/// `0x143158461`, `0x143158525`, `0x143158698`). Iterates the active `CAnimSceneEntity` linked
+/// list (`0x148002EF8`) calling `entity->UpdateStage(stage)` (`vtable + 0x50`). Its own first check
+/// (`cmp byte ptr [0x14AB5CDB0], 0; jne ret`) returns early when paused, so returning early here is
+/// 100% lock-free and preserves `0x143156970`'s internal flag bookkeeping.
+/// Exact 7-byte prologue stops before `cmp byte ptr [rip + 0x562FB53], 0` (zero RIP-rel).
+pub const RVA_ANIM_SCENE_ENTITY_STAGE: usize = 0x0552_D250;
+pub const ENTRY_ANIM_SCENE_ENTITY_STAGE: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
+
+/// Global main-thread deferred callback queue drain (`0x140C387B0`, verified against 1.0.2.1).
+/// Drains `[0x14A9ECAC8 + 0x1D8]` (enqueued by 137 engine callers via `0x140242550`, including
+/// short-lived worker-thread cleanup callbacks). MUST NEVER be detoured/blocked — holding raw
+/// pointers in this ring buffer across a pause causes UAF crashes (`+0x5229417`) upon resume.
+/// Verified here so `hook_anim_scene_events_stage` can call it directly while paused.
+pub const RVA_ANIM_SCENE_DRAIN_CMDS: usize = 0x00C3_87B0;
+pub const ENTRY_ANIM_SCENE_DRAIN_CMDS: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20];
+
+/// `aiTaskTree::UpdateTask(aiTaskTree* tree, aiTask* task, f32 dt) -> i32` (`0x14044BE70`,
+/// verified against 1.0.2.1). Called for every primary, secondary, and motion `CTask` on both
+/// `aiTaskTree` (`0x1452820A0`) and `CTaskTreePed` (`0x14528229C`). `[task + 0x10]` is `CEntity*`
+/// (`CPed*`, verified at `0x1450B2022` & `0x140DF251B`). Returning `0` (`FSM_Continue`) ONLY for
+/// our 2 locked scene/modal actors freezes Mandy's Pipework `CTask` (`CTaskAnimScene`, locomotion,
+/// navmesh, scenario, ambient idle) in place without deleting or aborting any task and without
+/// racing parallel worker threads.
+/// Exact 12-byte prologue (8 register pushes, zero RIP-rel).
+pub const RVA_AI_TASK_UPDATE: usize = 0x0044_BE70;
+pub const ENTRY_AI_TASK_UPDATE: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
+/// `fwAnimDirector::UpdateMotionTree(fwAnimDirector*, f32 dt, void*)` (`0x144EECDC0`, verified
+/// against 1.0.2.1). Only 2 callers (`0x142BA92C2` and `0x142BB457B` right AFTER
+/// `crSkeleton::PoseAndUpdateFused` at `0x142BB4564`). `[anim_dir + 0x00]` is `CEntity*` (`CPed*`,
+/// verified at `0x144FB239B`). Skipping ONLY for our 2 frozen modal/scene actors freezes Mandy's
+/// vanilla Pipework `ig7_crash1_10` cigar-box clip in place at `t = 6.0s` while still letting
+/// `crSkeleton::PoseAndUpdateFused` run every frame so our pose driver animates at full FPS.
+/// Exact 9-byte RIP-free prologue.
+pub const RVA_ANIM_DIR_UPDATE_MOTION: usize = 0x04EE_CDC0;
+pub const ENTRY_ANIM_DIR_UPDATE_MOTION: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x78];
+
+/// `CPed::SetMatrix(CPed*, const Mat34V*, u8 updPhys, u8 updBounds, u8 warp)` (`0x14506E300`,
+/// `CPed` vtable `+0x170`, verified against 1.0.2.1). Exact 10-byte RIP-free prologue.
+pub const RVA_PED_SET_MATRIX: usize = 0x0506_E300;
+pub const ENTRY_PED_SET_MATRIX: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30];
+
+/// `CEntity::SetPosition(CEntity*, const Vec3V*, u8 updPhys, u8 updBounds, u8 warp)` (`0x1452AE150`,
+/// `CPed` vtable `+0x178`, verified against 1.0.2.1). Exact 16-byte RIP-free prologue.
+pub const RVA_ENTITY_SET_POSITION: usize = 0x052A_E150;
+pub const ENTRY_ENTITY_SET_POSITION: &[u8] = &[
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58,
+];
+
+/// Every-frame main-thread streaming-safe tick (`0x140C4CE10`, verified against 1.0.2.1 &
+/// `swap/wears.rs` `EVERY_FRAME_TARGET`). Called every single frame from `0x1421F1FE4` (where
+/// `swap/wears.rs` redirects the call site and calls `0x140C4CE10` directly — zero conflict!).
+/// Safe window for `RVA_LOAD_LOOK` (`0x145BAFA20`) with zero `[0x14764B400 + 0x0C]` worker race.
+/// 11-byte entry (`sub rsp, 0x28; mov rax, [rip + 0x08D5DF15]`), RIP-relative disp32 at offset 7.
+pub const RVA_EVERY_FRAME_STREAM: usize = 0x00C4_CE10;
+pub const ENTRY_EVERY_FRAME_STREAM: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x05, 0x15, 0xDF, 0xD5, 0x08];
+pub const RIP_REL_EVERY_FRAME_STREAM: &[usize] = &[7];
+
+/// Pure RAGE script timer native wrappers (verified against 1.0.2.1):
+/// - `GET_GAME_TIMER` (`0x143E85810`, hash `0x582C0998B0981713`) -> reads `sm_GameClock.timeMs` (`0x14ABBEF40`)
+/// - `GET_UNSCALED_GAME_TIMER` (`0x143E857D0`, hash `0xDEFC528DB7C473AB`) -> reads `sm_UnscaledClock.timeMs` (`0x14A943768`)
+/// - `GET_FRAME_COUNT` (`0x143E85700`, hash `0x030EFF3E882056A7`) -> reads `sm_GameClock.frameCount` (`0x14ABBEF44`)
+/// - `GET_GAME_TIMER_IN_SECONDS` (`0x143E87170`, hash `0x7F4740FDD1FC90FB`) -> reads `sm_GameClock.timeMs / 1000`
+/// Detouring ONLY these script native wrappers (NEVER `fwTimer::Update`!) lets us subtract the
+/// cumulative intimacy pause duration strictly from RAGE script timers (`COM_KBOS_NEIGHB`) while
+/// leaving all engine clocks, `scrThread::UpdateAll` scheduling, `UIEventBus`, streaming, hair,
+/// and DLSS running 100% untouched.
+pub const RVA_NATIVE_GET_GAME_TIMER: usize = 0x03E8_5810;
+pub const RVA_NATIVE_GET_UNSCALED_TIMER: usize = 0x03E8_57D0;
+pub const RVA_NATIVE_GET_FRAME_COUNT: usize = 0x03E8_5700;
+pub const ENTRY_NATIVE_SIMPLE_TIMER: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE];
+pub const RVA_NATIVE_GET_GAME_TIMER_SECS: usize = 0x03E8_7170;
+pub const ENTRY_NATIVE_GET_GAME_TIMER_SECS: &[u8] =
+    &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE];
+
+/// `audNorthAudioEngine::UnPause()` (`0x140A78620`, verified against 1.0.2.1).
+/// Sole caller `0x140A7830D` runs every frame whenever `fwTimer` is unpaused, clearing all gameplay
+/// audio timer pause flags (`0x14AA31A80`, `0x14AA31B40`, `0x14AA31B80`, `0x149E585C8`). Detouring
+/// this function lets Phase B (animated intimacy scene) keep speech/world audio cleanly paused using
+/// Rockstar's exact pause flags + `AudioPauseStreams` (`0x140A78CC0`) without fighting `0x140A7830D`,
+/// and automatically resumes all audio on the very first frame after `is_engine_paused()` clears!
+/// Exact 16-byte RIP-free prologue (`sub rsp, 0x78; vmovdqa [rsp+0x60], xmm10; vmovdqa [rsp+0x50], xmm9`).
+pub const RVA_AUDIO_UNPAUSE: usize = 0x00A7_8620;
+pub const ENTRY_AUDIO_UNPAUSE: &[u8] = &[
+    0x48, 0x83, 0xEC, 0x78, 0xC5, 0x79, 0x7F, 0x54, 0x24, 0x60, 0xC5, 0x79, 0x7F, 0x4C, 0x24, 0x50,
+];
+/// `audNorthAudioEngine::PauseStreams(g_AudioEngine)` (`0x140A78CC0`),
+/// `audNorthAudioEngine::UnPauseStreams(g_AudioEngine)` (`0x140A788D0`), and `GetAudioEngine()`
+/// (`0x144DA4590`), exact helpers called by `audNorthAudioEngine::Pause/UnPause`.
+pub const RVA_AUDIO_PAUSE_STREAMS: usize = 0x00A7_8CC0;
+pub const RVA_AUDIO_UNPAUSE_STREAMS: usize = 0x00A7_88D0;
+pub const ENTRY_AUDIO_PAUSE_STREAMS: &[u8] = &[
+    0x56, 0x48, 0x81, 0xEC, 0x50, 0x04, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48, 0x8D, 0x4C, 0x24, 0x20,
+];
+pub const RVA_GET_AUDIO_ENGINE: usize = 0x04DA_4590;
+pub const ENTRY_GET_AUDIO_ENGINE: &[u8] = &[0xB8, 0x60, 0x16, 0x00, 0x00, 0x48, 0x03, 0x05];
+
+/// `ComputeSpeechTimerId(audSpeechInitParams*) -> u32` (`0x142A9B750`, verified against 1.0.2.1).
+/// Sole caller in the entire binary is `inner_sound::BaseInit` (`0x140C25811`), which writes the
+/// returned timer ID into `[inner_sound + 0xA84]` -> `audSoundInitParams.TimerId` (`0x142A9BC14`,
+/// `0x140F2830C`) -> DSP voice `[voice + 0x44C]`, plus all speech playback clocks/timeouts.
+/// Normally returns `0` (shared with ambient world audio). Redirecting `0 -> 6` (`Timer[6]`,
+/// already in Rockstar's `g_AudioPauseGroups = [0, 6]`) isolates gameplay speech from ambient
+/// sounds so Phase B can pause ONLY `Timer[6]` while ambient world/house audio runs on `Timer[0]`.
+/// Exact 12-byte RIP-free prologue (`push rsi; push rdi; sub rsp, 0x28; mov rsi, rcx; mov ecx, [rcx+0x60]`).
+pub const RVA_COMPUTE_SPEECH_TIMER_ID: usize = 0x02A9_B750;
+pub const ENTRY_COMPUTE_SPEECH_TIMER_ID: &[u8] = &[
+    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0x8B, 0x49, 0x60,
+];
+
+/// Rockstar's native UI modal pause-request token API (verified at `0x1428BB4CA` & `0x14289D532`):
+/// - `fwTimer::AddPauseRequest(u8 kind=1) -> PauseToken*` (`0x1422269B0`): sets `[0x147446278] |= 1`
+///   so ALL 473 engine pause checks (physics, audio, `CAnimScene`, `CConversation`, `scrThread`,
+///   `GET_GAME_TIMER`) pause cleanly while Channel 7 `ModalDialogFeed` UI remains 100% interactive.
+/// - `fwTimer::RemovePauseRequest(PauseToken** token_ptr)` (`0x1459A31D0`): releases the token and
+///   zeroes `*token_ptr`.
+pub const RVA_TIMER_ADD_PAUSE_REQ: usize = 0x0222_69B0;
+pub const ENTRY_TIMER_ADD_PAUSE_REQ: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xCB];
+pub const RVA_TIMER_REMOVE_PAUSE_REQ: usize = 0x059A_31D0;
+pub const ENTRY_TIMER_REMOVE_PAUSE_REQ: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x3D];
+
+/// `audNorthAudioEngine` timer group flags & clocks (`0x14AA31A68 + g*0x20`, verified in
+/// `audSoundManager::UpdateTimers` `0x14043CD60` & `audNorthAudioEngine::UnPause` `0x140A78620`).
+pub const RVA_AUDIO_TIMER_GRP0_SCALE: usize = 0x0AA3_1A78;
+pub const RVA_AUDIO_TIMER_GRP0_MS: usize = 0x0AA3_1A7C;
+pub const RVA_AUDIO_TIMER_GRP0_PAUSED: usize = 0x0AA3_1A80;
+pub const RVA_AUDIO_TIMER_GRP6_SCALE: usize = 0x0AA3_1B38;
+pub const RVA_AUDIO_TIMER_GRP6_MS: usize = 0x0AA3_1B3C;
+pub const RVA_AUDIO_TIMER_GRP6_PAUSED: usize = 0x0AA3_1B40;
+pub const RVA_AUDIO_TIMER_GRP8_PAUSED: usize = 0x0AA3_1B80;
+pub const RVA_AUDIO_PAUSED_FLAG: usize = 0x09E5_85C8;
+
+// Native 3D ped speech/VOFX playback & stop pipeline (verified offline against 1.0.2.1):
+/// `audSpeechInitParams::ctor(params: *mut u8) -> *mut u8` (`0x1407D1E30`, max touched `+0x1CC`).
+pub const RVA_SPEECH_INIT_PARAMS_CTOR: usize = 0x007D_1E30;
+pub const ENTRY_SPEECH_INIT_PARAMS_CTOR: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8];
+/// `audSpeechInitParams::SetSpeechParams(params: *mut u8, preset_hash: u32)` (`0x142A9E610`).
+pub const RVA_SPEECH_SET_PARAMS: usize = 0x02A9_E610;
+pub const ENTRY_SPEECH_SET_PARAMS: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x85, 0xD2];
+/// `audSpeechInitParams` sub-object dtor at `params + 0x120` (`0x1403C9020`).
+pub const RVA_SPEECH_INIT_PARAMS_DTOR: usize = 0x003C_9020;
+pub const ENTRY_SPEECH_INIT_PARAMS_DTOR: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79, 0x0F];
+/// `rage::sysMemAllocator::Free(ptr: usize)` (`0x144D9C130`, frees `params + 0xD8` when `word[+0xE2] != 0`).
+pub const RVA_SYS_MEM_FREE: usize = 0x04D9_C130;
+pub const ENTRY_SYS_MEM_FREE: &[u8] = &[0xE9, 0x1B, 0x00, 0x00, 0x00];
+/// `PlayPedSpeech(ped: usize, params: *mut u8, out_handle: *mut [u64; 2]) -> i32` (`0x141799F00`).
+pub const RVA_PLAY_PED_SPEECH: usize = 0x0179_9F00;
+pub const ENTRY_PLAY_PED_SPEECH: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48];
+/// `SpeechHandle::ctor(handle: *mut [u64; 2])` (`0x140438820`, zeroes 16 bytes).
+pub const RVA_SPEECH_HANDLE_CTOR: usize = 0x0043_8820;
+pub const ENTRY_SPEECH_HANDLE_CTOR: &[u8] = &[0x48, 0x89, 0xC8, 0xC5, 0xF8, 0x57, 0xC0, 0xC5];
+/// `SpeechHandle::Resolve(handle_lo: u64) -> usize` (`0x1451DC190`, returns live speech ptr or 0).
+pub const RVA_SPEECH_HANDLE_RESOLVE: usize = 0x051D_C190;
+pub const ENTRY_SPEECH_HANDLE_RESOLVE: &[u8] = &[0x31, 0xC0, 0x48, 0x85, 0xC9, 0x75, 0x01, 0xC3];
+/// `StopSpeechHandle(live_speech: usize, delay_ms: u32)` (`0x140D87A10`).
+pub const RVA_STOP_SPEECH_HANDLE: usize = 0x00D8_7A10;
+pub const ENTRY_STOP_SPEECH_HANDLE: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xD2, 0x74];
+/// `StopLiveSpeech(live_speech: usize, reason: u32)` (`0x1409A11B0`, verified against 1.0.2.1).
+/// Central transition to `state = 6` (`Stopped`) with `[live + 0x218] = reason`.
+/// Exact 12-byte RIP-free prologue (`push r14; push rsi; push rdi; push rbx; sub rsp, 0x28; mov rsi, rcx`).
+pub const RVA_STOP_LIVE_SPEECH: usize = 0x009A_11B0;
+pub const ENTRY_STOP_LIVE_SPEECH: &[u8] = &[
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE,
+];
+/// `SpeechHandle::dtor(handle: *mut [u64; 2])` (`0x14068ADE0`).
+pub const RVA_SPEECH_HANDLE_DTOR: usize = 0x0068_ADE0;
+pub const ENTRY_SPEECH_HANDLE_DTOR: &[u8] = &[0xE9, 0x0B, 0x00, 0x00, 0x00];
+/// `GetSpeechBankId(out_bank_id: *mut u32, voice_hash: *const u32, partial_ctx_hash: *const u32)` (`0x1425ACE60`).
+pub const RVA_SPEECH_GET_BANK_ID: usize = 0x025A_CE60;
+pub const ENTRY_SPEECH_GET_BANK_ID: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48];
+/// `RequestVocalizationBank(slot_ref: *mut BankSlotRef, bank_id: u32, flags_arr: *const BankFlagsArray) -> u32` (`0x14582DFC0`).
+/// Reserves/allocates a wave slot handle in `SPEECH_VOCALIZATIONS_BANK_SPECIFIC` / `GENERIC` (`[slot_ref + 0x08]`).
+/// MUST be followed by `RVA_SPEECH_LOAD_BANK` (`0x14585F530`) to actually stream the `.awc` bank into RAM!
+pub const RVA_SPEECH_REQUEST_BANK: usize = 0x0582_DFC0;
+pub const ENTRY_SPEECH_REQUEST_BANK: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+/// `LoadVocalizationBank(slot_ref: *mut BankSlotRef)` (`0x14585F530`).
+/// Resolves `[slot_ref + 0x08]` via `0x14182A1D0`, checks `slot->GetLoadStatus()` (`vtable + 0x30`:
+/// `2 = Loading`, `3 = Loaded`), and calls `slot->LoadBank([slot_ref + 0x10])` (`vtable + 0x28`).
+pub const RVA_SPEECH_LOAD_BANK: usize = 0x0585_F530;
+pub const ENTRY_SPEECH_LOAD_BANK: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89];
+/// `GetWaveSlotByHandle(slot_handle: u32) -> usize` (`0x14182A1D0`, returns `audWaveSlot*` or 0).
+pub const RVA_SPEECH_GET_WAVE_SLOT: usize = 0x0182_A1D0;
+pub const ENTRY_SPEECH_GET_WAVE_SLOT: &[u8] = &[0x81, 0xF9, 0xFF, 0xFF, 0x01, 0x00, 0x74, 0x43];
+/// `ReleaseVocalizationBank(slot_ref: *mut BankSlotRef)` (`0x14068AE90`).
+pub const RVA_SPEECH_RELEASE_BANK: usize = 0x0068_AE90;
+pub const ENTRY_SPEECH_RELEASE_BANK: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x41, 0x08];
+/// Verified `audWaveSpeechSound` (`SoundType2`, real wave player) & `audDummySpeechSound` (`SoundType3`,
+/// silent 3s placeholder) vtable RVAs (`0x140D363FD` & `0x140D3682D`) for live telemetry verification.
+pub const RVA_SPEECH_SOUND_VTABLE_WAVE: usize = 0x0631_EFB0;
+pub const RVA_SPEECH_SOUND_VTABLE_DUMMY: usize = 0x0631_EE50;
+
+// --- Native Smartphone (`app_contacts` / `app_text_messenger`), UIDataModel & Mission Progression RVAs ---
+// Every RVA & prologue byte below is verified directly offline against `game_scarlett_master.exe` (1.0.2.1).
+/// `rage::fwuiUIItemCreatorConversion::OnFullRefresh(creator, source_node, target_ui_obj) -> u32` (`0x14100C570`).
+/// Exact 15-byte RIP-free prologue (`push r14; push rsi; push rdi; push rbp; push rbx; sub rsp, 0x30; lea r14, [rsp+0x28]`).
+pub const RVA_UI_ITEM_CREATOR_FULL_REFRESH: usize = 0x0100_C570;
+pub const ENTRY_UI_ITEM_CREATOR_FULL_REFRESH: &[u8] = &[
+    0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x4C, 0x8D, 0x74, 0x24, 0x28,
+];
+/// `rage::fwuiUIItemCreatorConversion::OnCollectionChanged(creator, source_node, target_ui_obj, ev) -> u32` (`0x141B0F490`).
+/// Exact 14-byte RIP-free prologue (`push r15; push r14; push r12; push rsi; push rdi; push rbp; push rbx; sub rsp, 0x40`).
+pub const RVA_UI_ITEM_CREATOR_COLL_CHANGED: usize = 0x01B0_F490;
+pub const ENTRY_UI_ITEM_CREATOR_COLL_CHANGED: &[u8] = &[
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40,
+];
+/// `rage::fwuiObjectDataTemplateConversion::OnFullRefresh(conv, source_node, target_ui_obj) -> u32` (`0x14100CF90`).
+/// Exact 19-byte RIP-free prologue (`push r15..rbx; sub rsp, 0x288`).
+pub const RVA_UI_OBJ_TEMPLATE_FULL_REFRESH: usize = 0x0100_CF90;
+pub const ENTRY_UI_OBJ_TEMPLATE_FULL_REFRESH: &[u8] = &[
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x02, 0x00, 0x00,
+];
+/// `UIDataModelPath::Canonicalize(path_buf: *mut UiDataModelPathBuf)` (`0x141911CB0`).
+/// Called by `fwuiDataBinding::Activate` (`0x14059B7C0`) & `fwuiPathDataContext` (`0x14530EE30`) right before
+/// `BuildPropertyPathKey` (`0x1403877D0`) and `LinkProperties` (`0x1414E7580`), so rewriting `UiTextMessengerApp.<prop>`
+/// to `[IntimacyMandyRoot, _chat, <prop>]` while Mandy's chatroom is open keeps link AND unlink pairs 100% symmetric.
+/// Exact 13-byte RIP-free prologue (`push r14; push rsi; push rdi; push rbp; push rbx; sub rsp, 0x100`).
+pub const RVA_UI_DATAMODEL_PATH_CANONICALIZE: usize = 0x0191_1CB0;
+pub const ENTRY_UI_DATAMODEL_PATH_CANONICALIZE: &[u8] = &[
+    0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00,
+];
+/// `CreateAndInsertUIItem(creator, target_container, item_desc, insert_idx)` (`0x141998390`).
+pub const RVA_UI_ITEM_CREATOR_CREATE_ITEM: usize = 0x0199_8390;
+pub const ENTRY_UI_ITEM_CREATOR_CREATE_ITEM: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x41, 0x8A, 0x58, 0x28];
+/// `ClearUIItems(creator, target_container)` (`0x14100C610`).
+pub const RVA_UI_ITEM_CREATOR_CLEAR_ITEMS: usize = 0x0100_C610;
+pub const ENTRY_UI_ITEM_CREATOR_CLEAR_ITEMS: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x48];
+/// `GetUIContainerInterfaceId(out_hash: *mut u32)` (`0x14066A3D0`).
+pub const RVA_UI_GET_CONTAINER_IFACE_ID: usize = 0x0066_A3D0;
+pub const ENTRY_UI_GET_CONTAINER_IFACE_ID: &[u8] = &[0x8B, 0x05, 0x12, 0xA7, 0x30, 0x06, 0x89, 0x01, 0xC3];
+/// `fwuiPathDataContext` vtable (`0x146318D70`, verified in `0x14100CD02` & `0x14105BC35`).
+pub const RVA_UI_PATH_DATA_CONTEXT_VTABLE: usize = 0x0631_8D70;
+/// `UIScriptEventMgr::PushEvent(mgr, channel_hash, event_ptr) -> u32` (`0x141B96760`).
+/// Exact 19-byte RIP-free prologue.
+pub const RVA_UI_SCRIPT_EVENT_PUSH: usize = 0x01B9_6760;
+pub const ENTRY_UI_SCRIPT_EVENT_PUSH: &[u8] = &[
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x78, 0x01, 0x00, 0x00,
+];
+/// `parStructure::RegisterStatic(static_data, 0) -> parStructure*` (`0x140C884B0`).
+pub const RVA_PAR_REGISTER_STATIC: usize = 0x00C8_84B0;
+pub const ENTRY_PAR_REGISTER_STATIC: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCB];
+/// `CreateParDataModelNode(out_sp16, root_hash_ptr)` (`0x1414E7310`).
+pub const RVA_CREATE_PAR_DATAMODEL_NODE: usize = 0x014E_7310;
+pub const ENTRY_CREATE_PAR_DATAMODEL_NODE: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28];
+/// `CParDataModelNode::Bind(node_base, cpp_struct, par_struct, 0)` (`0x141B18240`).
+pub const RVA_PAR_DATAMODEL_BIND: usize = 0x01B1_8240;
+pub const ENTRY_PAR_DATAMODEL_BIND: &[u8] = &[
+    0x48, 0x89, 0x91, 0xB8, 0x04, 0x00, 0x00, 0x4C, 0x89, 0x81, 0xC0, 0x04, 0x00, 0x00,
+];
+/// `UIDataModelMgr::RegisterRoot(ui_mgr, sp16_iface_ptr)` (`0x141B18260`).
+pub const RVA_UI_DATAMODEL_REGISTER_ROOT: usize = 0x01B1_8260;
+pub const ENTRY_UI_DATAMODEL_REGISTER_ROOT: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x83, 0x3A, 0x00];
+/// `UIDataModel::BuildPropertyPathKey(out_pair, path_ptr, path_len)` (`0x1403877D0`).
+pub const RVA_UI_DATAMODEL_BUILD_PATH: usize = 0x0038_77D0;
+pub const ENTRY_UI_DATAMODEL_BUILD_PATH: &[u8] =
+    &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE];
+/// `UIDataModelMgr::NotifyPropertyChanged(ui_mgr, pair_ptr)` (`0x140787A70`).
+pub const RVA_UI_DATAMODEL_NOTIFY_PROP: usize = 0x0078_7A70;
+pub const ENTRY_UI_DATAMODEL_NOTIFY_PROP: &[u8] = &[
+    0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x80, 0xB9, 0x10, 0x2B, 0x08, 0x00, 0x01,
+];
+/// `atHashStringNamespace::Hash(ns, cstr) -> u32` (`0x144FC2180`).
+pub const RVA_HASH32_NS: usize = 0x04FC_2180;
+pub const ENTRY_HASH32_NS: &[u8] = &[0x89, 0xC8, 0x48, 0x8B, 0x0D, 0x8F, 0xCB, 0xA3, 0x04];
+/// `atHashString64Namespace::Hash(ns, cstr) -> u64` (`0x144F66800`).
+pub const RVA_HASH64_NS: usize = 0x04F6_6800;
+pub const ENTRY_HASH64_NS: &[u8] = &[0x89, 0xC8, 0x48, 0x8B, 0x0D, 0x27, 0x85, 0xA9, 0x04];
+/// `UIAPPS::REQUEST_UIAPP_TRANSITION_BY_HASH(app_hash, trans_hash) -> u8` (`0x1444D0A50`).
+pub const RVA_REQUEST_UIAPP_TRANSITION: usize = 0x044D_0A50;
+pub const ENTRY_REQUEST_UIAPP_TRANSITION: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x89, 0xD6, 0x89, 0xCF];
+/// `PlaySoundFrontend(sound_hash32, soundset_cstr, arg2=0)` (`0x1443DD870`).
+pub const RVA_PLAY_SOUND_FRONTEND: usize = 0x043D_D870;
+pub const ENTRY_PLAY_SOUND_FRONTEND: &[u8] = &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x89, 0xCE, 0x31, 0xC9];
+/// `uiUnlockEvaluatorMission::Evaluate(0, mission_hash) -> u8` (`0x14238E4C0`, vtable `0x1461CC040`,
+/// `parStructure` static data `0x146874388`, `CS_JOAAT("uiUnlockEvaluatorMission") = 0xE32D_E0EB`).
+/// Ignores `rcx`; builds stat key `{0x88B7A27F, 0, mission_hash}` via `0x1401807D0` and queries
+/// `CProgressionMgr` completion bool via `0x14332FAD0`.
+pub const RVA_MISSION_UNLOCK_EVAL: usize = 0x0238_E4C0;
+pub const ENTRY_MISSION_UNLOCK_EVAL: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x85, 0xD2, 0x74, 0x27, 0x48, 0x8D, 0x74];
+/// `GetMissionProgressionMgr() -> CProgressionMgr*` (`0x140203E00`).
+pub const RVA_GET_PROGRESSION_MGR: usize = 0x0020_3E00;
+pub const ENTRY_GET_PROGRESSION_MGR: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x0D, 0x8D, 0xF1, 0x71, 0x0A];
+pub const RVA_PROGRESSION_ROOT_PTR: usize = 0x0A92_2F98;
+pub const RVA_UI_DATAMODEL_MGR_PTR: usize = 0x09E2_4DA8;
+pub const RVA_PAR_MANAGER_PTR: usize = 0x0ABC_D240;
+pub const RVA_PAR_ATTR_BINDING_RW: usize = 0x0686_4BD0;
+pub const RVA_PAR_ATTR_BINDING_RW_VTABLE: usize = 0x061B_5A60;
+pub const RVA_UIAPP_MGR_PTR: usize = 0x0999_ABD8;
+/// `joaat("com_kbos_neighb")` — Pipework mission hash verified directly in `data.rpf` (`bb07e51b07f62c2d.zmt`).
+pub const MISSION_HASH_PIPEWORK: u32 = 0xC851_3199;
+pub const CELLPHONE_APP_HASH: u32 = 0xC44A_10D7;
+
+/// Read-only clock globals (`fwTimer::Clock`, verified in `fwTimer::Update` `0x1422264D0`),
+/// `CAnimScene` frame mirrors (`0x148002EF4` & `0x1492D7D78`, verified in `0x1416F8140` & `0x145228E90`),
+/// `g_AnimScenePool` (`0x14A9ECAC8`, verified in `CAnimSceneManager::Update` `0x14315607D`), and
+/// `audSoundManager` pauseable timer groups (`0x14AA31A80` stride `0x20`, group list `0x14764E778`/`0x14764E780`,
+/// verified in `audSoundManager::UpdateTimers` `0x14043CD60` & `audNorthAudioEngine::Pause` `0x140A789B0`).
+pub const RVA_GAME_CLOCK_MAIN: usize = 0x0ABB_EF40;
+pub const RVA_GAME_CLOCK_UNSCALED: usize = 0x0A94_3768;
+pub const RVA_SYS_CLOCK_MAIN: usize = 0x0AB5_D010;
+pub const RVA_ANIM_SCENE_GAME_FRAME: usize = 0x0800_2EF4;
+pub const RVA_ANIM_SCENE_SYS_FRAME: usize = 0x092D_7D78;
+pub const RVA_ANIM_SCENE_POOL_PTR: usize = 0x0A9E_CAC8;
+pub const RVA_AUDIO_TIMERS_PAUSED_BASE: usize = 0x0AA3_1A80;
+pub const RVA_AUDIO_PAUSE_GROUPS_DATA: usize = 0x0764_E778;
+pub const RVA_AUDIO_PAUSE_GROUPS_COUNT: usize = 0x0764_E780;
+
+/// `PedCompIsReqMode(ped_comp: usize) -> u8` (`0x140ABF950`, verified inside `RVA_PUT_PIECE` at
+/// `0x143850C70`). Returns `1` for player peds (async `req_alloc -> req_submit`) and `0` for
+/// NPCs like Mandy (`cs_mandy`, direct NPC path `0x1419E50C0` remove / `0x142797AE0` add).
+pub const RVA_PED_COMP_IS_REQ_MODE: usize = 0x00AB_F950;
+pub const ENTRY_PED_COMP_IS_REQ_MODE: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0xE8, 0x47, 0x80, 0xB0, 0xFF];
+
+/// `rage::scrFiberScheduler::DrainPending() -> u8` (`0x141D608B0`, verified against 1.0.2.1).
+/// Has 8 callers across pre-/post-physics and worker frame pumps (`0x142BC132C`, `0x143D960FE`,
+/// `0x143D96141`, `0x143D9671A`, `0x143DEC125`, `0x145B31B3E`, etc.) that run OUTSIDE
+/// `scrThread::UpdateAll`. Skipping and returning `0` (empty queue) while `is_engine_paused()`
+/// prevents Pipework's async mission fibers from advancing and teleporting Mandy mid-scene.
+/// Exact 12-byte prologue (8 register pushes, zero RIP-rel, stops before `mov eax, 0x3048`).
+pub const RVA_SCR_FIBER_DRAIN: usize = 0x01D6_08B0;
+pub const ENTRY_SCR_FIBER_DRAIN: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
+/// `rage::scrThread::UpdateAll(u32 insCount)` (`0x143DEC110`) & verified `sm_Threads` offsets
+/// (`0x143DEC159..0x143DEC1E7`, `0x1429D5E60`).
+/// At `0x143DEC1E0`: `cmp dword ptr [rdi + 0x34C], 0x64; je skip` pauses a single thread cleanly
+/// without killing it or resetting its state; `[rdi + 0x39E] == 1` identifies pauseable mission/story
+/// scripts (leaving system/HUD/UI/streaming threads completely untouched).
+pub const RVA_SCR_UPDATE_ALL: usize = 0x03DE_C110;
+pub const ENTRY_SCR_UPDATE_ALL: &[u8] = &[
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00,
+];
+pub const RVA_SCR_THREADS_DATA: usize = 0x09DF_7858;
+pub const RVA_SCR_THREADS_COUNT: usize = 0x09DF_7860;
+pub const SCR_THREAD_HASH_OFF: usize = 0x2B0;
+pub const SCR_THREAD_STATE_OFF: usize = 0x344;
+pub const SCR_THREAD_ID_OFF: usize = 0x348;
+pub const SCR_THREAD_PAUSE_OFF: usize = 0x34C;
+pub const SCR_THREAD_CAN_PAUSE_OFF: usize = 0x39E;
+
+// --- Verified game functions called directly (prologue checked before calling) ---
+pub const RVA_GET_ENTITY_SKELETON: usize = 0x04E2_58A0;
+pub const ENTRY_GET_ENTITY_SKELETON: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0xE8, 0x43, 0x00, 0x00];
+
+pub const RVA_GET_BONE_IDX_FROM_TAG: usize = 0x0007_46E0;
+pub const ENTRY_GET_BONE_IDX_FROM_TAG: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
+pub const RVA_GET_ENTITY_BONE_POS: usize = 0x00AA_A700;
+pub const ENTRY_GET_ENTITY_BONE_POS: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x58, 0x4C, 0x89, 0xC6];
+
+pub const RVA_PUT_PIECE: usize = 0x0385_0C10;
+pub const ENTRY_PUT_PIECE: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x56];
+
+pub const RVA_ITEM_DEF: usize = 0x0006_5FB0;
+pub const ENTRY_ITEM_DEF: &[u8] = &[0x0F, 0xB6, 0xC1, 0x48, 0x8D, 0x0C, 0x40, 0xC1, 0xE1, 0x04, 0x48, 0x03];
+
+pub const RVA_LOCK: usize = 0x0000_4B40;
+pub const RVA_UNLOCK: usize = 0x04D9_DAB0;
+pub const ENTRY_UNLOCK: &[u8] = &[0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10];
+pub const RVA_NATIVES_LOCK: usize = 0x0AAD_44E0;
+
+// Streaming look preloader (verified in `swap/wears.rs` for 1.0.2.1)
+pub const RVA_DEFAULT_LOOK: usize = 0x05B5_6080;
+pub const ENTRY_DEFAULT_LOOK: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28];
+pub const RVA_LOAD_LOOK: usize = 0x05BA_FA20;
+pub const ENTRY_LOAD_LOOK: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x70];
+
+// Script-thread entity control & native feed toast functions (verified by disassembly of 1.0.2.1)
+/// `EntityPtrToRef16(entity: *mut u8, out_ref: *mut [u64; 2], mode: u32)` (`0x1402A6520`, mode=2).
+pub const RVA_ENTITY_TO_REF16: usize = 0x002A_6520;
+pub const ENTRY_ENTITY_TO_REF16: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38];
+
+/// `FREEZE_ENTITY_POSITION` inner (`0x143C32630`, called under `RVA_NATIVES_LOCK`).
+pub const RVA_FREEZE_ENTITY: usize = 0x03C3_2630;
+pub const ENTRY_FREEZE_ENTITY: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30];
+
+/// `SET_ENTITY_COLLISION` direct `CEntity*` inner (`0x1420833E0`).
+pub const RVA_SET_ENTITY_COLLISION: usize = 0x0208_33E0;
+pub const ENTRY_SET_ENTITY_COLLISION: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28];
+
+/// `CEntity::SetIsVisibleForModule(ent, module_bit, visible, update_attached)` (`0x140B19CC0`,
+/// verified against 1.0.2.1). Clears/sets `1 << module_bit` in the entity's 32-bit visibility
+/// extension, updates `[ent + 0x34]` bit 0 (`IS_VISIBLE`), immediately updates `CObject` drawables
+/// (`0x1409AD580`) & render-thread visibility (`0x1402E5B80`), and when `update_attached = 1`
+/// propagates cleanly to attached children (e.g. the cigar box's hinged lid).
+pub const RVA_SET_ENTITY_VISIBLE_MODULE: usize = 0x00B1_9CC0;
+pub const ENTRY_SET_ENTITY_VISIBLE_MODULE: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x45, 0x89];
+
+/// `SET_ENTITY_COORDS` inner (`0x141B74350`, heading in radians, called under `RVA_NATIVES_LOCK`).
+pub const RVA_SET_ENTITY_COORDS: usize = 0x01B7_4350;
+pub const ENTRY_SET_ENTITY_COORDS: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00];
+
+/// `CLEAR_PED_TASKS_IMMEDIATELY` inner (`0x144AA4B50`, called under `RVA_NATIVES_LOCK`).
+pub const RVA_CLEAR_PED_TASKS_IMM: usize = 0x04AA_4B50;
+pub const ENTRY_CLEAR_PED_TASKS_IMM: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40];
+
+/// GTA 6 native Type 1 Feed Toast (`0x14225C6F0`, guard `0x1474F6B00`, feed ptr `0x1478AEF28`).
+pub const RVA_FEED_POST_TYPE1: usize = 0x0225_C6F0;
+pub const ENTRY_FEED_POST_TYPE1: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
+pub const RVA_FEED_GUARD: usize = 0x074F_6B00;
+pub const RVA_FEED_OBJ_PTR: usize = 0x078A_EF28;
+
+/// GTA 6 native Modal Choice Dialog (`FeedsRoot.ModalDialogFeed`, Channel 7) verified against 1.0.2.1:
+/// - `ModalItemCtor(item_0xf8)` (`0x14237F610`): initializes the 0xF8-byte `ModalDialogItem` & 8 button slots.
+/// - `PostModalDialog(feed_mgr, item_0xf8) -> u32 handle` (`0x14225CCB0`): posts Channel 7 modal dialog.
+/// - `DismissFeedItem(feed_mgr, channel=7, handle)` (`0x14225D290`): dismisses the modal cleanly by handle.
+/// - `UIEventBus::Dispatch(bus, uiEvent*)` (`0x14224CD60`): delivers `UI_EVENT_CHANNEL_FEED` (`channel == 0`)
+///   button presses (`FeedAccept`, `FeedOption`, `FeedBack`, `FeedOptionAlt`) from keyboard/mouse & controller.
+pub const RVA_MODAL_ITEM_CTOR: usize = 0x0237_F610;
+pub const ENTRY_MODAL_ITEM_CTOR: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x20, 0xBA, 0x07, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE];
+pub const RVA_FEED_POST_MODAL: usize = 0x0225_CCB0;
+pub const ENTRY_FEED_POST_MODAL: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0xB9, 0xF8, 0x00, 0x00, 0x00];
+pub const RVA_FEED_DISMISS: usize = 0x0225_D290;
+pub const ENTRY_FEED_DISMISS: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x38, 0x48, 0x8D, 0x44, 0x24, 0x20, 0x48, 0x81, 0xC1, 0x18, 0x14, 0x00, 0x00];
+pub const RVA_UI_EVENT_BUS_DISPATCH: usize = 0x0224_CD60;
+pub const ENTRY_UI_EVENT_BUS_DISPATCH: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCB];
+
+// --- Verified Milestone 3: 2-Stage Ped Model Streaming, World-Space Ped Spawning, AI Tasks, Blips & GPS ---
+/// `rage::sysMemAllocator::Allocate` (`0x144F97130`, live-verified in `mod-burglary`).
+pub const RVA_GAME_ALLOC: usize = 0x04F9_7130;
+pub const ENTRY_GAME_ALLOC: &[u8] = &[0xBA, 0x10, 0x00, 0x00, 0x00, 0xE9, 0x36, 0x50, 0xE0, 0xFF];
+
+/// 2-stage TLS-free model streaming pipeline (live-verified in `mod-burglary/src/rva.rs`):
+/// Stage 1: `CModelRequest::Request` (`0x016F_74F0`) / `HasLoaded` (`0x0207_8B00`) / `Release` (`0x0161_1D80`).
+/// Stage 2: `strModelRequest::Request` (`0x007A_0F90`, flags=`0x16`) / `IsRequested` (`0x0530_80E0`) /
+///          `Release` (`0x052D_56F0`), plus `CModelInfo::HasLoaded(model_idx)` (`0x04F1_6110`, works directly for peds `type==5`).
+pub const RVA_MODEL_REQ_REQUEST: usize = 0x016F_74F0;
+pub const ENTRY_MODEL_REQ_REQUEST: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x89, 0xD3];
+pub const RVA_MODEL_REQ_HAS_LOADED: usize = 0x0207_8B00;
+pub const ENTRY_MODEL_REQ_HAS_LOADED: &[u8] = &[0x0F, 0xB6, 0x41, 0x14, 0x83, 0xF8, 0x01, 0x75, 0x09, 0x48];
+pub const RVA_MODEL_REQ_RELEASE: usize = 0x0161_1D80;
+pub const ENTRY_MODEL_REQ_RELEASE: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x0F, 0xB6, 0x41, 0x14, 0x83];
+pub const RVA_STR_REQ_MODEL: usize = 0x007A_0F90;
+pub const ENTRY_STR_REQ_MODEL: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57];
+pub const RVA_STR_REQ_HAS_LOADED: usize = 0x0530_80E0;
+pub const ENTRY_STR_REQ_HAS_LOADED: &[u8] = &[0x0F, 0xB7, 0x01, 0xA9, 0xFF, 0x3F, 0x00, 0x00, 0x0F, 0x85];
+pub const RVA_STR_REQ_RELEASE: usize = 0x052D_56F0;
+pub const ENTRY_STR_REQ_RELEASE: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x0F, 0xB7, 0x01, 0xA9, 0xFF];
+pub const RVA_MODEL_HAS_LOADED: usize = 0x04F1_6110;
+pub const ENTRY_MODEL_HAS_LOADED: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+pub const RVA_STR_REQ_TAG: usize = 0x0AAE_B6EC;
+
+/// `CPedFactory::CreatePedDirect` (`0x143B6A750`) look-resolution & look-loaded helpers:
+/// - `GetModelLookEntry(model_idx, look_idx) -> *const LookEntry` (`0x145B56120` -> `0x141D6FCE0`):
+///   returns the `0x20`-byte look entry `{ +0x00: u32 look_id, +0x04: u32 outfit_store_id, ... }`, or NULL past end.
+/// - `HasLookLoaded(model_idx, look12, flags) -> u8` (`0x14032AC60`): returns 1 once the look's clothing/body pack is resident.
+/// - `MANDY_PIPEWORK_OUTFIT_ID` (`0x181B_1544`): Mandy's authentic Pipework Character (bikini top `0x662D_9BF7`,
+///   g-string `0x191C_995C`, flip-flops `0x9690_A6D0`, necklace `0xBCB9_EEF9`, plus Pipework hair/head/body).
+pub const RVA_GET_MODEL_LOOK_ENTRY: usize = 0x05B5_6120;
+pub const ENTRY_GET_MODEL_LOOK_ENTRY: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xD6, 0xE8, 0xA4, 0xC8, 0x33, 0xFF];
+pub const RVA_HAS_LOOK_LOADED: usize = 0x0032_AC60;
+pub const ENTRY_HAS_LOOK_LOADED: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x89, 0xC8, 0xF7];
+pub const MANDY_PIPEWORK_OUTFIT_ID: u32 = 0x181B_1544;
+
+/// Native GTA 6 `CEntityPromptNameComponent` (ECS slot `0x6a`, pool `0x1499AB020`, manager `0x14993C290`):
+/// read directly by `GetPedPromptDisplayName` (`0x142FF4F50` -> `0x1430454B0` -> `dword [comp + 0x20]`)
+/// and formatted through `CTheText` (`0x1436FA1C5` -> `0x1422DB5B0` -> `0x141816DD0`) so locking onto
+/// Mandy displays `"MANDY"` (`0x2CF6_1041`) instead of ambient `"LOCAL"`.
+pub const RVA_GET_ENTITY_PROMPT_NAME_COMP: usize = 0x0275_1110;
+pub const ENTRY_GET_ENTITY_PROMPT_NAME_COMP: &[u8] =
+    &[0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x94, 0xE2, 0x46, 0x08];
+pub const RVA_ADD_ENTITY_PROMPT_NAME_COMP: usize = 0x01A5_CAE0;
+pub const ENTRY_ADD_ENTITY_PROMPT_NAME_COMP: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0xB8];
+pub const RVA_ENTITY_PROMPT_NAME_MGR: usize = 0x0993_C290;
+pub const RVA_ENTITY_PROMPT_NAME_POOL: usize = 0x099A_B020;
+/// Verified stock `CTheText` label hash for `"Mandy"` (proven live in Contacts & WhatUp! chat header).
+pub const MANDY_PROMPT_NAME_HASH: u32 = 0x2CF6_1041;
+
+/// 100% TLS-free world-space ped creation & cleanup (verified at `0x144BEFC20`, `0x144C0CC00`, `0x143B6A750`, `0x1409EA7E0`).
+/// When `byte [params + 8] == 0x22`, `CPedFactory::CreatePedDirect` (`0x143B6A750`) automatically resolves
+/// and applies the ped's stock default outfit (`0x14075F0E0` + `0x14032AC60` + `0x145BAFA20`), constructs `CPed`,
+/// and adds it to `CGameWorld` (`0x141081000`).
+pub const RVA_PED_CREATE_PARAMS_INIT: usize = 0x009A_C2E0;
+pub const ENTRY_PED_CREATE_PARAMS_INIT: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x29, 0x74];
+pub const RVA_PED_CREATE_DIRECT: usize = 0x03B6_A750;
+pub const ENTRY_PED_CREATE_DIRECT: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x80, 0x79, 0x08];
+pub const RVA_PED_POST_SPAWN_INIT: usize = 0x0128_AC60;
+pub const ENTRY_PED_POST_SPAWN_INIT: &[u8] = &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x58, 0x44, 0x89, 0xC3, 0x41];
+/// Universal lock-free, double-delete-safe `CEntity::QueueDestroy(CEntity*) -> u8` (`0x1409EA7E0`,
+/// reads `[entity + 0x30]` entity kind so it works on `CPed`, `CVehicle`, and `CObject`).
+pub const RVA_QUEUE_DESTROY_ENTITY: usize = 0x009E_A7E0;
+pub const ENTRY_QUEUE_DESTROY_ENTITY: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x8B, 0x89];
+
+/// Read-only ped state queries (100% TLS-free):
+/// - `IsPedDeadOrDying(ped_ref: u32) -> u8` (`0x144E23920`: checks `death_state in {5, 6}`).
+/// - `GetPedVehicle(ped_ref: u32) -> CVehicle*` (`0x144EB3750` -> `0x144EB3780` -> `0x144EB37F0`).
+pub const RVA_IS_PED_DEAD_OR_DYING: usize = 0x04E2_3920;
+pub const ENTRY_IS_PED_DEAD_OR_DYING: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0xE8, 0x17, 0x00, 0x00, 0x00, 0x83];
+pub const RVA_GET_PED_VEHICLE: usize = 0x04DD_7510;
+pub const ENTRY_GET_PED_VEHICLE: &[u8] = &[
+    0x48, 0x83, 0xEC, 0x28, 0xE8, 0x27, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x0F, 0xF6, 0x40,
+];
+
+/// Verified native GTA 6 `CPedGroup` / `CPedGroups` companion follower implementations (called under `RVA_NATIVES_LOCK`):
+/// - `PED::GET_PED_GROUP_INDEX` (`0x145E8F3B0`, wrapper `0x144BCC890`, hash `0x4B18598A0E9D1ECC`):
+///   `(out_group_id: *mut GroupId16, ped: *const CPed)` — returns the ped's 16-byte `GroupId16` (for Jason,
+///   converts his permanent `PLAYER_GROUP` index `[group + 0x12E0]` when `[group + 0x1260] == 6`).
+/// - `PED::SET_GROUP_SEPARATION_RANGE` (`0x144BE2E40`, wrapper `0x144BD70A0`, hash `0x73011B1BBEFD387A`):
+///   `(group_id: *const GroupId16, range: f32)` — writes `CPedGroup + 0x101C` (`m_fMaxSeparation`) via `0x141AE8850`.
+/// - `PED::SET_GROUP_FORMATION` (`0x144BE2E90`, wrapper `0x144BD7040`, hash `0x508173E131D0A03C`):
+///   `(group_id: *const GroupId16, formation_type: i32)` — maps enum via `0x14413BA80` -> `0x14127F310` (`0` = default).
+/// - `PED::SET_PED_AS_GROUP_MEMBER` (`0x144BE21E0`, wrapper `0x144BD7B80`, hash `0x9A24CE4A60CB7F01`):
+///   `(ped_ref: *const EntityRef16, group_id: *const GroupId16)` — checks `IsWithinSeparationRange` (`0x144151920`),
+///   calls `CPedGroupMembership::AddFollower` (`0x141817240`), updates `CPedGroup::Process` (`0x140E6D980`),
+///   and links follower into native `CPedGroupIntelligence` (`0x140F94B30` -> `CTaskFollowLeaderInFormation` + vehicle sync).
+/// - `PED::SET_PED_NEVER_LEAVES_GROUP` (`0x144BE1A70`, wrapper `0x144BD8430`, hash `0x4C0DB9B8D1D0BDBF`):
+///   `(ped_ref: *const EntityRef16, group_id: *const GroupId16, toggle: u8)` — sets bit `0x1C` of `[ped_config_flags + 0xE40]`.
+/// - `PED::IS_PED_IN_GROUP_OF` (`0x144BE7A90`, wrapper `0x144BD0840`, hash `0xCB98EE6E644FE1C7`):
+///   `(ped: *const CPed, group_id: *const GroupId16, check_leader: u8) -> u8` — checks group membership.
+/// - `PED::REMOVE_PED_FROM_GROUP` (`0x144BE5690`, wrapper `0x144BD43F0`, hash `0x04EB943D128BFF80`):
+///   `(ped_ref: *const EntityRef16)` — removes non-player ped from `CPedGroupMembership` (`0x140997760`),
+///   updates `CPedGroup::Process` (`0x140E6D980`), and unlinks from group intelligence (`0x1404DFA50`).
+pub const RVA_GET_PED_GROUP_INDEX: usize = 0x05E8_F3B0;
+pub const ENTRY_GET_PED_GROUP_INDEX: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0xC5];
+pub const RVA_SET_GROUP_SEPARATION_RANGE: usize = 0x04BE_2E40;
+pub const ENTRY_SET_GROUP_SEPARATION_RANGE: &[u8] = &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x29, 0x74];
+pub const RVA_SET_GROUP_FORMATION: usize = 0x04BE_2E90;
+pub const ENTRY_SET_GROUP_FORMATION: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8];
+pub const RVA_SET_PED_AS_GROUP_MEMBER: usize = 0x04BE_21E0;
+pub const ENTRY_SET_PED_AS_GROUP_MEMBER: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
+pub const RVA_SET_PED_NEVER_LEAVES_GROUP: usize = 0x04BE_1A70;
+pub const ENTRY_SET_PED_NEVER_LEAVES_GROUP: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC];
+pub const RVA_IS_PED_IN_GROUP_OF: usize = 0x04BE_7A90;
+pub const ENTRY_IS_PED_IN_GROUP_OF: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38];
+pub const RVA_REMOVE_PED_FROM_GROUP: usize = 0x04BE_5690;
+pub const ENTRY_REMOVE_PED_FROM_GROUP: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B];
+
+/// Verified native GTA 6 `TASK_*` script-thread implementations (called under `RVA_NATIVES_LOCK`):
+/// - `TASK_FOLLOW_NAV_MESH_TO_COORD` (`0x1444E80A0`, wrapper `0x1444C5780`, hash `0xB18F2271E4EB8ABE`, `tid=0x41`):
+///   full RAGE navmesh pathfinder (`CTaskComplexControlMovement` `0x108` + `0x1434F0A30`, `m_fWarpTimer = timeout * 0.001`,
+///   so `-1` disables warping) — walks cleanly around walls, furniture, doors, and down stairs on dismissal.
+/// - `TASK_WANDER_STANDARD` (`0x1444D4DC0`, wrapper `0x1444CA840`, hash `0x503859E25F493741`):
+///   makes a dismissed ped stroll naturally along sidewalks/streets using navmesh.
+/// - `TASK_GO_STRAIGHT_TO_COORD` (`0x1444E8930`, wrapper `0x1444C53D0`, hash `0x404713338D66876C`, `tid=0x39`).
+/// - `TASK_ENTER_VEHICLE` (`0x144BFD0F0`, wrapper `0x144BF9D30`, hash `0x4A5BE6D558397AB4`, `tid=0x1E`).
+/// - `TASK_LEAVE_VEHICLE` (`0x1444E1EA0` -> `0x1444E1F00`, `tid=0x35`, hash `0x5B6F41FD2C24319E`).
+/// - `GetPedIntelligence` (`0x144DA10F0`) + `FindTaskActiveByType` (`0x144F3EA60`, verified via `0x144A980C0`):
+///   read-only check whether a primary `aiTask` (e.g. `TASK_ID_CONTROL_MOVEMENT = 0x108`) is still active on `ped`.
+pub const RVA_TASK_FOLLOW_NAV_MESH_TO_COORD: usize = 0x044E_80A0;
+pub const ENTRY_TASK_FOLLOW_NAV_MESH_TO_COORD: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x05, 0x00];
+pub const RVA_TASK_WANDER_STANDARD: usize = 0x044D_4DC0;
+pub const ENTRY_TASK_WANDER_STANDARD: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00];
+pub const RVA_GET_PED_INTELLIGENCE: usize = 0x04DA_10F0;
+pub const ENTRY_GET_PED_INTELLIGENCE: &[u8] =
+    &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00];
+pub const RVA_FIND_TASK_ACTIVE_BY_TYPE: usize = 0x04F3_EA60;
+pub const ENTRY_FIND_TASK_ACTIVE_BY_TYPE: &[u8] =
+    &[0x8B, 0x05, 0xF2, 0x57, 0xCF, 0x02, 0x4C, 0x8D, 0x0D, 0xA3, 0x65, 0xA1];
+pub const TASK_ID_CONTROL_MOVEMENT: u32 = 0x108;
+pub const DEFAULT_NAVMESH_FINAL_HEADING: f32 = 40_000.0;
+pub const RVA_TASK_GO_STRAIGHT_TO_COORD: usize = 0x044E_8930;
+pub const ENTRY_TASK_GO_STRAIGHT_TO_COORD: &[u8] = &[
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xE8, 0x03, 0x00, 0x00, 0xC5, 0xF8, 0x29, 0xBC,
+];
+pub const RVA_TASK_ENTER_VEHICLE: usize = 0x04BF_D0F0;
+pub const ENTRY_TASK_ENTER_VEHICLE: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81];
+pub const RVA_TASK_LEAVE_VEHICLE: usize = 0x044E_1EA0;
+pub const ENTRY_TASK_LEAVE_VEHICLE: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x68, 0xC4, 0xC1, 0x78, 0x10, 0x01, 0x4C, 0x8D, 0x4C, 0x24, 0x50];
+
+/// Verified native GTA 6 `CBlipManager` + `CGpsManager` (live-verified in `mod-burglary/src/rva.rs`).
+pub const RVA_BLIP_GET_MGR: usize = 0x00C1_A840;
+pub const ENTRY_BLIP_GET_MGR: &[u8] = &[0x48, 0x8B, 0x05, 0x89, 0x03, 0xD8, 0x08, 0xC3, 0xCC, 0xCC];
+pub const RVA_BLIP_CREATE: usize = 0x00C1_C150;
+pub const ENTRY_BLIP_CREATE: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x49];
+pub const RVA_BLIP_DESTROY: usize = 0x001F_13D0;
+pub const ENTRY_BLIP_DESTROY: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xD2, 0x74, 0x1D, 0x48];
+pub const RVA_BLIP_FROM_HANDLE: usize = 0x0154_46D0;
+pub const ENTRY_BLIP_FROM_HANDLE: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xCE, 0xE8, 0x64, 0x44];
+pub const RVA_BLIP_SET_SPRITE: usize = 0x00C1_BA00;
+pub const ENTRY_BLIP_SET_SPRITE: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x85, 0xD2, 0x0F];
+pub const RVA_BLIP_ADD_MODIFIER: usize = 0x00C1_BB10;
+pub const ENTRY_BLIP_ADD_MODIFIER: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x8A, 0x81, 0x4B, 0x01];
+pub const RVA_BLIP_SET_NAME: usize = 0x00C1_B770;
+pub const ENTRY_BLIP_SET_NAME: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8A, 0x81, 0x4B];
+pub const RVA_BLIP_MAKE_STR: usize = 0x0375_E010;
+pub const ENTRY_BLIP_MAKE_STR: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48];
+pub const RVA_BLIP_FREE_STR: usize = 0x00C1_B950;
+pub const ENTRY_BLIP_FREE_STR: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x31, 0xD2, 0x48, 0x89, 0xCE];
+pub const RVA_BLIP_SET_COORDS: usize = 0x044E_F2D0;
+pub const ENTRY_BLIP_SET_COORDS: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xD6, 0xE8, 0xF3];
+pub const RVA_GPS_SET_BLIP: usize = 0x022D_DFD0;
+pub const ENTRY_GPS_SET_BLIP: &[u8] = &[0x89, 0x91, 0xBC, 0x04, 0x00, 0x00, 0x48, 0x8B, 0x89, 0xF0];
+pub const RVA_MAP_SET_BLIP_ROUTE: usize = 0x02D1_EC70;
+pub const ENTRY_MAP_SET_BLIP_ROUTE: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xD8, 0x00, 0x00];
+pub const RVA_GPS_CLEAR_ROUTE: usize = 0x02A7_8F40;
+pub const ENTRY_GPS_CLEAR_ROUTE: &[u8] = &[0xE9, 0x0B, 0x00, 0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
+const RVA_BLIP_COORD_SRC_VTABLE: usize = 0x066E_0090;
+const RVA_GPS_MGR_PTR: usize = 0x074F_C260;
+const RVA_GPS_ROUTE_MGR_PTR: usize = 0x07BC_7E88;
+pub const GPS_ROUTE_COLOR_MISSION: u32 = 0x0490_DEB3;
+
+// --- Verified globals ---
+pub const RVA_PLAYER_PED: usize = 0x0AB5_6E38;
+pub const RVA_PED_POOL: usize = 0x0ABB_6918;
+/// `CVehiclePool` (`0x14ABBE8C8`, verified at `0x141D32DE9` & `0x140008C36`, `[veh + 0x30] == 2`,
+/// same `fwBasePool` layout as `RVA_PED_POOL`).
+pub const RVA_VEHICLE_POOL: usize = 0x0ABB_E8C8;
+/// `CObjectPool` (`0x14ABBE2E8`, verified at `0x145AD8EC0`: `joaat("Object") == 0x39958261`, stride `0x110`,
+/// `[obj + 0x30] == 4`, same `fwBasePool` layout as `RVA_PED_POOL`).
+pub const RVA_OBJECT_POOL: usize = 0x0ABB_E2E8;
+pub const RVA_COMP_MUL: usize = 0x0ABB_EECC;
+pub const RVA_COMP_TABLE: usize = 0x0ABB_EED8;
+pub const RVA_COMP_POOL: usize = 0x0ABB_EEE8;
+
+// Model map globals (verified in `swap/wears.rs`)
+const RVA_MAP_COUNT: usize = 0x076D_5CD4;
+const RVA_MAP_BUCKETS: usize = 0x076D_5CD8;
+const RVA_IN_USE: usize = 0x076D_5CC0;
+const RVA_RECORDS: usize = 0x076D_5C98;
+const RVA_STRIDE: usize = 0x076D_5CA0;
+const BUCKET_STRIDE: usize = 0x58;
+const NO_MODEL: u32 = 0x003F_FFFF;
+
+/// Verified 64-bit `mm3_64` model keys (`MANDY-MOD-PLAN.md`, `wardrobe.rs`, `swap/wears.rs`).
+pub const MANDY_MODEL_KEY: u64 = 0x9546_0BFD_B390_7738;
+pub const VICKI_MODEL_KEY: u64 = 0x6307_3D1E_E4A0_783A;
+pub const JASON_MODEL_KEY: u64 = 0xFBF1_DAE4_1545_B75D;
+pub const LUCIA_MODEL_KEY: u64 = 0x6B13_B6B4_3F95_9856;
+/// Dancer ped model (`packs.rpf@3a60010`, proven in `swap/wears.rs:679`) that defines Mandy's exact
+/// skin-tone-matched female genitals `0x1ee1_efb2` (parent `0x7f6c_d8ad` -> `bodygenitalsgen_fr1_008`,
+/// lower diffuse `0x02c1b0930d8c1f3f`, byte-for-byte identical to Mandy's own `bodylowers` `0x2d33_8191`).
+pub const MANDY_TONE_MODEL_KEY: u64 = 0x60C2_ED33_168C_A0AB;
+/// Where a model record keeps the hash its outfits are filed under (`swap/wears.rs`).
+const RECORD_WARDROBE_OFF: usize = 0x21C;
+
+/// Verified entity offsets.
+pub const ENT_MODEL_INFO_OFF: usize = 0x20;
+pub const ENT_KIND_OFF: usize = 0x30;
+pub const ENT_RIGHT_OFF: usize = 0x40;
+pub const ENT_FWD_OFF: usize = 0x50;
+pub const ENT_UP_OFF: usize = 0x60;
+pub const ENT_POS_OFF: usize = 0x70;
+pub const ENT_HANDLE_OFF: usize = 0x9C;
+
+#[inline]
+pub fn base() -> usize {
+    BASE.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn is_valid_ptr(addr: usize) -> bool {
+    addr >= 0x1_0000 && addr < 0x0000_7FFF_FFFF_0000
+}
+
+#[inline]
+pub unsafe fn rd<T: Copy>(addr: usize) -> Option<T> {
+    if !is_valid_ptr(addr) {
+        return None;
+    }
+    Some(unsafe { (addr as *const T).read_unaligned() })
+}
+
+#[inline]
+pub unsafe fn wr<T: Copy>(addr: usize, val: T) {
+    if is_valid_ptr(addr) {
+        unsafe { (addr as *mut T).write_unaligned(val) };
+    }
+}
+
+#[inline]
+pub fn check_bytes(addr: usize, expected: &[u8]) -> bool {
+    if !is_valid_ptr(addr) {
+        return false;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(addr as *const u8, expected.len()) };
+    slice == expected
+}
+
+/// Checks all required entry-byte signatures before installing any hook.
+/// (`aud_speech_line_play_q` is checked separately because diagnostics builds of `apps/larp` may hook it.)
+pub fn verify_all_entries(b: usize) -> Result<(), String> {
+    let table: &[(&str, usize, &[u8])] = &[
+        ("crSkeleton::Update", RVA_CR_SKELETON_UPDATE, ENTRY_CR_SKELETON_UPDATE),
+        ("crSkeleton::PoseAndUpdateFused", RVA_CR_SKELETON_POSE_UPDATE, ENTRY_CR_SKELETON_POSE_UPDATE),
+        ("crExpressions::ProcessAll", RVA_CR_EXPR_PROCESS_ALL, ENTRY_CR_EXPR_PROCESS_ALL),
+        ("crSkeleton::ComputeBoneObj", RVA_COMPUTE_BONE_OBJ, ENTRY_COMPUTE_BONE_OBJ),
+        ("smhGroomInstance::UpdateBBox", RVA_SMH_UPDATE_BBOX, ENTRY_SMH_UPDATE_BBOX),
+        ("smhGroomInstance::PackBBox", RVA_SMH_PACK_BBOX, ENTRY_SMH_PACK_BBOX),
+        ("smhGroom::ComputeSkinnedBBox", RVA_SMH_COMPUTE_BBOX, ENTRY_SMH_COMPUTE_BBOX),
+        ("camManager::PropagateFrame", RVA_PROPAGATE_FRAME, ENTRY_PROPAGATE_FRAME),
+        ("scrThread::UpdateAll", RVA_SCR_UPDATE_ALL, ENTRY_SCR_UPDATE_ALL),
+        ("scrFiberScheduler::DrainPending", RVA_SCR_FIBER_DRAIN, ENTRY_SCR_FIBER_DRAIN),
+        ("CConversationDirector::Update", RVA_CONV_DIR_UPDATE, ENTRY_CONV_DIR_UPDATE),
+        ("audNorthAudioEngine::UnPause", RVA_AUDIO_UNPAUSE, ENTRY_AUDIO_UNPAUSE),
+        ("audNorthAudioEngine::PauseStreams", RVA_AUDIO_PAUSE_STREAMS, ENTRY_AUDIO_PAUSE_STREAMS),
+        ("audNorthAudioEngine::UnPauseStreams", RVA_AUDIO_UNPAUSE_STREAMS, ENTRY_AUDIO_PAUSE_STREAMS),
+        ("ComputeSpeechTimerId", RVA_COMPUTE_SPEECH_TIMER_ID, ENTRY_COMPUTE_SPEECH_TIMER_ID),
+        ("GetAudioEngine", RVA_GET_AUDIO_ENGINE, ENTRY_GET_AUDIO_ENGINE),
+        ("fwTimer::AddPauseRequest", RVA_TIMER_ADD_PAUSE_REQ, ENTRY_TIMER_ADD_PAUSE_REQ),
+        ("fwTimer::RemovePauseRequest", RVA_TIMER_REMOVE_PAUSE_REQ, ENTRY_TIMER_REMOVE_PAUSE_REQ),
+        ("CAnimSceneManager::Update", RVA_ANIM_SCENE_MGR_UPDATE, ENTRY_ANIM_SCENE_MGR_UPDATE),
+        ("CAnimSceneManager::UpdateStage", RVA_ANIM_SCENE_UPDATE_STAGE, ENTRY_ANIM_SCENE_UPDATE_STAGE),
+        ("CAnimSceneManager::UpdateEventsStage", RVA_ANIM_SCENE_EVENTS_STAGE, ENTRY_ANIM_SCENE_EVENTS_STAGE),
+        ("CAnimSceneEntity::UpdateAllStages", RVA_ANIM_SCENE_ENTITY_STAGE, ENTRY_ANIM_SCENE_ENTITY_STAGE),
+        ("CAnimSceneManager::DrainDeferredCommands", RVA_ANIM_SCENE_DRAIN_CMDS, ENTRY_ANIM_SCENE_DRAIN_CMDS),
+        ("aiTaskTree::UpdateTask", RVA_AI_TASK_UPDATE, ENTRY_AI_TASK_UPDATE),
+        ("fwAnimDirector::UpdateMotionTree", RVA_ANIM_DIR_UPDATE_MOTION, ENTRY_ANIM_DIR_UPDATE_MOTION),
+        ("CPed::SetMatrix", RVA_PED_SET_MATRIX, ENTRY_PED_SET_MATRIX),
+        ("CEntity::SetPosition", RVA_ENTITY_SET_POSITION, ENTRY_ENTITY_SET_POSITION),
+        ("EveryFrameStreamTick", RVA_EVERY_FRAME_STREAM, ENTRY_EVERY_FRAME_STREAM),
+        ("Native::GET_GAME_TIMER", RVA_NATIVE_GET_GAME_TIMER, ENTRY_NATIVE_SIMPLE_TIMER),
+        ("Native::GET_UNSCALED_TIMER", RVA_NATIVE_GET_UNSCALED_TIMER, ENTRY_NATIVE_SIMPLE_TIMER),
+        ("Native::GET_FRAME_COUNT", RVA_NATIVE_GET_FRAME_COUNT, ENTRY_NATIVE_SIMPLE_TIMER),
+        ("Native::GET_GAME_TIMER_SECS", RVA_NATIVE_GET_GAME_TIMER_SECS, ENTRY_NATIVE_GET_GAME_TIMER_SECS),
+        ("PedCompIsReqMode", RVA_PED_COMP_IS_REQ_MODE, ENTRY_PED_COMP_IS_REQ_MODE),
+        ("GetEntitySkeleton", RVA_GET_ENTITY_SKELETON, ENTRY_GET_ENTITY_SKELETON),
+        ("GetBoneIndexFromTag", RVA_GET_BONE_IDX_FROM_TAG, ENTRY_GET_BONE_IDX_FROM_TAG),
+        ("GetEntityBonePosition", RVA_GET_ENTITY_BONE_POS, ENTRY_GET_ENTITY_BONE_POS),
+        ("PutPiece", RVA_PUT_PIECE, ENTRY_PUT_PIECE),
+        ("ItemDef", RVA_ITEM_DEF, ENTRY_ITEM_DEF),
+        ("Unlock", RVA_UNLOCK, ENTRY_UNLOCK),
+        ("DefaultLook", RVA_DEFAULT_LOOK, ENTRY_DEFAULT_LOOK),
+        ("LoadLook", RVA_LOAD_LOOK, ENTRY_LOAD_LOOK),
+        ("EntityToRef16", RVA_ENTITY_TO_REF16, ENTRY_ENTITY_TO_REF16),
+        ("FreezeEntity", RVA_FREEZE_ENTITY, ENTRY_FREEZE_ENTITY),
+        ("SetEntityCollision", RVA_SET_ENTITY_COLLISION, ENTRY_SET_ENTITY_COLLISION),
+        ("SetEntityVisibleForModule", RVA_SET_ENTITY_VISIBLE_MODULE, ENTRY_SET_ENTITY_VISIBLE_MODULE),
+        ("SetEntityCoords", RVA_SET_ENTITY_COORDS, ENTRY_SET_ENTITY_COORDS),
+        ("ClearPedTasksImm", RVA_CLEAR_PED_TASKS_IMM, ENTRY_CLEAR_PED_TASKS_IMM),
+        ("FeedPostType1", RVA_FEED_POST_TYPE1, ENTRY_FEED_POST_TYPE1),
+        ("ModalItemCtor", RVA_MODAL_ITEM_CTOR, ENTRY_MODAL_ITEM_CTOR),
+        ("FeedPostModal", RVA_FEED_POST_MODAL, ENTRY_FEED_POST_MODAL),
+        ("FeedDismiss", RVA_FEED_DISMISS, ENTRY_FEED_DISMISS),
+        ("UIEventBus::Dispatch", RVA_UI_EVENT_BUS_DISPATCH, ENTRY_UI_EVENT_BUS_DISPATCH),
+        ("SpeechInitParams::ctor", RVA_SPEECH_INIT_PARAMS_CTOR, ENTRY_SPEECH_INIT_PARAMS_CTOR),
+        ("SpeechInitParams::SetParams", RVA_SPEECH_SET_PARAMS, ENTRY_SPEECH_SET_PARAMS),
+        ("SpeechInitParams::dtor", RVA_SPEECH_INIT_PARAMS_DTOR, ENTRY_SPEECH_INIT_PARAMS_DTOR),
+        ("sysMemAllocator::Free", RVA_SYS_MEM_FREE, ENTRY_SYS_MEM_FREE),
+        ("PlayPedSpeech", RVA_PLAY_PED_SPEECH, ENTRY_PLAY_PED_SPEECH),
+        ("SpeechHandle::ctor", RVA_SPEECH_HANDLE_CTOR, ENTRY_SPEECH_HANDLE_CTOR),
+        ("SpeechHandle::Resolve", RVA_SPEECH_HANDLE_RESOLVE, ENTRY_SPEECH_HANDLE_RESOLVE),
+        ("StopSpeechHandle", RVA_STOP_SPEECH_HANDLE, ENTRY_STOP_SPEECH_HANDLE),
+        ("SpeechHandle::dtor", RVA_SPEECH_HANDLE_DTOR, ENTRY_SPEECH_HANDLE_DTOR),
+        ("GetSpeechBankId", RVA_SPEECH_GET_BANK_ID, ENTRY_SPEECH_GET_BANK_ID),
+        ("RequestVocalizationBank", RVA_SPEECH_REQUEST_BANK, ENTRY_SPEECH_REQUEST_BANK),
+        ("LoadVocalizationBank", RVA_SPEECH_LOAD_BANK, ENTRY_SPEECH_LOAD_BANK),
+        ("GetWaveSlotByHandle", RVA_SPEECH_GET_WAVE_SLOT, ENTRY_SPEECH_GET_WAVE_SLOT),
+        ("ReleaseVocalizationBank", RVA_SPEECH_RELEASE_BANK, ENTRY_SPEECH_RELEASE_BANK),
+        ("UIItemCreator::OnFullRefresh", RVA_UI_ITEM_CREATOR_FULL_REFRESH, ENTRY_UI_ITEM_CREATOR_FULL_REFRESH),
+        ("UIItemCreator::OnCollectionChanged", RVA_UI_ITEM_CREATOR_COLL_CHANGED, ENTRY_UI_ITEM_CREATOR_COLL_CHANGED),
+        ("UIObjTemplate::OnFullRefresh", RVA_UI_OBJ_TEMPLATE_FULL_REFRESH, ENTRY_UI_OBJ_TEMPLATE_FULL_REFRESH),
+        ("UIDataModelPath::Canonicalize", RVA_UI_DATAMODEL_PATH_CANONICALIZE, ENTRY_UI_DATAMODEL_PATH_CANONICALIZE),
+        ("UIItemCreator::CreateAndInsertUIItem", RVA_UI_ITEM_CREATOR_CREATE_ITEM, ENTRY_UI_ITEM_CREATOR_CREATE_ITEM),
+        ("UIItemCreator::ClearUIItems", RVA_UI_ITEM_CREATOR_CLEAR_ITEMS, ENTRY_UI_ITEM_CREATOR_CLEAR_ITEMS),
+        ("GetUIContainerInterfaceId", RVA_UI_GET_CONTAINER_IFACE_ID, ENTRY_UI_GET_CONTAINER_IFACE_ID),
+        // Note: `UIScriptEventMgr::PushEvent` (`0x01B9_6760`) may already carry `wardrobe.rs`'s 14-byte
+        // `FF 25 00 00 00 00 <addr>` detour; `lib.rs::install_or_chain_detour` verifies either pristine
+        // entry bytes or a valid `FF 25` jump and chains cleanly onto it.
+        ("parStructure::RegisterStatic", RVA_PAR_REGISTER_STATIC, ENTRY_PAR_REGISTER_STATIC),
+        ("CreateParDataModelNode", RVA_CREATE_PAR_DATAMODEL_NODE, ENTRY_CREATE_PAR_DATAMODEL_NODE),
+        ("CParDataModelNode::Bind", RVA_PAR_DATAMODEL_BIND, ENTRY_PAR_DATAMODEL_BIND),
+        ("UIDataModelMgr::RegisterRoot", RVA_UI_DATAMODEL_REGISTER_ROOT, ENTRY_UI_DATAMODEL_REGISTER_ROOT),
+        ("UIDataModel::BuildPropertyPathKey", RVA_UI_DATAMODEL_BUILD_PATH, ENTRY_UI_DATAMODEL_BUILD_PATH),
+        ("UIDataModelMgr::NotifyPropertyChanged", RVA_UI_DATAMODEL_NOTIFY_PROP, ENTRY_UI_DATAMODEL_NOTIFY_PROP),
+        ("atHashStringNamespace::Hash", RVA_HASH32_NS, ENTRY_HASH32_NS),
+        ("atHashString64Namespace::Hash", RVA_HASH64_NS, ENTRY_HASH64_NS),
+        ("REQUEST_UIAPP_TRANSITION_BY_HASH", RVA_REQUEST_UIAPP_TRANSITION, ENTRY_REQUEST_UIAPP_TRANSITION),
+        ("PlaySoundFrontend", RVA_PLAY_SOUND_FRONTEND, ENTRY_PLAY_SOUND_FRONTEND),
+        ("uiUnlockEvaluatorMission::Evaluate", RVA_MISSION_UNLOCK_EVAL, ENTRY_MISSION_UNLOCK_EVAL),
+        ("GetMissionProgressionMgr", RVA_GET_PROGRESSION_MGR, ENTRY_GET_PROGRESSION_MGR),
+        ("sysMemAllocator::Allocate", RVA_GAME_ALLOC, ENTRY_GAME_ALLOC),
+        ("CModelRequest::Request", RVA_MODEL_REQ_REQUEST, ENTRY_MODEL_REQ_REQUEST),
+        ("CModelRequest::HasLoaded", RVA_MODEL_REQ_HAS_LOADED, ENTRY_MODEL_REQ_HAS_LOADED),
+        ("CModelRequest::Release", RVA_MODEL_REQ_RELEASE, ENTRY_MODEL_REQ_RELEASE),
+        ("strModelRequest::Request", RVA_STR_REQ_MODEL, ENTRY_STR_REQ_MODEL),
+        ("strModelRequest::IsRequested", RVA_STR_REQ_HAS_LOADED, ENTRY_STR_REQ_HAS_LOADED),
+        ("strModelRequest::Release", RVA_STR_REQ_RELEASE, ENTRY_STR_REQ_RELEASE),
+        ("CModelInfo::HasLoaded", RVA_MODEL_HAS_LOADED, ENTRY_MODEL_HAS_LOADED),
+        ("GetModelLookEntry", RVA_GET_MODEL_LOOK_ENTRY, ENTRY_GET_MODEL_LOOK_ENTRY),
+        ("HasLookLoaded", RVA_HAS_LOOK_LOADED, ENTRY_HAS_LOOK_LOADED),
+        ("GetEntityPromptNameComp", RVA_GET_ENTITY_PROMPT_NAME_COMP, ENTRY_GET_ENTITY_PROMPT_NAME_COMP),
+        ("AddEntityPromptNameComp", RVA_ADD_ENTITY_PROMPT_NAME_COMP, ENTRY_ADD_ENTITY_PROMPT_NAME_COMP),
+        ("CPedCreateParams::Init", RVA_PED_CREATE_PARAMS_INIT, ENTRY_PED_CREATE_PARAMS_INIT),
+        ("CPedFactory::CreatePedDirect", RVA_PED_CREATE_DIRECT, ENTRY_PED_CREATE_DIRECT),
+        ("CPed::PostSpawnInit", RVA_PED_POST_SPAWN_INIT, ENTRY_PED_POST_SPAWN_INIT),
+        ("CEntity::QueueDestroy", RVA_QUEUE_DESTROY_ENTITY, ENTRY_QUEUE_DESTROY_ENTITY),
+        ("IsPedDeadOrDying", RVA_IS_PED_DEAD_OR_DYING, ENTRY_IS_PED_DEAD_OR_DYING),
+        ("GetPedVehicle", RVA_GET_PED_VEHICLE, ENTRY_GET_PED_VEHICLE),
+        ("PED::GET_PED_GROUP_INDEX", RVA_GET_PED_GROUP_INDEX, ENTRY_GET_PED_GROUP_INDEX),
+        ("PED::SET_GROUP_SEPARATION_RANGE", RVA_SET_GROUP_SEPARATION_RANGE, ENTRY_SET_GROUP_SEPARATION_RANGE),
+        ("PED::SET_GROUP_FORMATION", RVA_SET_GROUP_FORMATION, ENTRY_SET_GROUP_FORMATION),
+        ("PED::SET_PED_AS_GROUP_MEMBER", RVA_SET_PED_AS_GROUP_MEMBER, ENTRY_SET_PED_AS_GROUP_MEMBER),
+        ("PED::SET_PED_NEVER_LEAVES_GROUP", RVA_SET_PED_NEVER_LEAVES_GROUP, ENTRY_SET_PED_NEVER_LEAVES_GROUP),
+        ("PED::IS_PED_IN_GROUP_OF", RVA_IS_PED_IN_GROUP_OF, ENTRY_IS_PED_IN_GROUP_OF),
+        ("PED::REMOVE_PED_FROM_GROUP", RVA_REMOVE_PED_FROM_GROUP, ENTRY_REMOVE_PED_FROM_GROUP),
+        ("TASK_FOLLOW_NAV_MESH_TO_COORD", RVA_TASK_FOLLOW_NAV_MESH_TO_COORD, ENTRY_TASK_FOLLOW_NAV_MESH_TO_COORD),
+        ("TASK_WANDER_STANDARD", RVA_TASK_WANDER_STANDARD, ENTRY_TASK_WANDER_STANDARD),
+        ("GetPedIntelligence", RVA_GET_PED_INTELLIGENCE, ENTRY_GET_PED_INTELLIGENCE),
+        ("FindTaskActiveByType", RVA_FIND_TASK_ACTIVE_BY_TYPE, ENTRY_FIND_TASK_ACTIVE_BY_TYPE),
+        ("TASK_GO_STRAIGHT_TO_COORD", RVA_TASK_GO_STRAIGHT_TO_COORD, ENTRY_TASK_GO_STRAIGHT_TO_COORD),
+        ("TASK_ENTER_VEHICLE", RVA_TASK_ENTER_VEHICLE, ENTRY_TASK_ENTER_VEHICLE),
+        ("TASK_LEAVE_VEHICLE", RVA_TASK_LEAVE_VEHICLE, ENTRY_TASK_LEAVE_VEHICLE),
+        ("CBlipManager::GetMgr", RVA_BLIP_GET_MGR, ENTRY_BLIP_GET_MGR),
+        ("CBlipManager::Create", RVA_BLIP_CREATE, ENTRY_BLIP_CREATE),
+        ("CBlipManager::Destroy", RVA_BLIP_DESTROY, ENTRY_BLIP_DESTROY),
+        ("CBlipManager::FromHandle", RVA_BLIP_FROM_HANDLE, ENTRY_BLIP_FROM_HANDLE),
+        ("CBlip::SetSprite", RVA_BLIP_SET_SPRITE, ENTRY_BLIP_SET_SPRITE),
+        ("CBlip::AddModifier", RVA_BLIP_ADD_MODIFIER, ENTRY_BLIP_ADD_MODIFIER),
+        ("CBlip::SetName", RVA_BLIP_SET_NAME, ENTRY_BLIP_SET_NAME),
+        ("CBlip::MakeStr", RVA_BLIP_MAKE_STR, ENTRY_BLIP_MAKE_STR),
+        ("CBlip::FreeStr", RVA_BLIP_FREE_STR, ENTRY_BLIP_FREE_STR),
+        ("CBlip::SetCoords", RVA_BLIP_SET_COORDS, ENTRY_BLIP_SET_COORDS),
+        ("CGpsManager::SetBlip", RVA_GPS_SET_BLIP, ENTRY_GPS_SET_BLIP),
+        ("MAP::SET_BLIP_ROUTE", RVA_MAP_SET_BLIP_ROUTE, ENTRY_MAP_SET_BLIP_ROUTE),
+        ("CGpsManager::ClearRoute", RVA_GPS_CLEAR_ROUTE, ENTRY_GPS_CLEAR_ROUTE),
+    ];
+    for &(name, rva, expected) in table {
+        if !check_bytes(b + rva, expected) {
+            return Err(format!("{name} at +{rva:#x} prologue mismatch"));
+        }
+    }
+    SPEECH_API_VERIFIED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Resolves `CBaseModelInfo*` for a 64-bit `mm3_64` model key (e.g. `MANDY_MODEL_KEY`).
+/// Resolves `(model_number, CBaseModelInfo*)` for a 64-bit `mm3_64` model key.
+pub fn lookup_model(key: u64) -> Option<(u32, usize)> {
+    let b = base();
+    if b == 0 || key == 0 {
+        return None;
+    }
+    unsafe {
+        let buckets = u64::from(rd::<u32>(b + RVA_MAP_COUNT)?);
+        if buckets == 0 {
+            return None;
+        }
+        let bucket = b + RVA_MAP_BUCKETS + (key % buckets) as usize * BUCKET_STRIDE;
+        let entries = (rd::<u32>(bucket + 4)? as usize).min(1 << 20);
+        let keys = rd::<usize>(bucket + 8)?;
+        let numbers = rd::<usize>(bucket + 0x18)?;
+        let idx = (0..entries).find(|&i| rd::<u64>(keys + i * 8) == Some(key))?;
+        let number = rd::<u32>(numbers + idx * 4)? & NO_MODEL;
+        if number == NO_MODEL {
+            return None;
+        }
+        let in_use = rd::<usize>(b + RVA_IN_USE)?;
+        if (rd::<u8>(in_use + (number >> 3) as usize)? >> (number & 7)) & 1 == 0 {
+            return None;
+        }
+        let records = rd::<usize>(b + RVA_RECORDS)?;
+        let stride = rd::<u32>(b + RVA_STRIDE)? as usize;
+        let record = rd::<usize>(records + number as usize * stride)?;
+        (record != 0).then_some((number, record))
+    }
+}
+
+/// Resolves `CBaseModelInfo*` for a 64-bit `mm3_64` model key (e.g. `MANDY_MODEL_KEY`).
+pub fn lookup_model_record(key: u64) -> Option<usize> {
+    lookup_model(key).map(|(_, rec)| rec)
+}
+
+/// Returns true if `ped` is `cs_mandy`.
+pub fn is_mandy_ped(ped: usize) -> bool {
+    let Some(mandy_rec) = lookup_model_record(MANDY_MODEL_KEY) else { return false };
+    unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(mandy_rec) }
+}
+
+/// Returns true if `ped` is `player_one` (Jason).
+pub fn is_jason_ped(ped: usize) -> bool {
+    let Some(jason_rec) = lookup_model_record(JASON_MODEL_KEY) else { return false };
+    unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(jason_rec) }
+}
+
+/// Resolves the model table index (`model_number`) for a live `CPed*` by matching its `CBaseModelInfo*`.
+pub fn ped_model_number(ped: usize) -> Option<u32> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ped) {
+        return None;
+    }
+    let want_rec = unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF)? };
+    if !is_valid_ptr(want_rec) {
+        return None;
+    }
+    if let Some((num, rec)) = lookup_model(MANDY_MODEL_KEY) {
+        if rec == want_rec {
+            return Some(num);
+        }
+    }
+    if let Some((num, rec)) = lookup_model(LUCIA_MODEL_KEY) {
+        if rec == want_rec {
+            return Some(num);
+        }
+    }
+    if let Some((num, rec)) = lookup_model(JASON_MODEL_KEY) {
+        if rec == want_rec {
+            return Some(num);
+        }
+    }
+    unsafe {
+        let records = rd::<usize>(b + RVA_RECORDS)?;
+        let stride = rd::<u32>(b + RVA_STRIDE)? as usize;
+        let in_use = rd::<usize>(b + RVA_IN_USE)?;
+        if stride == 0 || !is_valid_ptr(records) || !is_valid_ptr(in_use) {
+            return None;
+        }
+        // Scan active model indices up to 32,768 (game has ~12,326 models).
+        for num in 0..32_768u32 {
+            if (rd::<u8>(in_use + (num >> 3) as usize)? >> (num & 7)) & 1 == 0 {
+                continue;
+            }
+            if rd::<usize>(records + (num as usize) * stride) == Some(want_rec) {
+                return Some(num);
+            }
+        }
+    }
+    None
+}
+
+/// Pure lookup in the C++ clothing item store (`0x140065FB0(0, item)`): returns true once `item`'s
+/// wardrobe PRD0 file has finished streaming and is safe to pass to `RVA_PUT_PIECE`.
+pub fn item_def_exists(item: u32) -> bool {
+    let b = base();
+    if b == 0 {
+        return false;
+    }
+    unsafe {
+        let f: extern "win64" fn(u8, u32) -> usize = std::mem::transmute(b + RVA_ITEM_DEF);
+        f(0, item) != 0
+    }
+}
+
+/// Requests streaming of Vicki's full chest/nude look pack (`0xc4f3_abea` nipples, `0xb6eb_5ca8`
+/// areolas, `0xce4d_ee0e` stage skin — same proven fix as `wardrobe.rs` / `undress.rs`) and Lucia's
+/// shared `fr1` nude look (`0x5ba5_864b` genitals + `0x1058_a252` pubic hair) onto `target_ped`'s model.
+pub fn preload_mandy_nude_files(target_ped: usize) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(target_num) = ped_model_number(target_ped)
+        .or_else(|| lookup_model(MANDY_MODEL_KEY).map(|(n, _)| n))
+        .or_else(|| lookup_model(LUCIA_MODEL_KEY).map(|(n, _)| n))
+    else {
+        tracing::warn!("intimacy: could not resolve target model number for nude file preload");
+        return;
+    };
+    unsafe {
+        let default_look: extern "win64" fn(*mut u8, u32, u32) = std::mem::transmute(b + RVA_DEFAULT_LOOK);
+        let load_look: extern "win64" fn(*mut u8, u32, *const u8, u8) = std::mem::transmute(b + RVA_LOAD_LOOK);
+
+        // 1) Vicki's full look pack (`packs.rpf@3c74010`: defines nipples 0xc4f3_abea, areolas 0xb6eb_5ca8,
+        //    and stage skin overlay 0xce4d_ee0e cleanly onto fr1 bodies).
+        if let Some((vicki_num, vicki_rec)) = lookup_model(VICKI_MODEL_KEY) {
+            let filed = rd::<u32>(vicki_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
+            let mut count = 0usize;
+            let mut first = 0u32;
+            while count < 128 {
+                let mut l = [0u8; 16];
+                default_look(l.as_mut_ptr(), vicki_num, count as u32);
+                let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
+                let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
+                if (filed != 0 && under != filed) || (count > 0 && id == first) {
+                    break;
+                }
+                if count == 0 {
+                    first = id;
+                }
+                let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
+                let out: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                load_look(out.as_mut_ptr(), target_num, kept.as_ptr(), 1);
+                count += 1;
+            }
+            tracing::info!("intimacy: requested Vicki chest pack ({count} looks) stream onto model {target_num}");
+        }
+
+        // 2) Lucia's looks on BOTH `lucia_num` (proven in `swap/wears.rs:1080` to load `packs.rpf@2b71010`/`@63b7010`
+        //    into the C++ item store `0x140065FB0`) AND `target_num`, registering `0x5ba5_864b` (female genitals)
+        //    and `0x1058_a252` (pubic hair) for Mandy.
+        if let Some((lucia_num, _)) = lookup_model(LUCIA_MODEL_KEY) {
+            for idx in 0..4u32 {
+                let mut look = [0u8; 16];
+                default_look(look.as_mut_ptr(), lucia_num, idx);
+                let kept: &'static mut [u8; 16] = Box::leak(Box::new(look));
+                let out_l: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                load_look(out_l.as_mut_ptr(), lucia_num, kept.as_ptr(), 1);
+                if target_num != lucia_num {
+                    let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                    load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), 1);
+                }
+            }
+            tracing::info!("intimacy: requested Lucia fr1 nude pieces stream onto lucia={lucia_num} & target={target_num}");
+        }
+
+        // 3) Mandy's own looks (`packs.rpf@387e010`, etc.) so Mandy's Bikini pieces (`0x662d_9bf7` bra +
+        //    `0x191c_995c` undies) are registered in `0x140065FB0` even when Mandy spawned in tank top + shorts.
+        if let Some((mandy_num, mandy_rec)) = lookup_model(MANDY_MODEL_KEY) {
+            let filed = rd::<u32>(mandy_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
+            let mut count = 0usize;
+            let mut first = 0u32;
+            while count < 32 {
+                let mut l = [0u8; 16];
+                default_look(l.as_mut_ptr(), mandy_num, count as u32);
+                let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
+                let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
+                if (filed != 0 && under != filed) || (count > 0 && id == first) {
+                    break;
+                }
+                if count == 0 {
+                    first = id;
+                }
+                let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
+                let out_m: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                load_look(out_m.as_mut_ptr(), mandy_num, kept.as_ptr(), 1);
+                if target_num != mandy_num {
+                    let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                    load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), 1);
+                }
+                count += 1;
+            }
+            tracing::info!("intimacy: requested Mandy bikini pack ({count} looks) stream onto mandy={mandy_num} & target={target_num}");
+        }
+
+        // 4) Dancer / Mandy-tone nude pack (`packs.rpf@3a60010`, model `0x60C2_ED33_168C_A0AB`):
+        //    registers Mandy's exact skin-tone-matched female genitals `0x1ee1_efb2` (lower diffuse
+        //    `0x02c1b0930d8c1f3f`, byte-for-byte identical to Mandy's own `bodylowers` `0x2d33_8191`)
+        //    into the C++ item store `0x140065FB0`.
+        if let Some((tone_num, tone_rec)) = lookup_model(MANDY_TONE_MODEL_KEY) {
+            let filed = rd::<u32>(tone_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
+            let mut count = 0usize;
+            let mut first = 0u32;
+            while count < 64 {
+                let mut l = [0u8; 16];
+                default_look(l.as_mut_ptr(), tone_num, count as u32);
+                let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
+                let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
+                if (filed != 0 && under != filed) || (count > 0 && id == first) {
+                    break;
+                }
+                if count == 0 {
+                    first = id;
+                }
+                let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
+                let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), 1);
+                if tone_num != target_num {
+                    let out_d: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                    load_look(out_d.as_mut_ptr(), tone_num, kept.as_ptr(), 1);
+                }
+                count += 1;
+            }
+            tracing::info!(
+                "intimacy: requested Mandy-tone nude pack (packs.rpf@3a60010, {count} looks) stream onto tone={tone_num} & target={target_num}"
+            );
+        }
+    }
+}
+
+/// Current local player `CPed*`, or `None` during load/switch.
+pub fn local_player_ped() -> Option<usize> {
+    let b = base();
+    if b == 0 {
+        return None;
+    }
+    let p = unsafe { rd::<usize>(b + RVA_PLAYER_PED)? };
+    is_valid_ptr(p).then_some(p)
+}
+
+/// Unpacks a `CPed*`'s world position.
+pub fn entity_world_pos(ent: usize) -> Option<Vec3> {
+    let raw = unsafe { rd::<[u32; 4]>(ent + ENT_POS_OFF)? };
+    Some(unpack_world_pos(raw))
+}
+
+/// Reads an entity's generation-stamped 32-bit pool handle (`[ent + 0x9C]`), or `None` if invalid/zero.
+pub fn entity_handle(ent: usize) -> Option<u32> {
+    if !is_valid_ptr(ent) {
+        return None;
+    }
+    let h = unsafe { rd::<u32>(ent + ENT_HANDLE_OFF)? };
+    (h != 0).then_some(h)
+}
+
+/// Reads a `CPed*`'s forward heading (yaw in radians, matching `atan2(right.y, forward.y)`).
+pub fn entity_yaw(ent: usize) -> f32 {
+    unsafe {
+        let ry = rd::<f32>(ent + ENT_RIGHT_OFF + 4).unwrap_or(0.0);
+        let fy = rd::<f32>(ent + ENT_FWD_OFF + 4).unwrap_or(1.0);
+        ry.atan2(fy)
+    }
+}
+
+/// Walks the verified ped pool (`0x14ABB6918`, `helper-C.md` §1.2) and invokes `f(ped, pos, model_record)`
+/// for every live ped (excluding `skip_ped`).
+pub fn for_each_live_ped<F: FnMut(usize, Vec3, usize)>(skip_ped: usize, mut f: F) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_PED_POOL) else { return };
+        if !is_valid_ptr(pool) {
+            return;
+        }
+        let Some(items) = rd::<usize>(pool) else { return };
+        let Some(stride) = rd::<u32>(pool + 8) else { return };
+        let Some(count) = rd::<u32>(pool + 0x0C) else { return };
+        let Some(gen_ptr) = rd::<usize>(pool + 0x28) else { return };
+        let Some(mask) = rd::<u32>(pool + 0x30) else { return };
+        if !is_valid_ptr(items) || !is_valid_ptr(gen_ptr) || stride == 0 || count > 2048 {
+            return;
+        }
+        for i in 0..(count as usize) {
+            let Some(g) = rd::<u32>(gen_ptr + i * 4) else { break };
+            if (mask & !g) != 0 {
+                continue;
+            }
+            let ped = items + i * (stride as usize);
+            if ped == skip_ped || !is_valid_ptr(ped) {
+                continue;
+            }
+            if rd::<u8>(ped + ENT_KIND_OFF) != Some(3) {
+                continue;
+            }
+            let Some(pos) = entity_world_pos(ped) else { continue };
+            let model_rec = rd::<usize>(ped + ENT_MODEL_INFO_OFF).unwrap_or(0);
+            f(ped, pos, model_rec);
+        }
+    }
+}
+
+/// Checks whether a previously captured `CPed*` pointer is still live in the ped pool.
+pub fn is_ped_live(ped: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ped) {
+        return false;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_PED_POOL) else { return false };
+        let (Some(items), Some(stride), Some(count), Some(gen_ptr), Some(mask)) = (
+            rd::<usize>(pool),
+            rd::<u32>(pool + 8),
+            rd::<u32>(pool + 0x0C),
+            rd::<usize>(pool + 0x28),
+            rd::<u32>(pool + 0x30),
+        ) else {
+            return false;
+        };
+        if !is_valid_ptr(items) || stride == 0 || ped < items {
+            return false;
+        }
+        let off = ped - items;
+        if off % (stride as usize) != 0 {
+            return false;
+        }
+        let idx = off / (stride as usize);
+        if idx >= (count as usize) {
+            return false;
+        }
+        let Some(g) = rd::<u32>(gen_ptr + idx * 4) else { return false };
+        (mask & !g) == 0 && rd::<u8>(ped + ENT_KIND_OFF) == Some(3)
+    }
+}
+
+/// Diagnostic stats returned by `for_each_live_object`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ObjectPoolStats {
+    pub pool: usize,
+    pub stride: u32,
+    pub count: u32,
+    pub live: usize,
+}
+
+/// Walks the verified `CObjectPool` (`0x14ABBE2E8`, `joaat("Object")`, stride `0x110`, `[obj + 0x30] == 4`)
+/// and invokes `f(obj, pos)` for every live dynamic `CObject` prop.
+/// Note: `fwBasePool::Init` (`0x1416CBEF4`) uses mask `0x1FFFF` (up to 131,071 slots).
+pub fn for_each_live_object<F: FnMut(usize, Vec3)>(mut f: F) -> ObjectPoolStats {
+    let mut stats = ObjectPoolStats::default();
+    let b = base();
+    if b == 0 {
+        return stats;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_OBJECT_POOL) else { return stats };
+        stats.pool = pool;
+        if !is_valid_ptr(pool) {
+            return stats;
+        }
+        let Some(items) = rd::<usize>(pool) else { return stats };
+        let Some(stride) = rd::<u32>(pool + 8) else { return stats };
+        let Some(count) = rd::<u32>(pool + 0x0C) else { return stats };
+        let Some(gen_ptr) = rd::<usize>(pool + 0x28) else { return stats };
+        let Some(mask) = rd::<u32>(pool + 0x30) else { return stats };
+        stats.stride = stride;
+        stats.count = count;
+        if !is_valid_ptr(items) || !is_valid_ptr(gen_ptr) || stride == 0 || count > 0x20000 {
+            return stats;
+        }
+        for i in 0..(count as usize) {
+            let Some(g) = rd::<u32>(gen_ptr + i * 4) else { break };
+            if (mask & !g) != 0 {
+                continue;
+            }
+            let obj = items + i * (stride as usize);
+            if !is_valid_ptr(obj) {
+                continue;
+            }
+            if rd::<u8>(obj + ENT_KIND_OFF) != Some(4) {
+                continue;
+            }
+            stats.live += 1;
+            let Some(pos) = entity_world_pos(obj) else { continue };
+            f(obj, pos);
+        }
+    }
+    stats
+}
+
+/// Walks the verified `CVehiclePool` (`0x14ABBE8C8`, `[veh + 0x30] == 2`, same `fwBasePool` layout)
+/// and invokes `f(veh, pos)` for every live `CVehicle`.
+pub fn for_each_live_vehicle<F: FnMut(usize, Vec3)>(mut f: F) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_VEHICLE_POOL) else { return };
+        if !is_valid_ptr(pool) {
+            return;
+        }
+        let Some(items) = rd::<usize>(pool) else { return };
+        let Some(stride) = rd::<u32>(pool + 8) else { return };
+        let Some(count) = rd::<u32>(pool + 0x0C) else { return };
+        let Some(gen_ptr) = rd::<usize>(pool + 0x28) else { return };
+        let Some(mask) = rd::<u32>(pool + 0x30) else { return };
+        if !is_valid_ptr(items) || !is_valid_ptr(gen_ptr) || stride == 0 || count > 2048 {
+            return;
+        }
+        for i in 0..(count as usize) {
+            let Some(g) = rd::<u32>(gen_ptr + i * 4) else { break };
+            if (mask & !g) != 0 {
+                continue;
+            }
+            let veh = items + i * (stride as usize);
+            if !is_valid_ptr(veh) {
+                continue;
+            }
+            if rd::<u8>(veh + ENT_KIND_OFF) != Some(2) {
+                continue;
+            }
+            let Some(pos) = entity_world_pos(veh) else { continue };
+            f(veh, pos);
+        }
+    }
+}
+
+/// Checks whether a previously captured `CVehicle*` pointer is still live in `CVehiclePool` (`0x14ABBE8C8`).
+pub fn is_vehicle_live(veh: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_valid_ptr(veh) {
+        return false;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_VEHICLE_POOL) else { return false };
+        let (Some(items), Some(stride), Some(count), Some(gen_ptr), Some(mask)) = (
+            rd::<usize>(pool),
+            rd::<u32>(pool + 8),
+            rd::<u32>(pool + 0x0C),
+            rd::<usize>(pool + 0x28),
+            rd::<u32>(pool + 0x30),
+        ) else {
+            return false;
+        };
+        if !is_valid_ptr(items) || stride == 0 || veh < items {
+            return false;
+        }
+        let off = veh - items;
+        if off % (stride as usize) != 0 {
+            return false;
+        }
+        let idx = off / (stride as usize);
+        if idx >= (count as usize) {
+            return false;
+        }
+        let Some(g) = rd::<u32>(gen_ptr + idx * 4) else { return false };
+        (mask & !g) == 0 && rd::<u8>(veh + ENT_KIND_OFF) == Some(2)
+    }
+}
+
+/// Checks whether a previously captured `CObject*` pointer is still live in `CObjectPool` (`0x14ABBE2E8`).
+pub fn is_object_live(obj: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_valid_ptr(obj) {
+        return false;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_OBJECT_POOL) else { return false };
+        let (Some(items), Some(stride), Some(count), Some(gen_ptr), Some(mask)) = (
+            rd::<usize>(pool),
+            rd::<u32>(pool + 8),
+            rd::<u32>(pool + 0x0C),
+            rd::<usize>(pool + 0x28),
+            rd::<u32>(pool + 0x30),
+        ) else {
+            return false;
+        };
+        if !is_valid_ptr(items) || stride == 0 || obj < items {
+            return false;
+        }
+        let off = obj - items;
+        if off % (stride as usize) != 0 {
+            return false;
+        }
+        let idx = off / (stride as usize);
+        if idx >= (count as usize) {
+            return false;
+        }
+        let Some(g) = rd::<u32>(gen_ptr + idx * 4) else { return false };
+        (mask & !g) == 0 && rd::<u8>(obj + ENT_KIND_OFF) == Some(4)
+    }
+}
+
+/// Finds Mandy (`cs_mandy`) within `max_dist` meters of `origin`.
+pub fn find_mandy_near(player: usize, origin: Vec3, max_dist: f32) -> Option<(usize, Vec3)> {
+    let mandy_rec = lookup_model_record(MANDY_MODEL_KEY)?;
+    let mut best: Option<(usize, Vec3, f32)> = None;
+    for_each_live_ped(player, |ped, pos, rec| {
+        if rec == mandy_rec {
+            let d = pos.dist(origin);
+            if d <= max_dist && best.map_or(true, |b| d < b.2) {
+                best = Some((ped, pos, d));
+            }
+        }
+    });
+    best.map(|(p, pos, _)| (p, pos))
+}
+
+/// Finds the nearest live non-player ped within `max_dist` meters of `origin` (for debug/replay hotkey).
+pub fn find_nearest_ped(player: usize, origin: Vec3, max_dist: f32) -> Option<(usize, Vec3)> {
+    let mut best: Option<(usize, Vec3, f32)> = None;
+    for_each_live_ped(player, |ped, pos, _| {
+        let d = pos.dist(origin);
+        if d <= max_dist && best.map_or(true, |b| d < b.2) {
+            best = Some((ped, pos, d));
+        }
+    });
+    best.map(|(p, pos, _)| (p, pos))
+}
+
+/// Calls `GetEntitySkeleton(ent) -> crSkeleton*` (`0x144E258A0`).
+pub fn entity_skeleton(ent: usize) -> Option<usize> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ent) {
+        return None;
+    }
+    let f: unsafe extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(b + RVA_GET_ENTITY_SKELETON) };
+    let skel = unsafe { f(ent) };
+    is_valid_ptr(skel).then_some(skel)
+}
+
+/// Calls `crSkeleton::GetBoneIndexFromTag(skel, tag, &mut out) -> bool` (`0x1400746E0`).
+pub fn bone_index_from_tag(skel: usize, tag: u32) -> Option<i32> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(skel) {
+        return None;
+    }
+    let f: unsafe extern "C" fn(usize, u32, *mut i32) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_GET_BONE_IDX_FROM_TAG) };
+    let mut idx = -1i32;
+    let ok = unsafe { f(skel, tag, &mut idx) };
+    (ok != 0 && idx >= 0).then_some(idx)
+}
+
+/// Calls `GetEntityBonePosition(ent, tag, &mut out) -> u8` (`0x140AAA700`).
+pub fn entity_bone_world_pos(ent: usize, tag: u32) -> Option<Vec3> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ent) {
+        return None;
+    }
+    #[repr(align(16))]
+    struct Aligned4([f32; 4]);
+    let mut out = Aligned4([0.0; 4]);
+    let f: unsafe extern "C" fn(usize, u32, *mut [f32; 4]) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_GET_ENTITY_BONE_POS) };
+    let ok = unsafe { f(ent, tag, &mut out.0) };
+    (ok != 0).then_some(Vec3::new(out.0[0], out.0[1], out.0[2]))
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+pub struct EntityRef16(pub [u64; 2]);
+
+/// Converts a live `CPed*` into its 16-byte script `EntityRef16` (`0x1402A6520`, mode = 2).
+/// Caller must run on the script thread while holding `RVA_NATIVES_LOCK`.
+pub unsafe fn entity_to_ref16_locked(ped: usize) -> Option<EntityRef16> {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return None;
+    }
+    let mut r = EntityRef16::default();
+    let f: unsafe extern "system" fn(usize, *mut EntityRef16, u32) =
+        unsafe { std::mem::transmute(b + RVA_ENTITY_TO_REF16) };
+    unsafe { f(ped, &mut r, 2) };
+    (r.0[0] != 0 || r.0[1] != 0).then_some(r)
+}
+
+/// Immediately flushes primary, secondary, and locomotion tasks on `ped` (`CLEAR_PED_TASKS_IMMEDIATELY` `0x144AA4B50`).
+pub unsafe fn clear_ped_tasks_immediately_locked(ped: usize) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(r) = (unsafe { entity_to_ref16_locked(ped) }) else { return };
+    let f: unsafe extern "system" fn(*const EntityRef16) =
+        unsafe { std::mem::transmute(b + RVA_CLEAR_PED_TASKS_IMM) };
+    unsafe { f(&r) };
+}
+
+/// Freezes or unfreezes `ped`'s physics collider (`FREEZE_ENTITY_POSITION` `0x143C32630`).
+pub unsafe fn freeze_entity_locked(ped: usize, freeze: bool) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(r) = (unsafe { entity_to_ref16_locked(ped) }) else { return };
+    let f: unsafe extern "system" fn(*const EntityRef16, u8) =
+        unsafe { std::mem::transmute(b + RVA_FREEZE_ENTITY) };
+    unsafe { f(&r, u8::from(freeze)) };
+}
+
+/// Freezes or unfreezes a live `CVehicle*` (`EntityPtrToRef16` `0x1402A6520` + `FREEZE_ENTITY_POSITION` `0x143C32630`,
+/// verified to handle `entity_kind == 2` at `0x143C32686`/`0x143C32762`).
+/// Caller must run on the main script thread (`tid == 0`) while holding `RVA_NATIVES_LOCK`.
+pub unsafe fn freeze_vehicle_locked(veh: usize, freeze: bool) {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) {
+        return;
+    }
+    let mut r = EntityRef16::default();
+    let to_ref: unsafe extern "system" fn(usize, *mut EntityRef16, u32) =
+        unsafe { std::mem::transmute(b + RVA_ENTITY_TO_REF16) };
+    unsafe { to_ref(veh, &mut r, 2) };
+    if r.0[0] == 0 && r.0[1] == 0 {
+        return;
+    }
+    let f: unsafe extern "system" fn(*const EntityRef16, u8) =
+        unsafe { std::mem::transmute(b + RVA_FREEZE_ENTITY) };
+    unsafe { f(&r, u8::from(freeze)) };
+}
+
+/// Enables or disables `ped`'s collision capsule (`SET_ENTITY_COLLISION` direct `0x1420833E0`).
+pub unsafe fn set_entity_collision_locked(ped: usize, enable: bool) {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return;
+    }
+    let f: unsafe extern "system" fn(usize, u8, u8, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_ENTITY_COLLISION) };
+    unsafe { f(ped, u8::from(enable), 0, 1) };
+}
+
+/// Hides or restores a live `CObject*` (and any attached children such as a hinged box lid)
+/// using GTA 6's real `CEntity::SetIsVisibleForModule` (`0x140B19CC0`, module bit 15).
+/// Caller holds `RVA_NATIVES_LOCK`.
+pub unsafe fn set_object_visible_locked(obj: usize, visible: bool) {
+    let b = base();
+    if b == 0 || !is_object_live(obj) {
+        return;
+    }
+    const INTIMACY_VIS_MODULE_BIT: u32 = 15;
+    let f: unsafe extern "system" fn(usize, u32, u8, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_ENTITY_VISIBLE_MODULE) };
+    unsafe { f(obj, INTIMACY_VIS_MODULE_BIT, u8::from(visible), 1) };
+}
+
+/// Teleports `ped`'s physics & world transform cleanly to `(pos, yaw_rad)` (`SET_ENTITY_COORDS` `0x141B74350`).
+/// Passes `arg4 = 1` (`keepTasks`: skips `0x141C97B40` / `CLEAR_PED_TASKS`, preventing task-tree teardown
+/// races & preserving Mandy's Pipework `CAnimScene` task) and `arg5 = 1` (`keepAttached`: skips `0x1453ECC10`).
+pub unsafe fn set_entity_coords_locked(ped: usize, pos: Vec3, yaw_rad: f32) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(r) = (unsafe { entity_to_ref16_locked(ped) }) else { return };
+    #[repr(C, align(16))]
+    struct Coords4([f32; 4]);
+    let coords = Coords4([pos.x, pos.y, pos.z, 0.0]);
+    let f: unsafe extern "system" fn(*const EntityRef16, *const Coords4, f32, u8, u8, f32) =
+        unsafe { std::mem::transmute(b + RVA_SET_ENTITY_COORDS) };
+    unsafe { f(&r, &coords, yaw_rad, 1, 1, 0.0) };
+}
+
+/// Posts a native GTA 6 Type 1 on-screen feed toast (`0x14225C6F0`, verified against `game_scarlett_master.exe`).
+/// Safe no-op if the game's feed system is not initialized yet.
+pub unsafe fn post_feed_toast_locked(title: &std::ffi::CStr, body: &std::ffi::CStr, duration_secs: f32) -> bool {
+    let b = base();
+    if b == 0 {
+        return false;
+    }
+    let Some(guard) = (unsafe { rd::<i32>(b + RVA_FEED_GUARD) }) else { return false };
+    // MSVC thread-safe static guard: 0 = uninit, -1 = initializing, any other value = built.
+    if ((guard.wrapping_add(1)) & !1) == 0 {
+        return false;
+    }
+    let Some(feed_obj) = (unsafe { rd::<usize>(b + RVA_FEED_OBJ_PTR) }) else { return false };
+    if !is_valid_ptr(feed_obj) {
+        return false;
+    }
+
+    #[repr(C, align(16))]
+    struct FeedMsgType1 {
+        raw: [u8; 0x70],
+    }
+    let mut msg = FeedMsgType1 { raw: [0u8; 0x70] };
+    unsafe {
+        // +0x34 hash = 0 (already zeroed), +0x48 type = 1, +0x4C duration, +0x60 title, +0x68 body
+        let p = msg.raw.as_mut_ptr();
+        std::ptr::write_unaligned(p.add(0x48) as *mut u32, 1u32);
+        std::ptr::write_unaligned(p.add(0x4C) as *mut f32, duration_secs.clamp(1.5, 15.0));
+        std::ptr::write_unaligned(p.add(0x60) as *mut *const i8, title.as_ptr());
+        std::ptr::write_unaligned(p.add(0x68) as *mut *const i8, body.as_ptr());
+
+        let post: unsafe extern "system" fn(usize, *const FeedMsgType1) =
+            std::mem::transmute(b + RVA_FEED_POST_TYPE1);
+        post(feed_obj, &msg);
+    }
+    true
+}
+
+/// Posts a 100% native GTA 6 Modal Choice Dialog (`FeedsRoot.ModalDialogFeed`, Channel 7) using
+/// `ModalItemCtor` (`0x14237F610`) and `PostModalDialog` (`0x14225CCB0`).
+/// Returns the live feed handle (> 0) on success, or 0 if the feed manager is not initialized yet.
+/// Every label hash is served natively through `bbc_mods::pause_entries::set_label` (or stock GXT2 hashes).
+pub unsafe fn post_modal_dialog_locked(
+    title_hash: u32,
+    body_hash: u32,
+    accept_hash: u32,
+    option_hash: u32,
+    back_hash: u32,
+) -> u32 {
+    let b = base();
+    if b == 0 {
+        return 0;
+    }
+    let Some(guard) = (unsafe { rd::<i32>(b + RVA_FEED_GUARD) }) else { return 0 };
+    if ((guard.wrapping_add(1)) & !1) == 0 {
+        return 0;
+    }
+    let Some(feed_obj) = (unsafe { rd::<usize>(b + RVA_FEED_OBJ_PTR) }) else { return 0 };
+    if !is_valid_ptr(feed_obj) {
+        return 0;
+    }
+
+    #[repr(C, align(16))]
+    struct ModalDialogItem {
+        raw: [u8; 0xF8],
+    }
+    let mut item = ModalDialogItem { raw: [0u8; 0xF8] };
+    unsafe {
+        let ctor: unsafe extern "system" fn(*mut ModalDialogItem) -> *mut ModalDialogItem =
+            std::mem::transmute(b + RVA_MODAL_ITEM_CTOR);
+        ctor(&mut item);
+
+        let p = item.raw.as_mut_ptr();
+        // Verified from `ShowModalCaller2` (`0x142894329..0x142894568`) and `BuildModalStruct` (`0x1427E6830`):
+        // +0x34 = 0xF77A5ECE (modal dialog style), +0x4C = -1.0f (stay open until dismissed)
+        std::ptr::write_unaligned(p.add(0x34) as *mut u32, 0xF77A_5ECEu32);
+        std::ptr::write_unaligned(p.add(0x4C) as *mut f32, -1.0f32);
+        std::ptr::write_unaligned(p.add(0x58) as *mut u32, title_hash);
+        std::ptr::write_unaligned(p.add(0x68) as *mut u32, body_hash);
+
+        // Native button slots (`{ vtable, u32 text_hash, u8 visible, u8 enabled, pad }`):
+        // +0x78 AcceptButton (`+0x80` hash, `+0x84` visible|enabled)
+        // +0x98 BackButton   (`+0xA0` hash, `+0xA4` visible|enabled)
+        // +0xB8 OptionButton (`+0xC0` hash, `+0xC4` visible|enabled)
+        if accept_hash != 0 {
+            std::ptr::write_unaligned(p.add(0x80) as *mut u32, accept_hash);
+            std::ptr::write_unaligned(p.add(0x84) as *mut u16, 0x0101u16);
+        }
+        if back_hash != 0 {
+            std::ptr::write_unaligned(p.add(0xA0) as *mut u32, back_hash);
+            std::ptr::write_unaligned(p.add(0xA4) as *mut u16, 0x0101u16);
+        }
+        if option_hash != 0 {
+            std::ptr::write_unaligned(p.add(0xC0) as *mut u32, option_hash);
+            std::ptr::write_unaligned(p.add(0xC4) as *mut u16, 0x0101u16);
+        }
+
+        let post: unsafe extern "system" fn(usize, *const ModalDialogItem) -> u32 =
+            std::mem::transmute(b + RVA_FEED_POST_MODAL);
+        post(feed_obj, &item)
+    }
+}
+
+/// Dismisses a live GTA 6 native Modal Dialog (Channel 7) cleanly by handle (`0x14225D290`).
+pub unsafe fn dismiss_modal_dialog_locked(handle: u32) {
+    if handle == 0 {
+        return;
+    }
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(guard) = (unsafe { rd::<i32>(b + RVA_FEED_GUARD) }) else { return };
+    if ((guard.wrapping_add(1)) & !1) == 0 {
+        return;
+    }
+    let Some(feed_obj) = (unsafe { rd::<usize>(b + RVA_FEED_OBJ_PTR) }) else { return };
+    if !is_valid_ptr(feed_obj) {
+        return;
+    }
+    unsafe {
+        let dismiss: unsafe extern "system" fn(usize, u32, u32) =
+            std::mem::transmute(b + RVA_FEED_DISMISS);
+        dismiss(feed_obj, 7, handle);
+    }
+}
+
+/// Returns `CProgressionMgr*` via `GetMissionProgressionMgr()` (`0x140203E00`) once the game world
+/// (`local_player_ped`) and progression root singleton (`[b + 0x0A92_2F98]`) are both live.
+pub fn get_progression_mgr() -> Option<usize> {
+    let b = base();
+    if b == 0 || local_player_ped().is_none() {
+        return None;
+    }
+    let root = unsafe { rd::<usize>(b + RVA_PROGRESSION_ROOT_PTR)? };
+    if !is_valid_ptr(root) {
+        return None;
+    }
+    let f: unsafe extern "win64" fn() -> usize = unsafe { std::mem::transmute(b + RVA_GET_PROGRESSION_MGR) };
+    let mgr = unsafe { f() };
+    is_valid_ptr(mgr).then_some(mgr)
+}
+
+/// Returns true if Pipework (`COM_KBOS_NEIGHB`, `0xC851_3199`) has been completed in the active savegame,
+/// queried directly through GTA 6's native `uiUnlockEvaluatorMission::Evaluate(0, 0xC851_3199)` (`0x14238E4C0`).
+pub fn is_pipework_completed() -> bool {
+    let b = base();
+    if b == 0 || get_progression_mgr().is_none() {
+        return false;
+    }
+    let eval: unsafe extern "win64" fn(usize, u32) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_MISSION_UNLOCK_EVAL) };
+    unsafe { eval(0, MISSION_HASH_PIPEWORK) != 0 }
+}
+
+/// Diagnostic snapshot of live mission/progression candidate fields for runtime verification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MissionProbeSnapshot {
+    pub prog_0c: u32,
+    pub prog_10: u32,
+    pub prog_14: u32,
+    pub prog_18: u32,
+    pub prog_64: u32,
+    pub prog_68: u32,
+    pub prog_78: u32,
+    pub prog_258: u16,
+    pub prog_288: u16,
+    pub prog_2b8: u16,
+    pub prog_2d0: u16,
+    pub prog_3d0: u32,
+    pub misc_a8: u8,
+    pub misc_a9: u8,
+    pub misc_aa: u8,
+}
+
+/// Read-only probe of `CProgressionMgr` and adjacent `MISC` bool globals (`0x1498F84A8..0x1498F84AA`)
+/// to identify GTA 6's live active-mission indicator without guessing.
+pub fn probe_mission_candidates() -> Option<MissionProbeSnapshot> {
+    let b = base();
+    let mgr = get_progression_mgr()?;
+    if b == 0 {
+        return None;
+    }
+    Some(MissionProbeSnapshot {
+        prog_0c: unsafe { rd::<u32>(mgr + 0x0C).unwrap_or(0) },
+        prog_10: unsafe { rd::<u32>(mgr + 0x10).unwrap_or(0) },
+        prog_14: unsafe { rd::<u32>(mgr + 0x14).unwrap_or(0) },
+        prog_18: unsafe { rd::<u32>(mgr + 0x18).unwrap_or(0) },
+        prog_64: unsafe { rd::<u32>(mgr + 0x64).unwrap_or(0) },
+        prog_68: unsafe { rd::<u32>(mgr + 0x68).unwrap_or(0) },
+        prog_78: unsafe { rd::<u32>(mgr + 0x78).unwrap_or(0) },
+        prog_258: unsafe { rd::<u16>(mgr + 0x258).unwrap_or(0) },
+        prog_288: unsafe { rd::<u16>(mgr + 0x288).unwrap_or(0) },
+        prog_2b8: unsafe { rd::<u16>(mgr + 0x2B8).unwrap_or(0) },
+        prog_2d0: unsafe { rd::<u16>(mgr + 0x2D0).unwrap_or(0) },
+        prog_3d0: unsafe { rd::<u32>(mgr + 0x3D0).unwrap_or(0) },
+        misc_a8: unsafe { rd::<u8>(b + 0x098F_84A8).unwrap_or(0) },
+        misc_a9: unsafe { rd::<u8>(b + 0x098F_84A9).unwrap_or(0) },
+        misc_aa: unsafe { rd::<u8>(b + 0x098F_84AA).unwrap_or(0) },
+    })
+}
+
+/// Returns true if a story mission is currently active.
+/// PROBE BUILD: temporarily returns `false` while `probe_mission_candidates()` logs live free-roam
+/// vs mission values (`[CProgressionMgr + 0x64/+0x68]` were proven to hold chapter/flow hashes
+/// `0x5b5eeffe`/`0x25350e5c` in free-roam, NOT active mission hashes).
+pub fn is_on_mission() -> bool {
+    false
+}
+
+/// Read-only check whether GTA 6's native `cellphone` `UIApp` (`0xC44A_10D7`) is currently active.
+/// Verified against `IsUIAppActive` (`0x14006E5D0` -> `0x14555BDF0` -> `0x145229600`):
+/// `add rcx, 0x18; movzx ecx, byte [rcx + 0x22]; cmp cl, 2; sete al` -> `byte [app + 0x3A] == 2`.
+pub fn is_cellphone_active() -> bool {
+    let b = base();
+    if b == 0 {
+        return false;
+    }
+    let Some(mgr) = (unsafe { rd::<usize>(b + RVA_UIAPP_MGR_PTR) }).filter(|&p| is_valid_ptr(p)) else {
+        return false;
+    };
+    let Some(entries) = (unsafe { rd::<usize>(mgr + 0x20) }).filter(|&p| is_valid_ptr(p)) else {
+        return false;
+    };
+    let count = unsafe { rd::<u16>(mgr + 0x28).unwrap_or(0) }.min(64) as usize;
+    for i in 0..count {
+        if unsafe { rd::<u32>(entries + i * 16) } == Some(CELLPHONE_APP_HASH) {
+            if let Some(app) = (unsafe { rd::<usize>(entries + i * 16 + 8) }).filter(|&p| is_valid_ptr(p)) {
+                return unsafe { rd::<u8>(app + 0x3A) } == Some(2);
+            }
+        }
+    }
+    false
+}
+
+/// Queues a native `cellphone` UIApp state transition (`UIAPPS::REQUEST_UIAPP_TRANSITION_BY_HASH`, `0x1444D0A50`).
+pub fn request_cellphone_transition(trans_hash: u32) -> bool {
+    let b = base();
+    if b == 0 {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(u32, u32) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_REQUEST_UIAPP_TRANSITION) };
+    unsafe { f(CELLPHONE_APP_HASH, trans_hash) != 0 }
+}
+
+/// Plays GTA 6's authentic smartphone SMS chime (`Text_Alert` on `Phone_SoundSet_Default`) via
+/// `PlaySoundFrontend` (`0x1443DD870`).
+pub fn play_text_alert_sound() {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    unsafe {
+        let hash32: unsafe extern "win64" fn(u32, *const i8) -> u32 = std::mem::transmute(b + RVA_HASH32_NS);
+        let play: unsafe extern "win64" fn(u32, *const i8, u32) = std::mem::transmute(b + RVA_PLAY_SOUND_FRONTEND);
+        let sound_hash = hash32(0, c"Text_Alert".as_ptr());
+        play(sound_hash, c"Phone_SoundSet_Default".as_ptr(), 0);
+    }
+}
+
+// ============================================================================
+// Milestone 3 Engine Helpers (Model Streaming, World Ped Spawn/Destroy,
+// Ped Alive/Vehicle Queries, Native AI Tasks, Native Blips & GPS Route)
+// ============================================================================
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct AlignedVec4(pub [f32; 4]);
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Mat34V {
+    pub right: [f32; 4],
+    pub fwd: [f32; 4],
+    pub up: [f32; 4],
+    pub pos: [f32; 4],
+}
+
+impl Mat34V {
+    /// Builds a clean upright GTA 6 world matrix (`+Y` forward at `yaw = 0`, matching `entity_yaw` / `atan2(-fwd.x, fwd.y)`).
+    pub fn from_pos_yaw(pos: Vec3, yaw: f32) -> Self {
+        let s = yaw.sin();
+        let c = yaw.cos();
+        Self {
+            right: [c, s, 0.0, 0.0],
+            fwd: [-s, c, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0, 0.0],
+            pos: [pos.x, pos.y, pos.z, 0.0],
+        }
+    }
+}
+
+/// Pinned 2-stage TLS-free streaming handle for a single ped model (e.g. `MANDY_MODEL_KEY`).
+#[repr(C, align(16))]
+pub struct PinnedPedModelReq {
+    ityp_req: [u8; 0x20],
+    stage1_issued: bool,
+    drawable_req: u32,
+    drawable_issued: bool,
+}
+
+impl PinnedPedModelReq {
+    pub fn new_boxed() -> Box<Self> {
+        let mut b = Box::new(Self {
+            ityp_req: [0u8; 0x20],
+            stage1_issued: false,
+            drawable_req: 0,
+            drawable_issued: false,
+        });
+        unsafe {
+            std::ptr::write_unaligned(b.ityp_req.as_mut_ptr().add(0x08) as *mut u16, 1u16);
+        }
+        b
+    }
+
+    /// Advances Stage 1 (`CModelRequest::Request`) -> Stage 2 (`strModelRequest::Request`, `flags=0x16`)
+    /// and returns `Some(model_idx)` once `CModelInfo::HasLoaded(model_idx)` reports the ped model is ready in VRAM.
+    pub unsafe fn poll_ready_locked(&mut self, mm64: u64) -> Option<u32> {
+        let b = base();
+        if b == 0 || mm64 == 0 {
+            return None;
+        }
+        if !self.stage1_issued {
+            let req_fn: unsafe extern "win64" fn(*mut u8, u64) -> u8 =
+                unsafe { std::mem::transmute(b + RVA_MODEL_REQ_REQUEST) };
+            let ok = unsafe { req_fn(self.ityp_req.as_mut_ptr(), mm64) != 0 };
+            self.stage1_issued = true;
+            tracing::info!("intimacy[stream]: Stage1 CModelRequest(mm64={mm64:#018x}) -> ok={ok}");
+        }
+        let (model_idx, _mi) = lookup_model(mm64)?;
+        if !self.drawable_issued {
+            let is_req_fn: unsafe extern "win64" fn(*const u32) -> u8 =
+                unsafe { std::mem::transmute(b + RVA_STR_REQ_HAS_LOADED) };
+            if unsafe { is_req_fn(&self.drawable_req) } == 0 {
+                let zero_u32: u32 = 0;
+                let zero_u128: [u8; 16] = [0u8; 16];
+                let str_req_fn: unsafe extern "win64" fn(
+                    *mut u32,
+                    *const u32,
+                    usize,
+                    *const u32,
+                    u8,
+                    u8,
+                    u8,
+                    *const [u8; 16],
+                ) = unsafe { std::mem::transmute(b + RVA_STR_REQ_MODEL) };
+                unsafe {
+                    str_req_fn(
+                        &mut self.drawable_req,
+                        &model_idx,
+                        b + RVA_STR_REQ_TAG,
+                        &zero_u32,
+                        0x16,
+                        1,
+                        0,
+                        &zero_u128,
+                    );
+                }
+            }
+            self.drawable_issued = true;
+            tracing::info!(
+                "intimacy[stream]: Stage2 StrReqModel(mm64={mm64:#018x}, idx={model_idx}) -> handle={:#06x}",
+                self.drawable_req
+            );
+        }
+        let has_loaded: unsafe extern "win64" fn(u32) -> u8 =
+            unsafe { std::mem::transmute(b + RVA_MODEL_HAS_LOADED) };
+        if unsafe { has_loaded(model_idx) } != 0 {
+            Some(model_idx)
+        } else {
+            None
+        }
+    }
+
+    /// Cleanly releases both Stage 2 and Stage 1 streaming refs (safe to call even if never issued).
+    pub unsafe fn release_locked(&mut self) {
+        let b = base();
+        if b == 0 {
+            return;
+        }
+        if self.drawable_issued {
+            let rel2: unsafe extern "win64" fn(*mut u32) =
+                unsafe { std::mem::transmute(b + RVA_STR_REQ_RELEASE) };
+            unsafe { rel2(&mut self.drawable_req) };
+            self.drawable_req = 0;
+            self.drawable_issued = false;
+        }
+        if self.stage1_issued {
+            let rel1: unsafe extern "win64" fn(*mut u8) =
+                unsafe { std::mem::transmute(b + RVA_MODEL_REQ_RELEASE) };
+            unsafe { rel1(self.ityp_req.as_mut_ptr()) };
+            self.ityp_req = [0u8; 0x20];
+            unsafe {
+                std::ptr::write_unaligned(self.ityp_req.as_mut_ptr().add(0x08) as *mut u16, 1u16);
+            }
+            self.stage1_issued = false;
+        }
+    }
+}
+
+/// Scans `model_idx`'s native look table (`0x145B56120` -> `0x141D6FCE0`) for the look entry whose
+/// `outfit_store_id` (`+0x04`) matches `want_outfit_id` (e.g. `MANDY_PIPEWORK_OUTFIT_ID = 0x181B_1544`),
+/// and builds its exact 12-byte `CPedCreateParams` look descriptor via `RVA_DEFAULT_LOOK` (`0x145B56080`).
+pub fn find_model_look_by_outfit(model_idx: u32, want_outfit_id: u32) -> Option<[u8; 12]> {
+    let b = base();
+    if b == 0 || (model_idx & NO_MODEL) == NO_MODEL {
+        return None;
+    }
+    let get_entry: unsafe extern "win64" fn(u32, u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_MODEL_LOOK_ENTRY) };
+    let build_look: unsafe extern "win64" fn(*mut u8, u32, u32) =
+        unsafe { std::mem::transmute(b + RVA_DEFAULT_LOOK) };
+
+    let mut found_idx: Option<u32> = None;
+    let mut summary = String::new();
+    for idx in 0..64u32 {
+        let entry = unsafe { get_entry(model_idx, idx) };
+        if !is_valid_ptr(entry) {
+            break;
+        }
+        let look_id = unsafe { rd::<u32>(entry) }.unwrap_or(0);
+        let outfit_id = unsafe { rd::<u32>(entry + 4) }.unwrap_or(0);
+        if !summary.is_empty() {
+            summary.push_str(", ");
+        }
+        summary.push_str(&format!("#{idx}:look={look_id:#010x}/outfit={outfit_id:#010x}"));
+        if outfit_id == want_outfit_id && found_idx.is_none() {
+            found_idx = Some(idx);
+        }
+    }
+    tracing::info!(
+        "intimacy[look]: model_idx={model_idx} want_outfit={want_outfit_id:#010x} matched={found_idx:?} table=[{summary}]"
+    );
+    let idx = found_idx?;
+    let mut buf = [0u8; 16];
+    unsafe { build_look(buf.as_mut_ptr(), model_idx, idx) };
+    let mut out = [0u8; 12];
+    out.copy_from_slice(&buf[..12]);
+    let out_id = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
+    (out_id != 0).then_some(out)
+}
+
+/// Checks whether a 12-byte look descriptor is already resident in VRAM (`HasLookLoaded` `0x14032AC60`).
+pub fn has_look_loaded(model_idx: u32, look12: &[u8; 12]) -> bool {
+    let b = base();
+    if b == 0 || (model_idx & NO_MODEL) == NO_MODEL {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(u32, *const u8, u8) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_HAS_LOOK_LOADED) };
+    unsafe { f(model_idx, look12.as_ptr(), 0) != 0 }
+}
+
+/// Requests streaming of a single 12-byte look descriptor onto `model_idx` via `RVA_LOAD_LOOK` (`0x145BAFA20`).
+/// MUST be called from the streaming-safe main-thread tick (`hook_every_frame_stream` `0x140C4CE10`).
+pub fn request_load_look_on_stream_thread(model_idx: u32, look12: [u8; 12]) {
+    let b = base();
+    if b == 0 || (model_idx & NO_MODEL) == NO_MODEL {
+        return;
+    }
+    let mut look16 = [0u8; 16];
+    look16[..12].copy_from_slice(&look12);
+    let kept: &'static mut [u8; 16] = Box::leak(Box::new(look16));
+    let out: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+    let load_look: unsafe extern "win64" fn(*mut u8, u32, *const u8, u8) =
+        unsafe { std::mem::transmute(b + RVA_LOAD_LOOK) };
+    unsafe { load_look(out.as_mut_ptr(), model_idx, kept.as_ptr(), 1) };
+    let look_id = u32::from_le_bytes([look12[0], look12[1], look12[2], look12[3]]);
+    tracing::info!("intimacy[look]: requested stream of look={look_id:#010x} onto model_idx={model_idx}");
+}
+
+/// Attaches (if absent) GTA 6's native `CEntityPromptNameComponent` (ECS slot `0x6a`) onto `ped` and writes
+/// `label_hash` at `+0x20` so lock-on HUD prompts display e.g. `"MANDY"` (`0x2CF6_1041`) instead of `"LOCAL"`.
+/// Verified against `0x142FF4F50` -> `0x1430454B0` -> `0x142751110` / `0x141A5CAE0`.
+/// Call on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_prompt_name_hash_locked(ped: usize, label_hash: u32) -> bool {
+    let b = base();
+    if b == 0 || label_hash == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(handle) = (unsafe { rd::<u32>(ped + 0x9C) }) else { return false };
+    let get_comp: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_ENTITY_PROMPT_NAME_COMP) };
+    let mut comp = unsafe { get_comp(handle) };
+    if !is_valid_ptr(comp) {
+        let mgr_va = b + RVA_ENTITY_PROMPT_NAME_MGR;
+        let mgr_vtable = unsafe { rd::<usize>(mgr_va) }.unwrap_or(0);
+        let pool_ptr = unsafe { rd::<usize>(b + RVA_ENTITY_PROMPT_NAME_POOL) }.unwrap_or(0);
+        if !is_valid_ptr(mgr_vtable) || !is_valid_ptr(pool_ptr) {
+            tracing::warn!(
+                "intimacy[name]: CEntityPromptNameComponent pool/mgr not ready (vtable={mgr_vtable:#x}, pool={pool_ptr:#x})"
+            );
+            return false;
+        }
+        let add_comp: unsafe extern "win64" fn(usize, usize, u32, usize) -> usize =
+            unsafe { std::mem::transmute(b + RVA_ADD_ENTITY_PROMPT_NAME_COMP) };
+        comp = unsafe { add_comp(mgr_va, ped, handle, 0) };
+        if !is_valid_ptr(comp) {
+            comp = unsafe { get_comp(handle) };
+        }
+    }
+    if !is_valid_ptr(comp) {
+        tracing::warn!("intimacy[name]: failed to attach CEntityPromptNameComponent on ped={ped:#x} handle={handle:#x}");
+        return false;
+    }
+    unsafe {
+        std::ptr::write_unaligned((comp + 0x20) as *mut u32, label_hash);
+    }
+    tracing::info!(
+        "intimacy[name]: set CEntityPromptNameComponent @ {comp:#x} [+0x20]={label_hash:#010x} on ped={ped:#x}"
+    );
+    true
+}
+
+/// Spawns a live world-space `CPed*` via `CPedCreateParams::Init` (`0x1409AC2E0`) ->
+/// `CPedFactory::CreatePedDirect` (`0x143B6A750`, `[params+8] = 0x22`, optional explicit 12-byte look descriptor
+/// in `[params+0x54..0x60]` or stock default look if `None`) -> `CPed::PostSpawnInit(ped, 0, 0)` (`0x14128AC60`).
+/// 100% TLS-free; call on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn spawn_world_ped_stock_locked(
+    model_idx: u32,
+    pos: Vec3,
+    yaw: f32,
+    look12: Option<[u8; 12]>,
+) -> Option<usize> {
+    let b = base();
+    if b == 0 || (model_idx & NO_MODEL) == NO_MODEL || !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+        return None;
+    }
+    #[repr(C, align(16))]
+    struct PedCreateParamsBuf([u8; 0x180]);
+    let mut params = PedCreateParamsBuf([0u8; 0x180]);
+    let mat = Mat34V::from_pos_yaw(pos, yaw);
+
+    let init_fn: unsafe extern "win64" fn(*mut u8, *const u32, *const Mat34V) =
+        unsafe { std::mem::transmute(b + RVA_PED_CREATE_PARAMS_INIT) };
+    let create_fn: unsafe extern "win64" fn(*mut u8) -> usize =
+        unsafe { std::mem::transmute(b + RVA_PED_CREATE_DIRECT) };
+    let post_init: unsafe extern "win64" fn(usize, u32, u32) =
+        unsafe { std::mem::transmute(b + RVA_PED_POST_SPAWN_INIT) };
+
+    unsafe {
+        init_fn(params.0.as_mut_ptr(), &model_idx, &mat);
+        let p = params.0.as_mut_ptr();
+        // Exact SP ped params verified at `0x144BF0083..0x144BF00B3` & `0x144C0CC00`,
+        // with `byte [params+8] = 0x22` verified at `0x143B6A757` to apply `[params+0x54..0x60]` (or default look if 0).
+        std::ptr::write_unaligned(p as *mut u16, 1u16);
+        std::ptr::write_unaligned(p.add(0x04) as *mut u32, 7u32);
+        *p.add(0x08) = 0x22;
+        if let Some(l) = look12 {
+            std::ptr::copy_nonoverlapping(l.as_ptr(), p.add(0x54), 12);
+        }
+        *p.add(0x60) = 0;
+        std::ptr::write_unaligned(p.add(0x61) as *mut u32, 0x0101_0101u32);
+        *p.add(0x69) = 1;
+        *p.add(0x6D) = 1;
+        *p.add(0x73) = 1;
+
+        let ped = create_fn(p);
+        if !is_valid_ptr(ped) || !is_ped_live(ped) {
+            return None;
+        }
+        post_init(ped, 0, 0);
+        Some(ped)
+    }
+}
+
+/// Lock-free, double-delete-safe `CEntity::QueueDestroy(entity)` (`0x1409EA7E0`). Works on `CPed`, `CVehicle`, `CObject`.
+/// Defense-in-depth: refuses to destroy the current `local_player_ped()` under any circumstance.
+pub unsafe fn queue_destroy_entity_locked(ent: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ent) || local_player_ped() == Some(ent) {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(usize) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_QUEUE_DESTROY_ENTITY) };
+    unsafe { f(ent) != 0 }
+}
+
+/// Read-only, 100% TLS-free check whether `ped` is dead or dying (`0x144E23920`).
+pub fn is_ped_dead_or_dying(ped: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return true;
+    }
+    let Some(ped_ref) = (unsafe { rd::<u32>(ped + ENT_HANDLE_OFF) }) else {
+        return true;
+    };
+    let f: unsafe extern "win64" fn(u32) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_IS_PED_DEAD_OR_DYING) };
+    unsafe { f(ped_ref) != 0 }
+}
+
+/// Read-only, 100% TLS-free lookup of the `CVehicle*` `ped` is currently seated inside (`0x144DD7510`), or `None` if on foot.
+pub fn ped_current_vehicle(ped: usize) -> Option<usize> {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return None;
+    }
+    let ped_ref = unsafe { rd::<u32>(ped + ENT_HANDLE_OFF)? };
+    let f: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_PED_VEHICLE) };
+    let veh = unsafe { f(ped_ref) };
+    (is_valid_ptr(veh) && is_vehicle_live(veh)).then_some(veh)
+}
+
+/// Converts any live `CEntity*` (`CPed*` or `CVehicle*`) into its 16-byte script `EntityRef16` (`0x1402A6520`, mode = 2).
+pub unsafe fn entity_ptr_to_ref16_locked(ent: usize) -> Option<EntityRef16> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ent) {
+        return None;
+    }
+    let mut r = EntityRef16::default();
+    let f: unsafe extern "system" fn(usize, *mut EntityRef16, u32) =
+        unsafe { std::mem::transmute(b + RVA_ENTITY_TO_REF16) };
+    unsafe { f(ent, &mut r, 2) };
+    (r.0[0] != 0 || r.0[1] != 0).then_some(r)
+}
+
+/// 16-byte GTA 6 script `GroupId` handle returned by `PED::GET_PED_GROUP_INDEX` (`0x145E8F3B0`)
+/// and accepted by `SET_PED_AS_GROUP_MEMBER`, `SET_GROUP_SEPARATION_RANGE`, `SET_GROUP_FORMATION`,
+/// `SET_PED_NEVER_LEAVES_GROUP`, and `IS_PED_IN_GROUP_OF`.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupId16(pub [u64; 2]);
+
+impl GroupId16 {
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        self.0[0] != 0 || self.0[1] != 0
+    }
+}
+
+/// Resolves `ped`'s native 16-byte `GroupId16` via `PED::GET_PED_GROUP_INDEX` (`0x145E8F3B0`).
+/// Called on the player ped (`Jason`), returns his permanent `PLAYER_GROUP` (`[group + 0x1260] == 6`).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn get_ped_group_index_locked(ped: usize) -> Option<GroupId16> {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return None;
+    }
+    let mut gid = GroupId16::default();
+    let f: unsafe extern "win64" fn(*mut GroupId16, usize) =
+        unsafe { std::mem::transmute(b + RVA_GET_PED_GROUP_INDEX) };
+    unsafe { f(&mut gid, ped) };
+    gid.is_valid().then_some(gid)
+}
+
+/// Sets `CPedGroup->m_fMaxSeparation` (`+0x101C`) via `PED::SET_GROUP_SEPARATION_RANGE` (`0x144BE2E40`).
+/// Must be called before `set_ped_as_group_member_locked` if the follower is farther than the default
+/// separation range, because `SET_PED_AS_GROUP_MEMBER` checks `IsWithinSeparationRange` (`0x144151920`).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_group_separation_range_locked(group: &GroupId16, range: f32) -> bool {
+    let b = base();
+    if b == 0 || !group.is_valid() || !range.is_finite() || range <= 0.0 {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(*const GroupId16, f32) =
+        unsafe { std::mem::transmute(b + RVA_SET_GROUP_SEPARATION_RANGE) };
+    unsafe { f(group, range) };
+    true
+}
+
+/// Sets the group's formation enum via `PED::SET_GROUP_FORMATION` (`0x144BE2E90`, `0` = default).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_group_formation_locked(group: &GroupId16, formation_type: i32) -> bool {
+    let b = base();
+    if b == 0 || !group.is_valid() {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(*const GroupId16, i32) =
+        unsafe { std::mem::transmute(b + RVA_SET_GROUP_FORMATION) };
+    unsafe { f(group, formation_type) };
+    true
+}
+
+/// Adds `ped` as a follower in `group` via `PED::SET_PED_AS_GROUP_MEMBER` (`0x144BE21E0`).
+/// Links `ped` into GTA 6's native `CPedGroupIntelligence` (`CTaskFollowLeaderInFormation` + vehicle sync).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_as_group_member_locked(ped: usize, group: &GroupId16) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !group.is_valid() {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, *const GroupId16) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_AS_GROUP_MEMBER) };
+    unsafe { f(&ped_ref, group) };
+    true
+}
+
+/// Toggles bit `0x1C` (`PED_CONFIG_FLAG_NeverLeavesGroup`) on `ped` via `PED::SET_PED_NEVER_LEAVES_GROUP` (`0x144BE1A70`).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_never_leaves_group_locked(ped: usize, group: &GroupId16, toggle: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !group.is_valid() {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, *const GroupId16, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_NEVER_LEAVES_GROUP) };
+    unsafe { f(&ped_ref, group, u8::from(toggle)) };
+    true
+}
+
+/// Checks whether `ped` is currently a member of `group` via `PED::IS_PED_IN_GROUP_OF` (`0x144BE7A90`).
+/// `check_leader = false` checks follower membership only; `true` also matches if `ped` is leader.
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn is_ped_in_group_of_locked(ped: usize, group: &GroupId16, check_leader: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !group.is_valid() {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(usize, *const GroupId16, u8) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_IS_PED_IN_GROUP_OF) };
+    unsafe { f(ped, group, u8::from(check_leader)) != 0 }
+}
+
+/// Removes `ped` from its current `CPedGroup` via `PED::REMOVE_PED_FROM_GROUP` (`0x144BE5690`).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn remove_ped_from_group_locked(ped: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16) =
+        unsafe { std::mem::transmute(b + RVA_REMOVE_PED_FROM_GROUP) };
+    unsafe { f(&ped_ref) };
+    true
+}
+
+/// Read-only check whether `ped` currently has an active primary task of `task_id`
+/// (e.g. `TASK_ID_CONTROL_MOVEMENT = 0x108`), using the exact engine lookup verified at `0x144A980C0`:
+/// `GetPedIntelligence(handle)` (`0x144DA10F0`) -> `[intel + 0x650]` -> `FindTaskActiveByType(tree, task_id, 3)` (`0x144F3EA60`).
+pub fn is_ped_task_active(ped: usize, task_id: u32) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(handle) = (unsafe { rd::<u32>(ped + ENT_HANDLE_OFF) }) else {
+        return false;
+    };
+    let get_intel: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_PED_INTELLIGENCE) };
+    let intel = unsafe { get_intel(handle) };
+    if !is_valid_ptr(intel) {
+        return false;
+    }
+    let Some(tree) = (unsafe { rd::<usize>(intel + 0x650) }).filter(|&p| is_valid_ptr(p)) else {
+        return false;
+    };
+    let find_task: unsafe extern "win64" fn(usize, u32, u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_FIND_TASK_ACTIVE_BY_TYPE) };
+    let task = unsafe { find_task(tree, task_id, 3) };
+    if !is_valid_ptr(task) {
+        return false;
+    }
+    let active_id = unsafe { rd::<u32>(task + 0xD0) }.unwrap_or(0) & 0x7FF;
+    active_id == (task_id & 0x7FF)
+}
+
+/// Tasks `ped` to pathfind along GTA 6's navmesh to `coord` via verified native
+/// `TASK_FOLLOW_NAV_MESH_TO_COORD` (`0x1444E80A0`, wrapper `0x1444C5780`, hash `0xB18F2271E4EB8ABE`, `tid=0x41`).
+/// Routes cleanly around walls, furniture, doorways, and up/down stairs.
+/// `timeout_ms` must be `-1` (infinite) or `> 0`; pass `DEFAULT_NAVMESH_FINAL_HEADING` (`40000.0`) for default heading.
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_follow_nav_mesh_to_coord_locked(
+    ped: usize,
+    coord: Vec3,
+    move_speed: f32,
+    timeout_ms: i32,
+    stopping_range: f32,
+    final_heading: f32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !coord.x.is_finite() || !coord.y.is_finite() || !coord.z.is_finite() {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    #[repr(C, align(16))]
+    struct NavMeshCoordParams {
+        coord: [f32; 4],
+        move_speed: f32,
+        timeout_ms: i32,
+        stopping_range: f32,
+        final_heading: f32,
+    }
+    let params = NavMeshCoordParams {
+        coord: [coord.x, coord.y, coord.z, 0.0],
+        move_speed,
+        timeout_ms: if timeout_ms == 0 { -1 } else { timeout_ms },
+        stopping_range: stopping_range.max(0.25),
+        final_heading,
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, *const NavMeshCoordParams) =
+        unsafe { std::mem::transmute(b + RVA_TASK_FOLLOW_NAV_MESH_TO_COORD) };
+    unsafe { f(&ped_ref, &params) };
+    true
+}
+
+/// Tasks `ped` to wander naturally along navmesh sidewalks & streets via verified native
+/// `TASK_WANDER_STANDARD` (`0x1444D4DC0`, wrapper `0x1444CA840`, hash `0x503859E25F493741`).
+/// Pass `heading = DEFAULT_NAVMESH_FINAL_HEADING` (`40000.0`) and `flags = 0` for natural strolling.
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_wander_standard_locked(ped: usize, heading: f32, flags: u32) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, f32, u32) =
+        unsafe { std::mem::transmute(b + RVA_TASK_WANDER_STANDARD) };
+    unsafe { f(&ped_ref, heading, flags) };
+    true
+}
+
+/// Tasks `ped` to walk straight to world coordinate `coord` via verified native `TASK_GO_STRAIGHT_TO_COORD`
+/// (`0x1444E8930`, wrapper `0x1444C53D0`, hash `0x404713338D66876C`, `tid=0x39`).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_go_straight_to_coord_locked(
+    ped: usize,
+    coord: Vec3,
+    move_speed: f32,
+    target_heading: f32,
+    dist_to_slide: f32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let coord4 = AlignedVec4([coord.x, coord.y, coord.z, 0.0]);
+    let f: unsafe extern "win64" fn(
+        *const EntityRef16,
+        f32,
+        *const AlignedVec4,
+        f32,
+        f32,
+    ) = unsafe { std::mem::transmute(b + RVA_TASK_GO_STRAIGHT_TO_COORD) };
+    unsafe {
+        f(&ped_ref, move_speed, &coord4, target_heading, dist_to_slide);
+    }
+    true
+}
+
+/// Tasks `ped` to enter `veh` (e.g. `seat = 0` front passenger, `timeout_ms = -1`, `move_speed = 2.0`, `flags = 1`)
+/// via native `TASK_ENTER_VEHICLE` (`0x144BFD0F0`, `tid=0x01e`). Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_enter_vehicle_locked(
+    ped: usize,
+    veh: usize,
+    timeout_ms: i32,
+    seat: i32,
+    move_speed: f32,
+    flags: u32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !is_vehicle_live(veh) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let safe_timeout = if timeout_ms == 0 { -1 } else { timeout_ms };
+    let f: unsafe extern "win64" fn(
+        *const EntityRef16,
+        *const EntityRef16,
+        i32,
+        i32,
+        f32,
+        u32,
+    ) = unsafe { std::mem::transmute(b + RVA_TASK_ENTER_VEHICLE) };
+    unsafe { f(&ped_ref, &veh_ref, safe_timeout, seat, move_speed, flags) };
+    true
+}
+
+/// Tasks `ped` to exit `veh` (`flags = 0` normal exit) via verified native `TASK_LEAVE_VEHICLE`
+/// (`0x1444E1EA0` -> `0x1444E1F00`, `tid=0x35`, called by `0x1444C74A0` & `TASK_EVERYONE_LEAVE_VEHICLE` `0x1444E9827`).
+pub unsafe fn task_leave_vehicle_locked(ped: usize, veh: usize, flags: u32) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !is_vehicle_live(veh) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let zero_pos = AlignedVec4([0.0; 4]);
+    let f: unsafe extern "win64" fn(
+        *const EntityRef16,
+        *const EntityRef16,
+        u32,
+        *const AlignedVec4,
+        u64,
+        u32,
+    ) = unsafe { std::mem::transmute(b + RVA_TASK_LEAVE_VEHICLE) };
+    unsafe { f(&ped_ref, &veh_ref, flags, &zero_pos, 0, 0) };
+    true
+}
+
+/// Creates a live native GTA 6 coordinate blip via `CBlipManager::Create` (`0x00C1_C150`), sets sprite & label.
+/// Returns the native `blip_id` (`!= 0` on success). Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn create_native_blip_at_coords_locked(
+    pos: Vec3,
+    style_hash: u32,
+    sprite_hash: u32,
+    label: &str,
+) -> i32 {
+    let b = base();
+    if b == 0 || !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() || style_hash == 0 {
+        return 0;
+    }
+    unsafe {
+        let get_mgr: unsafe extern "win64" fn() -> usize = std::mem::transmute(b + RVA_BLIP_GET_MGR);
+        let mgr = get_mgr();
+        if !is_valid_ptr(mgr) {
+            return 0;
+        }
+        let alloc: unsafe extern "win64" fn(usize) -> usize = std::mem::transmute(b + RVA_GAME_ALLOC);
+        let coord_src = alloc(0x20);
+        if !is_valid_ptr(coord_src) {
+            return 0;
+        }
+        wr::<usize>(coord_src, b + RVA_BLIP_COORD_SRC_VTABLE);
+        wr::<u16>(coord_src + 0x08, 0x0168);
+        wr::<[f32; 4]>(coord_src + 0x10, [pos.x, pos.y, pos.z, 0.0]);
+
+        let mut holder = coord_src;
+        let create_fn: unsafe extern "win64" fn(usize, u32, *mut usize) -> usize =
+            std::mem::transmute(b + RVA_BLIP_CREATE);
+        let cblip = create_fn(mgr, style_hash, &mut holder);
+
+        if is_valid_ptr(holder) {
+            if let Some(vt) = rd::<usize>(holder) {
+                if let Some(dtor) = rd::<usize>(vt + 0x20) {
+                    if is_valid_ptr(dtor) {
+                        let dtor_fn: unsafe extern "win64" fn(usize, u32) = std::mem::transmute(dtor);
+                        dtor_fn(holder, 1);
+                    }
+                }
+            }
+        }
+        if !is_valid_ptr(cblip) {
+            return 0;
+        }
+        let blip_id = rd::<i32>(cblip + 0x140).unwrap_or(0);
+        if blip_id == 0 {
+            return 0;
+        }
+        if sprite_hash != 0 {
+            let set_sprite: unsafe extern "win64" fn(usize, u32, u8) =
+                std::mem::transmute(b + RVA_BLIP_SET_SPRITE);
+            set_sprite(cblip, sprite_hash, 1);
+        }
+        if !label.is_empty() {
+            if let Ok(clabel) = std::ffi::CString::new(label.replace('\0', "")) {
+                #[repr(C, align(16))]
+                struct BlipNameBuf([u8; 0x30]);
+                let mut buf = BlipNameBuf([0u8; 0x30]);
+                let make_str: unsafe extern "win64" fn(*mut u8, *const i8, u8) =
+                    std::mem::transmute(b + RVA_BLIP_MAKE_STR);
+                let set_name: unsafe extern "win64" fn(usize, *const u8) =
+                    std::mem::transmute(b + RVA_BLIP_SET_NAME);
+                let free_str: unsafe extern "win64" fn(*mut u8) =
+                    std::mem::transmute(b + RVA_BLIP_FREE_STR);
+                make_str(buf.0.as_mut_ptr(), clabel.as_ptr(), 1);
+                set_name(cblip, buf.0.as_ptr());
+                free_str(buf.0.as_mut_ptr());
+            }
+        }
+        blip_id
+    }
+}
+
+/// Updates an existing native GTA 6 coordinate blip (`0x044E_F2D0`).
+pub unsafe fn set_native_blip_coords_locked(blip_id: i32, pos: Vec3) {
+    let b = base();
+    if b == 0 || blip_id == 0 || !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+        return;
+    }
+    let v = AlignedVec4([pos.x, pos.y, pos.z, 0.0]);
+    let f: unsafe extern "win64" fn(i32, *const AlignedVec4) =
+        unsafe { std::mem::transmute(b + RVA_BLIP_SET_COORDS) };
+    unsafe { f(blip_id, &v) };
+}
+
+/// Applies a modifier hash (e.g. `0x17A6_64B2` GPS route highlight) to a native blip (`0x00C1_BB10`).
+pub unsafe fn add_native_blip_modifier_locked(blip_id: i32, modifier_hash: u32) {
+    let b = base();
+    if b == 0 || blip_id == 0 || modifier_hash == 0 {
+        return;
+    }
+    unsafe {
+        let get_blip: unsafe extern "win64" fn(i32) -> usize = std::mem::transmute(b + RVA_BLIP_FROM_HANDLE);
+        let cblip = get_blip(blip_id);
+        if !is_valid_ptr(cblip) {
+            return;
+        }
+        let add_mod: unsafe extern "win64" fn(usize, u32) = std::mem::transmute(b + RVA_BLIP_ADD_MODIFIER);
+        add_mod(cblip, modifier_hash);
+    }
+}
+
+/// Sets or clears GTA 6's native minimap GPS focus blip (`0x022D_DFD0`, pass `0` to clear).
+pub unsafe fn set_native_gps_blip_locked(blip_id: i32) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(gps_mgr) = (unsafe { rd::<usize>(b + RVA_GPS_MGR_PTR) }) else { return };
+    if !is_valid_ptr(gps_mgr) {
+        return;
+    }
+    let f: unsafe extern "win64" fn(usize, i32) =
+        unsafe { std::mem::transmute(b + RVA_GPS_SET_BLIP) };
+    unsafe { f(gps_mgr, blip_id) };
+}
+
+/// Activates GTA 6's native Slot 1 GPS road route onto a live `blip_id` (`MAP::SET_BLIP_ROUTE` `0x02D1_EC70`).
+pub unsafe fn set_native_blip_route_locked(blip_id: i32) -> bool {
+    let b = base();
+    if b == 0 || blip_id == 0 {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(*const i32, u32) =
+        unsafe { std::mem::transmute(b + RVA_MAP_SET_BLIP_ROUTE) };
+    unsafe { f(&blip_id, GPS_ROUTE_COLOR_MISSION) };
+    true
+}
+
+/// Clears GTA 6's Slot 1 GPS road route (`CGpsManager::ClearRoute(mgr, 1)` `0x02A7_8F40`).
+pub unsafe fn clear_native_blip_route_locked() {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(mgr) = (unsafe { rd::<usize>(b + RVA_GPS_ROUTE_MGR_PTR) }) else { return };
+    if !is_valid_ptr(mgr) {
+        return;
+    }
+    let f: unsafe extern "win64" fn(usize, i32) =
+        unsafe { std::mem::transmute(b + RVA_GPS_CLEAR_ROUTE) };
+    unsafe { f(mgr, 1) };
+}
+
+/// Destroys a native GTA 6 blip cleanly (`CBlipManager::Destroy` `0x001F_13D0`).
+pub unsafe fn remove_native_blip_locked(blip_id: i32) {
+    let b = base();
+    if b == 0 || blip_id == 0 {
+        return;
+    }
+    unsafe {
+        let get_mgr: unsafe extern "win64" fn() -> usize = std::mem::transmute(b + RVA_BLIP_GET_MGR);
+        let mgr = get_mgr();
+        if !is_valid_ptr(mgr) {
+            return;
+        }
+        let destroy: unsafe extern "win64" fn(usize, i32, u8) = std::mem::transmute(b + RVA_BLIP_DESTROY);
+        destroy(mgr, blip_id, 0);
+    }
+}

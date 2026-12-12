@@ -1,0 +1,16 @@
+LIBRARY xinput1_4
+EXPORTS
+    XInputGetState              = proxy_xinput_get_state               @2
+    XInputSetState              = proxy_xinput_set_state               @3
+    XInputGetCapabilities       = proxy_xinput_get_capabilities        @4
+    XInputEnable                = proxy_xinput_enable                  @5
+    XInputGetBatteryInformation = proxy_xinput_get_battery_information @7
+    XInputGetKeystroke          = proxy_xinput_get_keystroke           @8
+    XInputGetAudioDeviceIds     = proxy_xinput_get_audio_device_ids    @10
+    proxy_ord_100               @100 NONAME
+    proxy_ord_101               @101 NONAME
+    proxy_ord_102               @102 NONAME
+    proxy_ord_103               @103 NONAME
+    proxy_ord_104               @104 NONAME
+    proxy_ord_108               @108 NONAME
+    proxy_ord_109               @109 NONAME

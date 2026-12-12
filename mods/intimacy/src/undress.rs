@@ -1,0 +1,1484 @@
+//! Completely standalone per-ped clothing strip, Mandy nude-piece injection, re-dress guard,
+//! and clean exit restoration for `bbc-mods/mods/intimacy` (zero dependency on `larp-mods/src/undress.rs`).
+//!
+//! Runs directly on the game's script thread by detouring `RVA_UNLOCK` (`0x04D9_DAB0`) when the
+//! mutex argument equals `base + RVA_NATIVES_LOCK` (`0x0AAD_44E0`) — meaning the script thread
+//! STILL holds `RVA_NATIVES_LOCK` at that exact instant, with zero conflict against `undress_log`
+//! (which hooks `RVA_LOCK`).
+//!
+//! Verified nude piece IDs (`council/undress/helper-B.md` & `packs.rpf@3a60010`):
+//! - Jason (`mr1`, `0xb2dbf11f`): already carries male genitals (`0x7d49e472`) underneath his clothes.
+//! - Mandy (`fr1`, `0xde172cc1`): carries NO nude pieces in her actor file — we explicitly add:
+//!   - Mandy-tone-matched nipples: `0x768f_20fb` (slot `0x560b_fb65`, `BODYNIPPLES`)
+//!   - Shared `fr1` female genitals: `0x5ba5_864b` (slot `0xc8bc_4e01`)
+//!   - Shared `fr1` pubic hair: `0x1058_a252` (slot `0xa228_cc57`)
+//!   and remove those added pieces + re-add every stripped clothing piece cleanly on scene exit.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::ffi::CString;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use crate::math::{Vec3, unpack_world_pos};
+use crate::pack::StripLevel;
+use crate::rva::{
+    RVA_COMP_MUL, RVA_COMP_POOL, RVA_COMP_TABLE, RVA_LOCK, RVA_NATIVES_LOCK, RVA_PED_COMP_IS_REQ_MODE, RVA_PED_POOL,
+    RVA_UNLOCK, base, dismiss_modal_dialog_locked, entity_world_pos, for_each_live_object, freeze_entity_locked,
+    is_mandy_ped, is_object_live, is_ped_live, is_valid_ptr, item_def_exists, post_feed_toast_locked,
+    post_modal_dialog_locked, preload_mandy_nude_files, rd, set_entity_collision_locked, set_entity_coords_locked,
+    set_object_visible_locked,
+};
+
+// Verified atomic clothing-request RVAs (1.0.2.1, exact sequence of `0x143850c10`:
+// `req_alloc -> req_init -> req_attach -> req_remove* -> req_add* -> req_submit`).
+const RVA_GET_PED_COMP: usize = 0x00FE_83B0;
+const RVA_GET_PED_FLAGS: usize = 0x04EF_6280;
+const RVA_GET_REQ_INFO: usize = 0x04E5_9150;
+const RVA_REQ_ALLOC: usize = 0x01AD_8D40;
+const RVA_REQ_INIT: usize = 0x01AA_B2B0;
+const RVA_REQ_ATTACH: usize = 0x01AD_8A60;
+const RVA_REQ_REMOVE: usize = 0x0277_7040;
+const RVA_REQ_ADD: usize = 0x01D8_E120;
+const RVA_REQ_SUBMIT: usize = 0x0279_93D0;
+const RVA_CB1_INVOKE: usize = 0x0279_9230;
+const RVA_CB1_COPY: usize = 0x0236_C450;
+const RVA_CB2_INVOKE: usize = 0x0279_9220;
+const RVA_CB2_COPY: usize = 0x013B_41F0;
+const RVA_CB_NOOP: usize = 0x0000_4380;
+
+pub static ORIG_UNLOCK: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_EVERY_FRAME_STREAM: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_PED_SET_MATRIX: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_ENTITY_SET_POSITION: AtomicUsize = AtomicUsize::new(0);
+static HAS_WORK: AtomicBool = AtomicBool::new(false);
+static PRELOAD_PED: AtomicUsize = AtomicUsize::new(0);
+static LAST_PRELOADED_PED: AtomicUsize = AtomicUsize::new(0);
+static PRELOAD_LOOK_PENDING: AtomicBool = AtomicBool::new(false);
+static PRELOAD_LOOK: Mutex<Option<(u32, [u8; 12])>> = Mutex::new(None);
+static LAST_STEP_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_KEEP_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_LOCK_KEEP_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Active locked scene actor `CPed*` pointers whose external `CPed::SetMatrix` (`0x14506E300`) and
+/// `CEntity::SetPosition` (`0x1452AE150`) overwrites are blocked unless `ALLOW_LOCKED_MOVE` is set.
+static LOCKED_POS_PEDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static BLOCKED_POS_WRITES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static IN_HOOK: Cell<bool> = const { Cell::new(false) };
+    static IN_STREAM_HOOK: Cell<bool> = const { Cell::new(false) };
+    static ALLOW_LOCKED_MOVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Post-resume warp watch (diagnostics only): logs any single-call jump > 1.5m on Mandy within 3s of resume.
+static POST_RESUME_WATCH_PED: AtomicUsize = AtomicUsize::new(0);
+static POST_RESUME_WATCH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Arms a temporary post-resume position-jump diagnostic watch on `ped` (no blocking; read-only log).
+pub fn arm_post_resume_warp_watch(ped: usize, duration_ms: u64) {
+    if ped == 0 {
+        return;
+    }
+    POST_RESUME_WATCH_PED.store(ped, Ordering::Release);
+    POST_RESUME_WATCH_UNTIL_MS.store(crate::now_ms().saturating_add(duration_ms), Ordering::Release);
+}
+
+fn add_locked_pos_ped(ped: usize) {
+    if ped == 0 {
+        return;
+    }
+    if LOCKED_POS_PEDS[0].load(Ordering::Acquire) == ped || LOCKED_POS_PEDS[1].load(Ordering::Acquire) == ped {
+        return;
+    }
+    if LOCKED_POS_PEDS[0]
+        .compare_exchange(0, ped, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        let _ = LOCKED_POS_PEDS[1].compare_exchange(0, ped, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+pub fn clear_locked_pos_ped(ped: usize) {
+    if ped == 0 {
+        return;
+    }
+    let _ = LOCKED_POS_PEDS[0].compare_exchange(ped, 0, Ordering::AcqRel, Ordering::Acquire);
+    let _ = LOCKED_POS_PEDS[1].compare_exchange(ped, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+pub fn clear_all_locked_pos_peds() {
+    LOCKED_POS_PEDS[0].store(0, Ordering::Release);
+    LOCKED_POS_PEDS[1].store(0, Ordering::Release);
+}
+
+pub fn reset_pos_block_count() {
+    BLOCKED_POS_WRITES.store(0, Ordering::Relaxed);
+}
+
+pub fn pos_block_count() -> u64 {
+    BLOCKED_POS_WRITES.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn is_locked_pos_ped(ped: usize) -> bool {
+    if ped == 0 {
+        return false;
+    }
+    LOCKED_POS_PEDS[0].load(Ordering::Acquire) == ped || LOCKED_POS_PEDS[1].load(Ordering::Acquire) == ped
+}
+
+fn with_allowed_locked_move<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ALLOW_LOCKED_MOVE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = ALLOW_LOCKED_MOVE.with(|c| c.replace(true));
+    let _g = Guard(prev);
+    f()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub item: u32,
+    pub variant: u32,
+    pub slot: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveTarget {
+    ped: usize,
+    is_female: bool,
+    is_mandy: bool,
+    level: StripLevel,
+    nude_retries: u8,
+}
+
+#[derive(Clone, Debug)]
+struct AtomicClothBatch {
+    ped: usize,
+    steps: Vec<(u32, u32, bool)>,
+    retries: u8,
+    label: &'static str,
+}
+
+/// Top-layer clothing slot hashes (never touches body, head, hair, skin, or body-shape slots).
+const TOP_SLOTS: &[u32] = &[
+    0xB717_4333, 0x3F50_F104, 0x1B3E_549C, 0x70D4_BE6A, 0xB82D_0DBA, 0xAC64_1C9A, 0x690F_FEE0, 0x96B7_9275,
+    0xE067_789F, 0xAC82_AD6B, // tops / shirts / jackets / dresses / fullbody
+    0xA997_270C, 0x3459_6CE1, 0xB26E_035D, 0x1FA3_2872, 0xB448_9362, // bras / basetops / lingerie / swimsuit
+    0x284F_1925, // necklaces (prevents stretched necklace chain across neck/chest in kneeling/lying poses)
+];
+
+/// Pants/shorts/skirts + underwear only (used for Jason when keeping partner's kitchen outfit on).
+const BOTTOMS_ONLY_SLOTS: &[u32] = &[
+    0x1D4C_528A, 0x9173_11A8, 0xA0E3_AB7F, // pants / shorts / skirts
+    0x768B_C00A, 0x4E34_7DC1, // undies / basebottoms
+];
+
+/// Full-strip additional slot hashes (bottoms, underwear, footwear, and detached/clipping accessories).
+const FULL_EXTRA_SLOTS: &[u32] = &[
+    0x1D4C_528A, 0x9173_11A8, 0xA0E3_AB7F, // pants / shorts / skirts
+    0x768B_C00A, 0x4E34_7DC1, // undies / basebottoms
+    0xD7C6_BADD, 0x777E_C6EF, 0x7B42_0F92, // shoes / boots / socks
+    0x7FE8_4E9E, // watches (Watch_Root is parented to SKEL_ROOT and otherwise floats at entity origin)
+    0xE42F_A6F7, 0xD49A_5421, 0xB8F8_D0AE, 0x7939_AA29, // bracelets / shades / bandanas / rings
+];
+
+/// Verified body-nude slots, item hashes, and default variant (`wardrobe.rs`, `undress.rs`, `helper-B.md`).
+/// Passing variant `0` causes `0x143E47940` inside `RVA_PUT_PIECE` to silently fail — must be `joaat("Base")`.
+/// Mandy uses Vicki's proven 3-piece topless chest (`VICKI_NIPPLES` + `VICKI_AREOLAS` + `VICKI_STAGE_SKIN`)
+/// so breasts & nipples render cleanly with intact areolas instead of Mandy's bare nipple-only piece.
+const BASE_VARIANT: u32 = 0x44E2_1C90;
+const SLOT_BODYNIPPLES: u32 = 0x560B_FB65;
+const SLOT_AREOLAS: u32 = 0x0458_B227;
+const SLOT_VICKI_STAGE_SKIN: u32 = 0x8F42_DC14;
+const SLOT_FEMALE_GENITALS: u32 = 0xC8BC_4E01;
+const SLOT_BODYHAIR_GENITALS: u32 = 0xA228_CC57;
+const SLOT_MALE_GENITALS: u32 = 0x2A7A_13A4;
+
+const ITEM_VICKI_NIPPLES: u32 = 0xC4F3_ABEA;
+const ITEM_VICKI_AREOLAS: u32 = 0xB6EB_5CA8;
+const ITEM_VICKI_STAGE_SKIN: u32 = 0xCE4D_EE0E;
+const ITEM_FR1_NIPPLES: u32 = 0xC4A5_0FF5;
+/// Lucia's `fr1` female genitals (`packs.rpf@63b7010`, lower diffuse `0x684784bdaaf9dd3c`, exact match to Lucia's `bodylowers`).
+const ITEM_FR1_GENITALS: u32 = 0x5BA5_864B;
+/// Mandy-tone-group `fr1` female genitals (`packs.rpf@3a60010`, parent `0x7f6c_d8ad` -> `bodygenitalsgen_fr1_008_regular_ws00_full`,
+/// lower diffuse `0x02c1b0930d8c1f3f`, byte-for-byte identical to Mandy's own `bodylowers` `0x2d33_8191`).
+const ITEM_MANDY_GENITALS: u32 = 0x1EE1_EFB2;
+const ITEM_FR1_PUBIC_HAIR: u32 = 0x1058_A252;
+
+/// Mandy's exact bikini pieces (`wardrobe.rs` / `packs.rpf@387e010`, variant `BASE_VARIANT`):
+/// Bikini Top (`0x662d_9bf7`, `SLOT_BRAS`) + Bikini Bottom (`0x191c_995c`, `SLOT_UNDIES`).
+const SLOT_BRAS: u32 = 0xA997_270C;
+const SLOT_UNDIES: u32 = 0x768B_C00A;
+const ITEM_MANDY_BIKINI_TOP: u32 = 0x662D_9BF7;
+const ITEM_MANDY_BIKINI_BOTTOM: u32 = 0x191C_995C;
+
+#[derive(Clone, Copy, Debug)]
+enum ModalCmd {
+    Open {
+        title: u32,
+        body: u32,
+        accept: u32,
+        option: u32,
+        back: u32,
+    },
+    Dismiss {
+        handle: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum EntityCmd {
+    FreezeInPlace { ped: usize },
+    Lock { ped: usize, pos: Vec3, yaw: f32 },
+    Move { ped: usize, pos: Vec3, yaw: f32 },
+    Unlock { ped: usize, restore_pos: Option<(Vec3, f32)> },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PropCmd {
+    HideNearby { mandy_pos: Vec3 },
+    RestoreAll,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LockedActor {
+    ped: usize,
+    pos: Vec3,
+    yaw: f32,
+    teleport_on_drift: bool,
+    needs_post_blend_sync: bool,
+    pre_scene: Option<(Vec3, f32)>,
+}
+
+struct ToastMsg {
+    title: CString,
+    body: CString,
+    duration: f32,
+}
+
+struct DressState {
+    atomic_batches: VecDeque<AtomicClothBatch>,
+    saved: Vec<(usize, Vec<Piece>)>,
+    added_nude: Vec<(usize, Vec<Piece>)>,
+    targets: Vec<ActiveTarget>,
+    entity_cmds: VecDeque<EntityCmd>,
+    locked: Vec<LockedActor>,
+    prop_cmds: VecDeque<PropCmd>,
+    hidden_objects: Vec<usize>,
+    toasts: VecDeque<ToastMsg>,
+    modal_cmds: VecDeque<ModalCmd>,
+}
+
+static STATE: Mutex<DressState> = Mutex::new(DressState {
+    atomic_batches: VecDeque::new(),
+    saved: Vec::new(),
+    added_nude: Vec::new(),
+    targets: Vec::new(),
+    entity_cmds: VecDeque::new(),
+    locked: Vec::new(),
+    prop_cmds: VecDeque::new(),
+    hidden_objects: Vec::new(),
+    toasts: VecDeque::new(),
+    modal_cmds: VecDeque::new(),
+});
+
+/// Reads all worn clothing/body pieces on `ped` (works for both player and NPC peds).
+pub fn worn_pieces(ped: usize) -> Vec<Piece> {
+    let b = base();
+    let mut out = Vec::new();
+    if b == 0 || !is_ped_live(ped) {
+        return out;
+    }
+    unsafe {
+        let Some(handle) = rd::<u32>(ped + 0x9C) else { return out };
+        if handle & 0x3E_0000 != 0x6_0000 {
+            return out;
+        }
+        let (Some(mul), Some(table), Some(pool)) =
+            (rd::<u32>(b + RVA_COMP_MUL), rd::<usize>(b + RVA_COMP_TABLE), rd::<usize>(b + RVA_COMP_POOL))
+        else {
+            return out;
+        };
+        let idx = ((handle & 0x1_FFFF).wrapping_mul(mul)).wrapping_add(7) as usize;
+        let Some(e) = rd::<u16>(table + idx * 2).filter(|&e| e != 0xFFFF) else { return out };
+        let (Some(stride), Some(first)) = (rd::<u64>(pool + 0x78), rd::<u64>(pool + 0x70)) else { return out };
+        let v = (e as u64).wrapping_mul(stride).wrapping_add(first) as usize;
+        let count = rd::<u32>(v + 0x160).unwrap_or(0).min(400) as usize;
+        for i in 0..count {
+            let Some(page) = rd::<usize>(v + 0x168 + (i / 3) * 8) else { break };
+            let Some(item) = rd::<usize>(page + (i % 3) * 0x28 + 8) else { continue };
+            if let Some(w) = rd::<[u32; 4]>(item) {
+                out.push(Piece { item: w[0], variant: w[1], slot: w[3] });
+            }
+        }
+    }
+    out
+}
+
+fn piece_should_strip(p: Piece, level: StripLevel) -> bool {
+    match level {
+        StripLevel::None => false,
+        StripLevel::BottomsOnly => BOTTOMS_ONLY_SLOTS.contains(&p.slot),
+        StripLevel::Bikini => {
+            // Keep Mandy's exact bikini top & bikini bottom; strip all outerwear, shorts, shoes,
+            // floating watches/necklaces, and any non-bikini bra/underwear pieces.
+            if p.item == ITEM_MANDY_BIKINI_TOP || p.item == ITEM_MANDY_BIKINI_BOTTOM {
+                false
+            } else {
+                TOP_SLOTS.contains(&p.slot) || FULL_EXTRA_SLOTS.contains(&p.slot)
+            }
+        }
+        StripLevel::Top => TOP_SLOTS.contains(&p.slot),
+        StripLevel::Full => TOP_SLOTS.contains(&p.slot) || FULL_EXTRA_SLOTS.contains(&p.slot),
+    }
+}
+
+fn required_female_pieces(is_mandy: bool, level: StripLevel) -> Vec<Piece> {
+    let mut need = Vec::new();
+    let add_chest = |out: &mut Vec<Piece>| {
+        if is_mandy {
+            out.push(Piece { item: ITEM_VICKI_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
+            out.push(Piece { item: ITEM_VICKI_AREOLAS, variant: BASE_VARIANT, slot: SLOT_AREOLAS });
+            out.push(Piece { item: ITEM_VICKI_STAGE_SKIN, variant: BASE_VARIANT, slot: SLOT_VICKI_STAGE_SKIN });
+        } else {
+            out.push(Piece { item: ITEM_FR1_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
+        }
+    };
+    let female_genitals_item = if is_mandy { ITEM_MANDY_GENITALS } else { ITEM_FR1_GENITALS };
+    match level {
+        StripLevel::None => {}
+        StripLevel::Bikini => {
+            need.push(Piece { item: ITEM_MANDY_BIKINI_TOP, variant: BASE_VARIANT, slot: SLOT_BRAS });
+            need.push(Piece { item: ITEM_MANDY_BIKINI_BOTTOM, variant: BASE_VARIANT, slot: SLOT_UNDIES });
+        }
+        StripLevel::BottomsOnly => {
+            need.push(Piece { item: female_genitals_item, variant: BASE_VARIANT, slot: SLOT_FEMALE_GENITALS });
+            if !is_mandy {
+                need.push(Piece { item: ITEM_FR1_PUBIC_HAIR, variant: BASE_VARIANT, slot: SLOT_BODYHAIR_GENITALS });
+            }
+        }
+        StripLevel::Top => {
+            add_chest(&mut need);
+        }
+        StripLevel::Full => {
+            add_chest(&mut need);
+            need.push(Piece { item: female_genitals_item, variant: BASE_VARIANT, slot: SLOT_FEMALE_GENITALS });
+            // Omit Lucia's dark brown curly pubic hair (`0x1058_a252`) on blonde Mandy so it doesn't
+            // create a dark misplaced vertical patch between her thighs in spread positions.
+            if !is_mandy {
+                need.push(Piece { item: ITEM_FR1_PUBIC_HAIR, variant: BASE_VARIANT, slot: SLOT_BODYHAIR_GENITALS });
+            }
+        }
+    }
+    need
+}
+
+/// Queues stripping `ped` down to `level`, recording every removed piece for clean exit restoration,
+/// and for female NPCs adding either Mandy's Bikini (`StripLevel::Bikini`) or tone-matched nipples +
+/// shared `fr1` female genitals (`StripLevel::Top` / `StripLevel::Full`) with `BASE_VARIANT` (`0x44e2_1c90`).
+pub fn request_strip(ped: usize, level: StripLevel, is_female: bool) {
+    if level == StripLevel::None || !is_ped_live(ped) {
+        return;
+    }
+    let is_mandy = is_mandy_ped(ped);
+    if is_female && LAST_PRELOADED_PED.load(Ordering::Relaxed) != ped {
+        PRELOAD_PED.store(ped, Ordering::Release);
+    }
+
+    let pieces = worn_pieces(ped);
+    let to_remove: Vec<Piece> = pieces.iter().copied().filter(|&p| piece_should_strip(p, level)).collect();
+
+    let mut to_add = Vec::new();
+    if is_female {
+        for np in required_female_pieces(is_mandy, level) {
+            if !pieces.iter().any(|w| w.item == np.item) && item_def_exists(np.item) {
+                to_add.push(np);
+            }
+        }
+    }
+
+    let Ok(mut st) = STATE.lock() else { return };
+    let st = &mut *st;
+    st.atomic_batches.retain(|b| b.ped != ped);
+    if let Some(t) = st.targets.iter_mut().find(|t| t.ped == ped) {
+        t.level = level;
+        t.is_female = is_female;
+        t.is_mandy = is_mandy;
+        t.nude_retries = 0;
+    } else {
+        st.targets.push(ActiveTarget { ped, is_female, is_mandy, level, nude_retries: 0 });
+    }
+
+    let mut steps: Vec<(u32, u32, bool)> = Vec::new();
+    if !to_remove.is_empty() {
+        let added_snapshot: Vec<Piece> = st
+            .added_nude
+            .iter()
+            .find(|(p, _)| *p == ped)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default();
+        let entry = if let Some((_, list)) = st.saved.iter_mut().find(|(p, _)| *p == ped) {
+            list
+        } else {
+            st.saved.push((ped, Vec::new()));
+            &mut st.saved.last_mut().unwrap().1
+        };
+        for p in to_remove {
+            // Never record mod-injected pieces (e.g. Mandy's Bikini when later cycling to Nude) into `saved`.
+            if !added_snapshot.contains(&p) && !entry.contains(&p) {
+                entry.push(p);
+            }
+            steps.push((p.item, p.variant, false));
+        }
+    }
+
+    if !to_add.is_empty() {
+        let entry = if let Some((_, list)) = st.added_nude.iter_mut().find(|(p, _)| *p == ped) {
+            list
+        } else {
+            st.added_nude.push((ped, Vec::new()));
+            &mut st.added_nude.last_mut().unwrap().1
+        };
+        for p in to_add {
+            if !entry.contains(&p) {
+                entry.push(p);
+            }
+            let var = if p.variant == 0 { BASE_VARIANT } else { p.variant };
+            steps.push((p.item, var, true));
+        }
+    }
+
+    if !steps.is_empty() {
+        st.atomic_batches.push_back(AtomicClothBatch { ped, steps, retries: 0, label: "strip" });
+    }
+
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Queues preloading a specific 12-byte look descriptor on the streaming-safe main-thread tick (`0x140C4CE10`).
+pub fn request_preload_look(model_idx: u32, look12: [u8; 12]) {
+    if let Ok(mut slot) = PRELOAD_LOOK.lock() {
+        *slot = Some((model_idx, look12));
+        PRELOAD_LOOK_PENDING.store(true, Ordering::Release);
+    }
+}
+
+/// Queues preloading Mandy's chest/nude clothing packs on the streaming-safe main-thread tick (`0x140C4CE10`).
+pub fn request_preload_mandy_files(ped: usize) {
+    if ped != 0 {
+        PRELOAD_PED.store(ped, Ordering::Release);
+    }
+}
+
+/// Returns true if any entity, prop, modal, toast, or clothing-restore command is pending.
+pub(crate) fn has_work() -> bool {
+    HAS_WORK.load(Ordering::Acquire)
+}
+
+/// Freezes both actors in place (without teleporting) while the native Pipework choice dialog is open
+/// so Mandy does not walk away before the player chooses an option.
+pub fn request_freeze_for_modal(a0: usize, a1: usize) {
+    crate::mandy_sink::set_frozen_task_peds(a0, a1);
+    let Ok(mut st) = STATE.lock() else { return };
+    st.locked.clear();
+    for ped in [a0, a1] {
+        if let Some(pos) = entity_world_pos(ped) {
+            st.locked.push(LockedActor {
+                ped,
+                pos,
+                yaw: 0.0,
+                teleport_on_drift: false,
+                needs_post_blend_sync: false,
+                pre_scene: None,
+            });
+            st.entity_cmds.push_back(EntityCmd::FreezeInPlace { ped });
+        }
+    }
+    if !st.entity_cmds.is_empty() {
+        HAS_WORK.store(true, Ordering::Release);
+    }
+}
+
+/// Queues locking both scene actors on the script thread: freezes their C++ `aiTaskTree`, disables
+/// collision, teleports both peds cleanly to their anchor transforms, and freezes physics solid.
+/// `pre_a1` optionally records Mandy's exact pre-scene counter transform to restore cleanly on exit.
+pub fn request_lock_actors(
+    a0: usize,
+    pos0: Vec3,
+    yaw0: f32,
+    a1: usize,
+    pos1: Vec3,
+    yaw1: f32,
+    pre_a1: Option<(Vec3, f32)>,
+) {
+    crate::mandy_sink::set_frozen_task_peds(a0, a1);
+    clear_all_locked_pos_peds();
+    let Ok(mut st) = STATE.lock() else { return };
+    st.locked.clear();
+    st.locked.push(LockedActor {
+        ped: a0,
+        pos: pos0,
+        yaw: yaw0,
+        teleport_on_drift: true,
+        needs_post_blend_sync: false,
+        pre_scene: None,
+    });
+    st.locked.push(LockedActor {
+        ped: a1,
+        pos: pos1,
+        yaw: yaw1,
+        teleport_on_drift: true,
+        needs_post_blend_sync: false,
+        pre_scene: pre_a1,
+    });
+    st.entity_cmds.push_back(EntityCmd::Lock { ped: a0, pos: pos0, yaw: yaw0 });
+    st.entity_cmds.push_back(EntityCmd::Lock { ped: a1, pos: pos1, yaw: yaw1 });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Queues hiding Mandy's nearby handheld/counter `CObject` props (such as the wooden cigar box)
+/// using GTA 6's real `CEntity::SetIsVisibleForModule` (`0x140B19CC0`, module bit 15, `update_attached = 1`)
+/// without detaching or deleting mission props.
+pub fn request_hide_nearby_props(mandy_pos: Vec3, _anchor_pos: Vec3) {
+    let Ok(mut st) = STATE.lock() else { return };
+    st.prop_cmds.push_back(PropCmd::HideNearby { mandy_pos });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Queues restoring stock visibility on all props hidden during the intimacy scene (`0x140B19CC0`).
+pub fn request_restore_hidden_props() {
+    let Ok(mut st) = STATE.lock() else { return };
+    st.prop_cmds.push_back(PropCmd::RestoreAll);
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Updates a locked actor's physics/world coordinates immediately (used when nudging alignment live).
+pub fn request_move_actor(ped: usize, pos: Vec3, yaw: f32) {
+    let Ok(mut st) = STATE.lock() else { return };
+    if let Some(la) = st.locked.iter_mut().find(|x| x.ped == ped) {
+        la.pos = pos;
+        la.yaw = yaw;
+    }
+    st.entity_cmds.push_back(EntityCmd::Move { ped, pos, yaw });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Updates the stored lock coordinates without issuing a mid-crossfade `SET_ENTITY_COORDS` teleport
+/// (safe for per-stage offset adjustments smoothly interpolated by `anchor_ped_matrix`; once the
+/// stage cross-fade completes, `enforce_keep_locked` syncs `phInst` once cleanly).
+pub fn update_locked_target(ped: usize, pos: Vec3, yaw: f32) {
+    let Ok(mut st) = STATE.lock() else { return };
+    if let Some(la) = st.locked.iter_mut().find(|x| x.ped == ped) {
+        la.pos = pos;
+        la.yaw = yaw;
+        la.needs_post_blend_sync = true;
+    }
+}
+
+/// Unfreezes all locked actors, restores Mandy's pre-scene counter mark if recorded, and re-enables collision.
+pub fn request_unlock_all() {
+    let Ok(mut st) = STATE.lock() else { return };
+    let prev = std::mem::take(&mut st.locked);
+    if prev.is_empty() {
+        crate::mandy_sink::clear_all_frozen_task_peds();
+        clear_all_locked_pos_peds();
+    }
+    for la in prev {
+        st.entity_cmds.push_back(EntityCmd::Unlock { ped: la.ped, restore_pos: la.pre_scene });
+    }
+    if !st.entity_cmds.is_empty() {
+        HAS_WORK.store(true, Ordering::Release);
+    }
+}
+
+/// Queues a native GTA 6 Type 1 on-screen feed notification to display on the next script tick.
+pub fn request_toast(title: &str, body: &str, duration_secs: f32) {
+    let Ok(t) = CString::new(title.replace('\0', "")) else { return };
+    let Ok(b) = CString::new(body.replace('\0', "")) else { return };
+    let Ok(mut st) = STATE.lock() else { return };
+    if st.toasts.len() >= 4 {
+        st.toasts.pop_front();
+    }
+    st.toasts.push_back(ToastMsg { title: t, body: b, duration: duration_secs });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Queues opening GTA 6's native Modal Choice Dialog (Channel 7) on the script thread.
+pub fn request_open_modal(title: u32, body: u32, accept: u32, option: u32, back: u32) {
+    let Ok(mut st) = STATE.lock() else { return };
+    st.modal_cmds.push_back(ModalCmd::Open { title, body, accept, option, back });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Queues dismissing a live GTA 6 native Modal Dialog (Channel 7) on the script thread.
+pub fn request_dismiss_modal(handle: u32) {
+    if handle == 0 {
+        return;
+    }
+    let Ok(mut st) = STATE.lock() else { return };
+    st.modal_cmds.push_back(ModalCmd::Dismiss { handle });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Queues restoring only one actor's stripped pieces & removing any injected nude pieces on them
+/// via ONE atomic clothing request (`put_pieces_atomic_locked`).
+#[allow(dead_code)]
+pub fn request_restore_ped(ped: usize) {
+    let Ok(mut st) = STATE.lock() else { return };
+    st.atomic_batches.retain(|b| b.ped != ped);
+    st.targets.retain(|t| t.ped != ped);
+    let mut steps: Vec<(u32, u32, bool)> = Vec::new();
+    if let Some(pos) = st.added_nude.iter().position(|(p, _)| *p == ped) {
+        let (_, pieces) = st.added_nude.remove(pos);
+        for p in pieces {
+            steps.push((p.item, p.variant, false));
+        }
+    }
+    if let Some(pos) = st.saved.iter().position(|(p, _)| *p == ped) {
+        let (_, pieces) = st.saved.remove(pos);
+        for p in pieces {
+            let var = if p.variant == 0 { BASE_VARIANT } else { p.variant };
+            steps.push((p.item, var, true));
+        }
+    }
+    if !steps.is_empty() {
+        st.atomic_batches.push_back(AtomicClothBatch { ped, steps, retries: 0, label: "restore" });
+        HAS_WORK.store(true, Ordering::Release);
+    }
+}
+
+/// Queues removing any injected nude pieces and putting back every clothing piece removed during the scene
+/// using ONE atomic game clothing request per ped (`put_pieces_atomic_locked`), retrying cleanly if `flags_busy`.
+pub fn request_restore_all() {
+    let Ok(mut st) = STATE.lock() else { return };
+    st.atomic_batches.clear();
+    st.targets.clear();
+    let added = std::mem::take(&mut st.added_nude);
+    let saved = std::mem::take(&mut st.saved);
+
+    // Collect distinct peds in order (Jason + Mandy) and build one atomic batch per ped:
+    // all injected-nude removals first, then all saved original clothing additions.
+    let mut peds: Vec<usize> = Vec::new();
+    for (ped, _) in &saved {
+        if !peds.contains(ped) {
+            peds.push(*ped);
+        }
+    }
+    for (ped, _) in &added {
+        if !peds.contains(ped) {
+            peds.push(*ped);
+        }
+    }
+    for ped in peds {
+        let mut steps: Vec<(u32, u32, bool)> = Vec::new();
+        if let Some((_, list)) = added.iter().find(|(p, _)| *p == ped) {
+            for pc in list {
+                steps.push((pc.item, pc.variant, false));
+            }
+        }
+        if let Some((_, list)) = saved.iter().find(|(p, _)| *p == ped) {
+            let desc: Vec<String> = list
+                .iter()
+                .map(|p| format!("{:#x}:{:#x}(var={:#x})", p.slot, p.item, p.variant))
+                .collect();
+            tracing::info!(
+                "intimacy: atomic restore queued for ped={ped:#x}: {} saved piece(s) [{}]",
+                list.len(),
+                desc.join(", ")
+            );
+            for pc in list {
+                let var = if pc.variant == 0 { BASE_VARIANT } else { pc.variant };
+                steps.push((pc.item, var, true));
+            }
+        }
+        if !steps.is_empty() {
+            st.atomic_batches.push_back(AtomicClothBatch { ped, steps, retries: 0, label: "restore" });
+        }
+    }
+
+    if !st.atomic_batches.is_empty()
+        || !st.entity_cmds.is_empty()
+        || !st.prop_cmds.is_empty()
+        || !st.hidden_objects.is_empty()
+        || !st.toasts.is_empty()
+        || !st.modal_cmds.is_empty()
+    {
+        LAST_STEP_MS.store(0, Ordering::Relaxed);
+        HAS_WORK.store(true, Ordering::Release);
+    } else {
+        HAS_WORK.store(false, Ordering::Release);
+    }
+}
+
+/// Reads `(layer_count_at_154, ped_comp_is_req_mode)` from `CPedComponent*` (`0x140FE83B0` & `0x1405C79A0`).
+/// `APPLY_OUTFIT` (`0x1427785DF`) hard-rejects any `add` when `[comp + 0x154] > 0x17` (23).
+fn ped_comp_diag(ped: usize) -> Option<(u32, u8)> {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return None;
+    }
+    let ped_handle = unsafe { rd::<u32>(ped + 0x9C)? };
+    unsafe {
+        let get_comp: extern "win64" fn(u32) -> usize = std::mem::transmute(b + RVA_GET_PED_COMP);
+        let comp = get_comp(ped_handle);
+        if comp < 0x1_0000 {
+            return None;
+        }
+        let layers = rd::<u32>(comp + 0x154).unwrap_or(0);
+        let is_req_mode: extern "win64" fn(usize) -> u8 = std::mem::transmute(b + RVA_PED_COMP_IS_REQ_MODE);
+        Some((layers, is_req_mode(comp)))
+    }
+}
+
+/// Applies all removals and additions for `ped` in ONE atomic game clothing request
+/// (exact verified sequence of `0x143850c10` / `wardrobe.rs:1169-1286`):
+/// `req_alloc -> req_init -> req_attach -> req_remove* -> req_add* -> req_submit`.
+/// Works natively on BOTH player peds (`kind == 3`) AND preset NPCs like Mandy (`kind == 4`):
+/// `ReqAttachInner` (`0x141AD8E10`) clones `worn_pieces` (`[comp + 0x160]`) and `ReqApply`
+/// (`0x1427782F0`) passes `r8b = 2` (replace all layers) to `0x1419E4E60`, converting Mandy
+/// cleanly to a single composed `kind == 3` layer (`[comp + 0x154] == 1`) instead of stacking
+/// `kind == 1` layers past `APPLY_OUTFIT`'s 24-layer limit (`0x1427785DF`).
+///
+/// Returns `Err(3)` when the ped's clothing state machine is busy (`b94 & 0x80` or `b120 & 0x80`).
+unsafe fn put_pieces_atomic_locked(ped: usize, steps: &[(u32, u32, bool)]) -> Result<(), u8> {
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return Err(1);
+    }
+    let Some(ped_handle) = (unsafe { rd::<u32>(ped + 0x9C) }) else { return Err(1) };
+    unsafe {
+        let get_comp: extern "win64" fn(u32) -> usize = std::mem::transmute(b + RVA_GET_PED_COMP);
+        let comp = get_comp(ped_handle);
+        if comp < 0x1_0000 {
+            return Err(2);
+        }
+        let get_flags: extern "win64" fn(u32) -> usize = std::mem::transmute(b + RVA_GET_PED_FLAGS);
+        let fl = get_flags(ped_handle);
+        if fl >= 0x1_0000 {
+            let b94 = rd::<u8>(fl + 0x94).unwrap_or(0);
+            let b120 = rd::<u8>(fl + 0x120).unwrap_or(0);
+            if (b94 & 0x80) != 0 || (b120 & 0x80) != 0 {
+                return Err(3);
+            }
+        }
+        let get_info: extern "win64" fn(u32) -> usize = std::mem::transmute(b + RVA_GET_REQ_INFO);
+        let info = get_info(ped_handle);
+        if info < 0x1_0000 {
+            return Err(5);
+        }
+        let req_flags = rd::<u8>(info + 0x2A).unwrap_or(0);
+
+        let pool = rd::<usize>(b + RVA_PED_POOL).unwrap_or(0);
+        if pool < 0x1_0000 {
+            return Err(6);
+        }
+        let (Some(pool_base), Some(pool_stride), Some(pool_flags)) =
+            (rd::<usize>(pool), rd::<u32>(pool + 0x08), rd::<usize>(pool + 0x28))
+        else {
+            return Err(6);
+        };
+        if pool_stride == 0 || ped < pool_base || pool_flags < 0x1_0000 {
+            return Err(6);
+        }
+        let idx = (ped - pool_base) / (pool_stride as usize);
+        let Some(slot_word) = rd::<u32>(pool_flags + idx * 4) else { return Err(6) };
+        let guid = (slot_word & 0x07FE_0000) | ((idx as u32) & 0x1_FFFF);
+
+        let req_alloc: extern "win64" fn(*mut u32, *mut [u8; 24], u8) = std::mem::transmute(b + RVA_REQ_ALLOC);
+        let req_init: extern "win64" fn(u32) = std::mem::transmute(b + RVA_REQ_INIT);
+        let req_attach: extern "win64" fn(usize, u32) = std::mem::transmute(b + RVA_REQ_ATTACH);
+        let req_remove: extern "win64" fn(u32, u32) = std::mem::transmute(b + RVA_REQ_REMOVE);
+        let req_add: extern "win64" fn(*const [u32; 2], u32, u32, u32) = std::mem::transmute(b + RVA_REQ_ADD);
+        let req_submit: extern "win64" fn(u32, u8, *const [usize; 4], *const [usize; 4]) =
+            std::mem::transmute(b + RVA_REQ_SUBMIT);
+
+        let mut req_id = 0xFFFF_FFFFu32;
+        let mut tmp = [0u8; 24];
+        req_alloc(&mut req_id, &mut tmp, req_flags);
+        if (req_id as u16) == 0xFFFF {
+            return Err(7);
+        }
+        req_init(req_id);
+        req_attach(ped, req_id);
+        for &(item, _, add) in steps {
+            if !add {
+                req_remove(item, req_id);
+            }
+        }
+        for &(item, variant, add) in steps {
+            if add {
+                let pair = [item, variant];
+                req_add(&pair, req_id, 0, 0);
+            }
+        }
+
+        let ctx1: [u32; 2] = [guid, req_id];
+        let ctx2: u32 = req_id;
+        let cb1: [usize; 4] = [
+            ctx1.as_ptr() as usize,
+            b + RVA_CB1_INVOKE,
+            b + RVA_CB1_COPY,
+            b + RVA_CB_NOOP,
+        ];
+        let cb2: [usize; 4] = [
+            (&ctx2 as *const u32) as usize,
+            b + RVA_CB2_INVOKE,
+            b + RVA_CB2_COPY,
+            b + RVA_CB_NOOP,
+        ];
+        req_submit(req_id, 1, &cb1, &cb2);
+        Ok(())
+    }
+}
+
+/// Diagnostic helper: logs worn piece count, `CPedComponent` layer count `[comp + 0x154]`,
+/// `PedCompIsReqMode`, and whether body genital/nipple/areola slots are present.
+pub fn log_worn_summary(label: &str, ped: usize) {
+    let list = worn_pieces(ped);
+    let has_nip = list.iter().any(|p| p.slot == SLOT_BODYNIPPLES);
+    let has_areola = list.iter().any(|p| p.slot == SLOT_AREOLAS);
+    let has_fgen = list.iter().any(|p| p.slot == SLOT_FEMALE_GENITALS);
+    let fgen_item = list.iter().find(|p| p.slot == SLOT_FEMALE_GENITALS).map(|p| p.item).unwrap_or(0);
+    let has_mgen = list.iter().any(|p| p.slot == SLOT_MALE_GENITALS);
+    let fgen_def = item_def_exists(ITEM_FR1_GENITALS);
+    let mgen_f_def = item_def_exists(ITEM_MANDY_GENITALS);
+    let vnip_def = item_def_exists(ITEM_VICKI_NIPPLES);
+    let vare_def = item_def_exists(ITEM_VICKI_AREOLAS);
+    let (layers, req_mode) = ped_comp_diag(ped).unwrap_or((u32::MAX, u8::MAX));
+    let cloth: Vec<Piece> = list.iter().copied().filter(|&p| piece_should_strip(p, StripLevel::Full)).collect();
+    if cloth.is_empty() {
+        tracing::info!(
+            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces=0 male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(def={vnip_def}) areolas={has_areola}(def={vare_def})",
+            list.len()
+        );
+    } else {
+        let slots: Vec<String> = cloth.iter().map(|p| format!("{:#x}:{:#x}", p.slot, p.item)).collect();
+        tracing::info!(
+            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces={} [{}] male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(def={vnip_def}) areolas={has_areola}(def={vare_def})",
+            list.len(),
+            cloth.len(),
+            slots.join(", ")
+        );
+    }
+}
+
+/// Re-checks active targets every ~450 ms so streamed Vicki/Lucia nude pieces attach promptly
+/// via ONE atomic composed batch (`put_pieces_atomic_locked`) and mission scripts cannot re-dress
+/// Mandy mid-scene (capped at 6 retries; never stacks raw `RVA_PUT_PIECE` layers).
+fn enforce_keep_stripped(now_ms: u64) {
+    if now_ms.saturating_sub(LAST_KEEP_MS.load(Ordering::Relaxed)) < 450 {
+        return;
+    }
+    LAST_KEEP_MS.store(now_ms, Ordering::Relaxed);
+    let targets: Vec<ActiveTarget> = {
+        let Ok(st) = STATE.lock() else { return };
+        if st.targets.is_empty() || !st.atomic_batches.is_empty() {
+            return;
+        }
+        st.targets.clone()
+    };
+    for t in targets {
+        if !is_ped_live(t.ped) || t.level == StripLevel::None {
+            continue;
+        }
+        let cur = worn_pieces(t.ped);
+        let re_strip: Vec<Piece> = cur.iter().copied().filter(|&p| piece_should_strip(p, t.level)).collect();
+        let mut re_add = Vec::new();
+        if t.is_female && t.nude_retries < 4 {
+            for np in required_female_pieces(t.is_mandy, t.level) {
+                if !cur.iter().any(|w| w.item == np.item) && item_def_exists(np.item) {
+                    re_add.push(np);
+                }
+            }
+        }
+        if !re_strip.is_empty() || !re_add.is_empty() {
+            if let Ok(mut st) = STATE.lock() {
+                let st = &mut *st;
+                let mut steps: Vec<(u32, u32, bool)> = Vec::new();
+                for p in re_strip {
+                    steps.push((p.item, p.variant, false));
+                }
+                if !re_add.is_empty() {
+                    if let Some(at) = st.targets.iter_mut().find(|x| x.ped == t.ped) {
+                        at.nude_retries = at.nude_retries.saturating_add(1);
+                    }
+                    let added_entry = if let Some((_, list)) = st.added_nude.iter_mut().find(|(p, _)| *p == t.ped) {
+                        list
+                    } else {
+                        st.added_nude.push((t.ped, Vec::new()));
+                        &mut st.added_nude.last_mut().unwrap().1
+                    };
+                    for p in re_add {
+                        if !added_entry.contains(&p) {
+                            added_entry.push(p);
+                        }
+                        let var = if p.variant == 0 { BASE_VARIANT } else { p.variant };
+                        steps.push((p.item, var, true));
+                    }
+                }
+                if !steps.is_empty() {
+                    st.atomic_batches.push_back(AtomicClothBatch {
+                        ped: t.ped,
+                        steps,
+                        retries: 0,
+                        label: "keep_stripped",
+                    });
+                    HAS_WORK.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+}
+
+/// Periodically keeps locked actors frozen and hidden nearby props invisible mid-scene.
+fn enforce_keep_locked(now_ms: u64) {
+    if now_ms.saturating_sub(LAST_LOCK_KEEP_MS.load(Ordering::Relaxed)) < 150 {
+        return;
+    }
+    LAST_LOCK_KEEP_MS.store(now_ms, Ordering::Relaxed);
+    let blending = crate::skeleton::is_blending();
+    let (locked, hidden_objs): (Vec<LockedActor>, Vec<usize>) = {
+        let Ok(mut st) = STATE.lock() else { return };
+        if st.locked.is_empty() && st.hidden_objects.is_empty() {
+            return;
+        }
+        let snap = st.locked.clone();
+        if !blending {
+            for la in &mut st.locked {
+                la.needs_post_blend_sync = false;
+            }
+        }
+        (snap, st.hidden_objects.clone())
+    };
+    for la in locked {
+        if !is_ped_live(la.ped) {
+            continue;
+        }
+        unsafe {
+            if la.teleport_on_drift && !blending {
+                if la.needs_post_blend_sync {
+                    // Sync physics collider once cleanly after a stage cross-fade finishes.
+                    set_entity_collision_locked(la.ped, false);
+                    with_allowed_locked_move(|| set_entity_coords_locked(la.ped, la.pos, la.yaw));
+                } else if let Some(cur_pos) = entity_world_pos(la.ped) {
+                    let drift_dist = cur_pos.dist(la.pos);
+                    if drift_dist > 0.08 {
+                        tracing::info!(
+                            "intimacy: actor ped={:#x} drifted {:.2}m from locked anchor cur=({:.2},{:.2},{:.2}) target=({:.2},{:.2},{:.2}) -> re-locking",
+                            la.ped,
+                            drift_dist,
+                            cur_pos.x,
+                            cur_pos.y,
+                            cur_pos.z,
+                            la.pos.x,
+                            la.pos.y,
+                            la.pos.z,
+                        );
+                        set_entity_collision_locked(la.ped, false);
+                        with_allowed_locked_move(|| set_entity_coords_locked(la.ped, la.pos, la.yaw));
+                    }
+                }
+            }
+            freeze_entity_locked(la.ped, true);
+        }
+    }
+    for obj in hidden_objs {
+        if !is_object_live(obj) {
+            continue;
+        }
+        let flags = unsafe { rd::<u32>(obj + 0x34) }.unwrap_or(0);
+        if (flags & 1) != 0 {
+            unsafe { set_object_visible_locked(obj, false) };
+        }
+    }
+}
+
+/// Executes queued entity commands, prop visibility commands, native feed toasts, and at most one
+/// clothing step on the game's script thread (caller holds `RVA_NATIVES_LOCK`).
+///
+/// `allow_entity_cmds` MUST only be `true` when called from `scrThread::UpdateAll` (where TLS
+/// `+0x1478` is NULL so `FREEZE_ENTITY_POSITION` always uses consistent `tid == 0` for both
+/// `InsertOverride` and `RemoveOverride`). Inside `hook_unlock` (`allow_entity_cmds == false`),
+/// an arbitrary `scrThread` owns TLS `+0x1478` (`tid != 0`), so entity freeze/unlock commands are
+/// deferred to the immediately following `hook_scr_update_all` tick (`tid == 0`).
+fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
+    // 1) Drain immediate entity freeze / collision / teleport, prop visibility, toast, and native modal commands.
+    let (cmds, prop_cmds, toasts, modal_cmds) = {
+        let Ok(mut st) = STATE.lock() else { return };
+        let cmds: Vec<EntityCmd> = if allow_entity_cmds { st.entity_cmds.drain(..).collect() } else { Vec::new() };
+        let prop_cmds: Vec<PropCmd> = if allow_entity_cmds { st.prop_cmds.drain(..).collect() } else { Vec::new() };
+        let toasts: Vec<ToastMsg> = st.toasts.drain(..).collect();
+        let modal_cmds: Vec<ModalCmd> = st.modal_cmds.drain(..).collect();
+        (cmds, prop_cmds, toasts, modal_cmds)
+    };
+    // Run prop hide/restore commands BEFORE entity teleports so `HideNearby` scans while Mandy is
+    // still standing right next to her wooden cigar box on the counter.
+    for pcmd in prop_cmds {
+        match pcmd {
+            PropCmd::HideNearby { mandy_pos } => {
+                // Note: ped `entity_world_pos.z` is already hip/waist height (~1.0 m above floor), NOT feet.
+                // Scan `hm <= 0.85 m` and `z in [mandy_pos.z - 0.90, mandy_pos.z + 0.60]` around Mandy's
+                // pre-scene counter mark so we hide the wooden cigar box (+ its attached hinged lid via
+                // `update_attached = 1`) whether held in her hands (`0.12 m`) or resting on the counter
+                // (`0.45..0.80 m`); every hidden prop is restored cleanly via `SetIsVisibleForModule` on exit.
+                let z_min = mandy_pos.z - 0.90;
+                let z_max = mandy_pos.z + 0.60;
+                let mut candidates: Vec<(f32, usize, Vec3)> = Vec::new();
+                let mut nearest_any: Option<(f32, usize, Vec3)> = None;
+                let stats = for_each_live_object(|obj, pos| {
+                    if pos.z < z_min || pos.z > z_max {
+                        return;
+                    }
+                    let hm = ((pos.x - mandy_pos.x).powi(2) + (pos.y - mandy_pos.y).powi(2)).sqrt();
+                    if nearest_any.map_or(true, |n| hm < n.0) {
+                        nearest_any = Some((hm, obj, pos));
+                    }
+                    if hm <= 0.85 {
+                        candidates.push((hm, obj, pos));
+                    }
+                });
+                candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+                candidates.truncate(16);
+                let mut newly_hidden = 0usize;
+                if let Ok(mut st) = STATE.lock() {
+                    for (d, obj, pos) in candidates {
+                        unsafe { set_object_visible_locked(obj, false) };
+                        let post_vis = unsafe { rd::<u32>(obj + 0x34) }.unwrap_or(0) & 1;
+                        if !st.hidden_objects.contains(&obj) {
+                            st.hidden_objects.push(obj);
+                            newly_hidden += 1;
+                            tracing::info!(
+                                "intimacy: hid nearby prop CObject={obj:#x} at ({:.2}, {:.2}, {:.2}) hdist={:.2}m vis_bit={post_vis} mandy=({:.2},{:.2},{:.2}) (pool_count={} live={})",
+                                pos.x,
+                                pos.y,
+                                pos.z,
+                                d,
+                                mandy_pos.x,
+                                mandy_pos.y,
+                                mandy_pos.z,
+                                stats.count,
+                                stats.live
+                            );
+                        }
+                    }
+                }
+                if newly_hidden == 0 {
+                    if let Some((nd, nobj, npos)) = nearest_any {
+                        tracing::info!(
+                            "intimacy: HideNearby scanned CObjectPool(ptr={:#x} stride={:#x} count={} live={}) z=[{:.2}..{:.2}] around mandy=({:.2},{:.2},{:.2}) -> 0 within 0.85m; nearest CObject={nobj:#x} at ({:.2},{:.2},{:.2}) hdist={:.2}m",
+                            stats.pool,
+                            stats.stride,
+                            stats.count,
+                            stats.live,
+                            z_min,
+                            z_max,
+                            mandy_pos.x,
+                            mandy_pos.y,
+                            mandy_pos.z,
+                            npos.x,
+                            npos.y,
+                            npos.z,
+                            nd
+                        );
+                    } else {
+                        tracing::info!(
+                            "intimacy: HideNearby scanned CObjectPool(ptr={:#x} stride={:#x} count={} live={}) z=[{:.2}..{:.2}] -> 0 matching live objects",
+                            stats.pool,
+                            stats.stride,
+                            stats.count,
+                            stats.live,
+                            z_min,
+                            z_max
+                        );
+                    }
+                }
+            }
+            PropCmd::RestoreAll => {
+                let objs: Vec<usize> = {
+                    let Ok(mut st) = STATE.lock() else { continue };
+                    std::mem::take(&mut st.hidden_objects)
+                };
+                let mut restored = 0usize;
+                for obj in objs {
+                    if is_object_live(obj) {
+                        unsafe { set_object_visible_locked(obj, true) };
+                        restored += 1;
+                    }
+                }
+                if restored > 0 {
+                    tracing::info!("intimacy: restored visibility on {restored} hidden prop(s)");
+                }
+            }
+        }
+    }
+
+    for cmd in cmds {
+        match cmd {
+            EntityCmd::FreezeInPlace { ped } => {
+                if is_ped_live(ped) {
+                    unsafe { freeze_entity_locked(ped, true) };
+                    add_locked_pos_ped(ped);
+                    tracing::info!("intimacy: froze ped={ped:#x} in place while native choice modal is open");
+                }
+            }
+            EntityCmd::Lock { ped, pos, yaw } => {
+                if is_ped_live(ped) {
+                    unsafe {
+                        // Never call CLEAR_PED_TASKS_IMMEDIATELY here: RVA_UNLOCK fires while
+                        // parallel ped-task worker threads (CTaskMotionPed @ 0x140df5050) may be
+                        // running, so destroying tasks mid-update races and null-derefs +0xc3e17a.
+                        // Freezing + disabling collision + locking coords (with keepTasks=1) is thread-safe.
+                        set_entity_collision_locked(ped, false);
+                        with_allowed_locked_move(|| set_entity_coords_locked(ped, pos, yaw));
+                        freeze_entity_locked(ped, true);
+                    }
+                    add_locked_pos_ped(ped);
+                    tracing::info!(
+                        "intimacy: locked ped={ped:#x} at ({:.2}, {:.2}, {:.2}) yaw={:.2} (collision off, frozen, pos_lock on)",
+                        pos.x,
+                        pos.y,
+                        pos.z,
+                        yaw
+                    );
+                }
+            }
+            EntityCmd::Move { ped, pos, yaw } => {
+                if is_ped_live(ped) {
+                    unsafe {
+                        with_allowed_locked_move(|| set_entity_coords_locked(ped, pos, yaw));
+                        freeze_entity_locked(ped, true);
+                    }
+                }
+            }
+            EntityCmd::Unlock { ped, restore_pos } => {
+                clear_locked_pos_ped(ped);
+                crate::mandy_sink::clear_frozen_task_ped(ped);
+                if is_ped_live(ped) {
+                    unsafe {
+                        if let Some((pos, yaw)) = restore_pos {
+                            with_allowed_locked_move(|| set_entity_coords_locked(ped, pos, yaw));
+                        }
+                        freeze_entity_locked(ped, false);
+                        set_entity_collision_locked(ped, true);
+                    }
+                    let after = entity_world_pos(ped).unwrap_or(Vec3::ZERO);
+                    tracing::info!(
+                        "intimacy: unlocked ped={ped:#x} (unfrozen tid=0, collision on, restored_pos={}, pos=({:.2},{:.2},{:.2}))",
+                        restore_pos.is_some(),
+                        after.x,
+                        after.y,
+                        after.z
+                    );
+                }
+            }
+        }
+    }
+
+    // 2) Drain queued GTA 6 native Type 1 feed toasts and Channel 7 native modal choice dialogs.
+    for msg in toasts {
+        let ok = unsafe { post_feed_toast_locked(&msg.title, &msg.body, msg.duration) };
+        if !ok {
+            tracing::debug!("intimacy: feed toast skipped (feed system not initialized yet)");
+        }
+    }
+    for mc in modal_cmds {
+        match mc {
+            ModalCmd::Open { title, body, accept, option, back } => {
+                let handle = unsafe { post_modal_dialog_locked(title, body, accept, option, back) };
+                crate::native_ui::on_modal_posted(handle);
+            }
+            ModalCmd::Dismiss { handle } => unsafe {
+                dismiss_modal_dialog_locked(handle);
+            },
+        }
+    }
+
+    // 3) Keep locked actors frozen & prevent mission scripts from walking Mandy away (ONLY at tid == 0).
+    if allow_entity_cmds {
+        enforce_keep_locked(now_ms);
+    }
+
+    enforce_keep_stripped(now_ms);
+
+    // 4) Drain atomic clothing batches (strip, keep_stripped, and post-exit restore — 1 atomic
+    //    `req_alloc -> req_submit` per ped, retrying cleanly on `Err(3)` flags_busy; ZERO raw `PutPiece`
+    //    fallback so `APPLY_OUTFIT`'s 24-layer limit `[comp + 0x154] <= 23` is never overflowed).
+    //    Distinct peds (Jason + Mandy) can submit in the same pump so both strip/restore immediately.
+    if now_ms.saturating_sub(LAST_STEP_MS.load(Ordering::Relaxed)) >= 40 {
+        let mut submitted_peds: [usize; 2] = [0; 2];
+        let mut submitted_count = 0usize;
+        for _ in 0..2 {
+            let batch_opt = {
+                let Ok(mut st) = STATE.lock() else { return };
+                let idx = st
+                    .atomic_batches
+                    .iter()
+                    .position(|b| !submitted_peds[..submitted_count].contains(&b.ped));
+                idx.and_then(|i| st.atomic_batches.remove(i))
+            };
+            let Some(mut batch) = batch_opt else { break };
+            LAST_STEP_MS.store(now_ms, Ordering::Relaxed);
+            submitted_peds[submitted_count] = batch.ped;
+            submitted_count += 1;
+            if is_ped_live(batch.ped) {
+                let (layers_before, req_mode_before) = ped_comp_diag(batch.ped).unwrap_or((u32::MAX, u8::MAX));
+                let res = unsafe { put_pieces_atomic_locked(batch.ped, &batch.steps) };
+                match res {
+                    Ok(()) => {
+                        tracing::info!(
+                            "intimacy: atomic outfit '{}' submitted for ped={:#x} ({} step(s), retries={}, layers={layers_before}, req_mode={req_mode_before})",
+                            batch.label,
+                            batch.ped,
+                            batch.steps.len(),
+                            batch.retries
+                        );
+                    }
+                    Err(3) if batch.retries < 60 => {
+                        batch.retries = batch.retries.saturating_add(1);
+                        if let Ok(mut st) = STATE.lock() {
+                            st.atomic_batches.push_back(batch);
+                        }
+                    }
+                    Err(code) => {
+                        tracing::warn!(
+                            "intimacy: atomic outfit '{}' FAILED for ped={:#x} with Err({code}) after {} retries (layers={layers_before}, req_mode={req_mode_before})",
+                            batch.label,
+                            batch.ped,
+                            batch.retries
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let still_busy = {
+        let Ok(st) = STATE.lock() else { return };
+        !st.atomic_batches.is_empty()
+            || !st.targets.is_empty()
+            || !st.locked.is_empty()
+            || !st.entity_cmds.is_empty()
+            || !st.prop_cmds.is_empty()
+            || !st.hidden_objects.is_empty()
+            || !st.toasts.is_empty()
+            || !st.modal_cmds.is_empty()
+    };
+    HAS_WORK.store(still_busy, Ordering::Release);
+}
+
+/// Runs `f` on the main script thread (`tid == 0`) while holding `RVA_NATIVES_LOCK` safely
+/// (re-entrancy guarded via `IN_HOOK` and releasing via `ORIG_UNLOCK`).
+pub(crate) fn with_natives_lock(f: impl FnOnce()) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let entered = IN_HOOK.with(|flag| {
+        if flag.get() {
+            false
+        } else {
+            flag.set(true);
+            true
+        }
+    });
+    if !entered {
+        return;
+    }
+    let lock_ptr = b + RVA_NATIVES_LOCK;
+    let lock_fn: unsafe extern "win64" fn(usize) = unsafe { std::mem::transmute(b + RVA_LOCK) };
+    let unlock_addr = ORIG_UNLOCK.load(Ordering::Acquire);
+    let unlock_fn: unsafe extern "win64" fn(usize) =
+        unsafe { std::mem::transmute(if unlock_addr != 0 { unlock_addr } else { b + RVA_UNLOCK }) };
+    unsafe {
+        lock_fn(lock_ptr);
+        f();
+        unlock_fn(lock_ptr);
+    }
+    IN_HOOK.with(|flag| flag.set(false));
+}
+
+/// Pumps the intimacy script-thread command queue directly from `scrThread::UpdateAll` while
+/// all Rockstar `scrThread`s are paused (so no game script is calling `RVA_UNLOCK(RVA_NATIVES_LOCK)`).
+/// Acquires `RVA_NATIVES_LOCK` via `RVA_LOCK`, runs `pump_one_locked`, and releases via `ORIG_UNLOCK`.
+pub(crate) fn pump_under_natives_lock() {
+    if !HAS_WORK.load(Ordering::Acquire) {
+        return;
+    }
+    with_natives_lock(|| pump_one_locked(crate::now_ms(), true));
+}
+
+/// Detour of the every-frame main-thread streaming-safe tick (`0x140C4CE10`, same frame site
+/// proven by `swap/wears.rs` `EVERY_FRAME_TARGET`). Requests Vicki's chest pack, Lucia's `fr1`
+/// nude pieces, and Mandy's bikini pack via `RVA_LOAD_LOOK` within 1 frame (<33ms) of scene start
+/// without racing the streaming scratch buffer `[0x14764B400 + 0x0C]`.
+pub extern "win64" fn hook_every_frame_stream() {
+    let preload_ped = PRELOAD_PED.load(Ordering::Acquire);
+    let preload_look = PRELOAD_LOOK_PENDING.load(Ordering::Acquire);
+    if preload_ped != 0 || preload_look {
+        let entered = IN_STREAM_HOOK.with(|f| {
+            if f.get() {
+                false
+            } else {
+                f.set(true);
+                true
+            }
+        });
+        if entered {
+            if preload_look && PRELOAD_LOOK_PENDING.swap(false, Ordering::AcqRel) {
+                let job = PRELOAD_LOOK.lock().ok().and_then(|mut g| g.take());
+                if let Some((model_idx, look12)) = job {
+                    crate::rva::request_load_look_on_stream_thread(model_idx, look12);
+                }
+            }
+            if preload_ped != 0 {
+                let ped = PRELOAD_PED.swap(0, Ordering::AcqRel);
+                if ped != 0 && is_ped_live(ped) && LAST_PRELOADED_PED.swap(ped, Ordering::AcqRel) != ped {
+                    preload_mandy_nude_files(ped);
+                }
+            }
+            IN_STREAM_HOOK.with(|f| f.set(false));
+        }
+    }
+
+    let orig_addr = ORIG_EVERY_FRAME_STREAM.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn() = unsafe { std::mem::transmute(orig_addr) };
+        orig();
+    }
+}
+
+/// Detour of `CPed::SetMatrix(CPed*, const Mat34V*, u8 updPhys, u8 updBounds, u8 warp)` (`0x14506E300`).
+/// Blocks unauthorized engine snap-backs to locked scene actors (preventing 0.84m counter snaps and
+/// `smhGroom` hair thrashing) while allowing our own `set_entity_coords_locked` calls through cleanly.
+pub extern "win64" fn hook_ped_set_matrix(this: usize, mat: usize, upd_phys: u8, upd_bounds: u8, warp: u8) {
+    if is_locked_pos_ped(this) && !ALLOW_LOCKED_MOVE.with(|c| c.get()) {
+        let n = BLOCKED_POS_WRITES.fetch_add(1, Ordering::Relaxed);
+        if n < 6 {
+            let pos = if is_valid_ptr(mat) {
+                unsafe { rd::<[u32; 4]>(mat + 0x30) }.map(unpack_world_pos)
+            } else {
+                None
+            };
+            tracing::info!(
+                "intimacy: blocked unauthorized CPed::SetMatrix #{n} on locked ped={this:#x} (upd_phys={upd_phys} warp={warp} raw_pos={pos:?})"
+            );
+        }
+        return;
+    }
+    if POST_RESUME_WATCH_PED.load(Ordering::Acquire) == this && !ALLOW_LOCKED_MOVE.with(|c| c.get()) {
+        let now = crate::now_ms();
+        let until = POST_RESUME_WATCH_UNTIL_MS.load(Ordering::Acquire);
+        if now <= until {
+            if let (Some(cur), Some(new_raw)) = (
+                entity_world_pos(this),
+                if is_valid_ptr(mat) { unsafe { rd::<[u32; 4]>(mat + 0x30) } } else { None },
+            ) {
+                let new_pos = unpack_world_pos(new_raw);
+                let dist = cur.dist(new_pos);
+                if dist > 1.5 {
+                    tracing::warn!(
+                        "intimacy[diag] post-resume CPed::SetMatrix jump on ped={this:#x}: ({:.2},{:.2},{:.2}) -> ({:.2},{:.2},{:.2}) dist={:.2}m (upd_phys={upd_phys} warp={warp})",
+                        cur.x, cur.y, cur.z, new_pos.x, new_pos.y, new_pos.z, dist
+                    );
+                }
+            }
+        } else {
+            POST_RESUME_WATCH_PED.store(0, Ordering::Release);
+        }
+    }
+    let orig_addr = ORIG_PED_SET_MATRIX.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize, usize, u8, u8, u8) = unsafe { std::mem::transmute(orig_addr) };
+        orig(this, mat, upd_phys, upd_bounds, warp);
+    }
+}
+
+/// Detour of `CEntity::SetPosition(CEntity*, const Vec3V*, u8 updPhys, u8 updBounds, u8 warp)` (`0x1452AE150`).
+/// Blocks unauthorized engine position overwrites to locked scene actors while allowing our own
+/// `set_entity_coords_locked` calls through cleanly.
+pub extern "win64" fn hook_entity_set_position(this: usize, pos_ptr: usize, upd_phys: u8, upd_bounds: u8, warp: u8) {
+    if is_locked_pos_ped(this) && !ALLOW_LOCKED_MOVE.with(|c| c.get()) {
+        let n = BLOCKED_POS_WRITES.fetch_add(1, Ordering::Relaxed);
+        if n < 6 {
+            let v = if is_valid_ptr(pos_ptr) {
+                unsafe { rd::<[f32; 3]>(pos_ptr) }
+            } else {
+                None
+            };
+            tracing::info!(
+                "intimacy: blocked unauthorized CEntity::SetPosition #{n} on locked ped={this:#x} (upd_phys={upd_phys} warp={warp} attempted={v:?})"
+            );
+        }
+        return;
+    }
+    if POST_RESUME_WATCH_PED.load(Ordering::Acquire) == this && !ALLOW_LOCKED_MOVE.with(|c| c.get()) {
+        let now = crate::now_ms();
+        let until = POST_RESUME_WATCH_UNTIL_MS.load(Ordering::Acquire);
+        if now <= until {
+            if let (Some(cur), Some(v)) = (
+                entity_world_pos(this),
+                if is_valid_ptr(pos_ptr) { unsafe { rd::<[f32; 3]>(pos_ptr) } } else { None },
+            ) {
+                let new_pos = Vec3::new(v[0], v[1], v[2]);
+                let dist = cur.dist(new_pos);
+                if dist > 1.5 {
+                    tracing::warn!(
+                        "intimacy[diag] post-resume CEntity::SetPosition jump on ped={this:#x}: ({:.2},{:.2},{:.2}) -> ({:.2},{:.2},{:.2}) dist={:.2}m (upd_phys={upd_phys} warp={warp})",
+                        cur.x, cur.y, cur.z, new_pos.x, new_pos.y, new_pos.z, dist
+                    );
+                }
+            }
+        } else {
+            POST_RESUME_WATCH_PED.store(0, Ordering::Release);
+        }
+    }
+    let orig_addr = ORIG_ENTITY_SET_POSITION.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize, usize, u8, u8, u8) = unsafe { std::mem::transmute(orig_addr) };
+        orig(this, pos_ptr, upd_phys, upd_bounds, warp);
+    }
+}
+
+/// Standalone detour of `RVA_UNLOCK` (`0x04D9_DAB0`).
+/// Runs our clothing/nude-piece queue on the game's script thread right before `RVA_NATIVES_LOCK` is released.
+/// Zero cost (single pointer compare + atomic load) when idle, and zero edits to `larp-mods/src/undress.rs`.
+pub extern "win64" fn hook_unlock(mtx: usize) {
+    let b = base();
+    if b != 0 && mtx == b + RVA_NATIVES_LOCK {
+        let undress_work = HAS_WORK.load(Ordering::Acquire);
+        let bootycall_work = crate::bootycall::has_script_work();
+        if undress_work || bootycall_work {
+            let entered = IN_HOOK.with(|f| {
+                if f.get() {
+                    false
+                } else {
+                    f.set(true);
+                    true
+                }
+            });
+            if entered {
+                if undress_work {
+                    pump_one_locked(crate::now_ms(), false);
+                }
+                if bootycall_work {
+                    unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };
+                }
+                IN_HOOK.with(|f| f.set(false));
+            }
+        }
+    }
+
+    let orig_addr = ORIG_UNLOCK.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize) = unsafe { std::mem::transmute(orig_addr) };
+        orig(mtx);
+    }
+}

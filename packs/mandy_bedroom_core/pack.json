@@ -1,0 +1,130 @@
+{
+  "id": "mandy_bedroom_core",
+  "name": "Billyy Bedroom Collection (11 Positions)",
+  "version": 1,
+  "anchor_type": "bed",
+  "stages": [
+    {
+      "id": "01_kiss_foreplay",
+      "label": "Standing Kiss & Foreplay",
+      "file": "01_kiss_foreplay.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, 0.1287],
+      "actor1_offset": [-0.0322, 0.055, 0.0878],
+      "penis_bend_deg": 0.0
+    },
+    {
+      "id": "02_kneel_oral",
+      "label": "Kneeling Oral",
+      "file": "02_kneel_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, 0.1000],
+      "actor1_offset": [0.0004, -0.028, 0.058],
+      "penis_bend_deg": -20.0,
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "03_missionary_slow",
+      "label": "Missionary (Slow)",
+      "file": "03_missionary_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, -0.025, 0.1013],
+      "actor1_offset": [0.0, 0.0, -0.0387],
+      "penis_bend_deg": -6.0
+    },
+    {
+      "id": "04_missionary_fast",
+      "label": "Missionary (Fast)",
+      "file": "04_missionary_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, -0.055, 0.0973],
+      "actor1_offset": [0.0, 0.0, -0.0427],
+      "penis_bend_deg": -6.0
+    },
+    {
+      "id": "05_mating_press",
+      "label": "Mating Press",
+      "file": "05_mating_press.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, -0.0118, 0.1109],
+      "actor1_offset": [0.0, 0.0, 0.0109],
+      "penis_bend_deg": 2.0
+    },
+    {
+      "id": "06_cowgirl",
+      "label": "Cowgirl",
+      "file": "06_cowgirl.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, -0.0711],
+      "actor1_offset": [0.0041, -0.042, 0.044],
+      "penis_bend_deg": 4.0
+    },
+    {
+      "id": "07_reverse_cowgirl",
+      "label": "Reverse Cowgirl",
+      "file": "07_reverse_cowgirl.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, -0.051],
+      "actor1_offset": [0.0, -0.028, 0.026],
+      "penis_bend_deg": 4.0
+    },
+    {
+      "id": "08_doggystyle_slow",
+      "label": "Doggystyle (Slow)",
+      "file": "08_doggystyle_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, 0.0613],
+      "actor1_offset": [-0.0022, -0.115, 0.005],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "09_doggystyle_fast",
+      "label": "Doggystyle (Fast)",
+      "file": "09_doggystyle_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, 0.1011],
+      "actor1_offset": [0.0003, -0.075, 0.013],
+      "penis_bend_deg": 12.0
+    },
+    {
+      "id": "10_spooning",
+      "label": "Spooning Embrace",
+      "file": "10_spooning.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [-0.0986, 0.0177, 0.055],
+      "actor1_offset": [0.0, 0.0, 0.0476],
+      "penis_bend_deg": 30.0
+    },
+    {
+      "id": "11_standing_face",
+      "label": "Standing Face-to-Face",
+      "file": "11_standing_face.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [0.0, 0.0, 0.1268],
+      "actor1_offset": [-0.0119, -0.0789, 0.1058],
+      "penis_bend_deg": 14.0
+    }
+  ]
+}

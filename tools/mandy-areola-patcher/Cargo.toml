@@ -1,0 +1,26 @@
+[package]
+name = "mandy-areola-patcher"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Pure-Rust procedural Mandy skin/areola texture patcher for GTA 6 (zero game assets redistributed)"
+
+[lib]
+name = "mandy_areola_patcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Mandy-Areola-Patcher"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+texture2ddecoder = "0.1.2"
+sha2 = "0.10"
+rfd = "0.16"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

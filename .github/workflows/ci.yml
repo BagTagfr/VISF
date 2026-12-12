@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build universal loader
+        run: cargo build --manifest-path loader/Cargo.toml
+      - name: Test VISF core (intimacy)
+        run: cargo test --lib --manifest-path mods/intimacy/Cargo.toml
+      - name: Build standalone VISF payload
+        run: cargo build --manifest-path payload/Cargo.toml
+      - name: Test Mandy Areola Patcher
+        run: cargo test --manifest-path tools/mandy-areola-patcher/Cargo.toml

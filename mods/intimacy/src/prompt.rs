@@ -1,0 +1,352 @@
+//! Native GTA 6 bottom-right `CUiPrompt` interaction button prompts for Mandy's crib hangout
+//! (`"Spend Time With Mandy"` `[Y / E]` and `"Send Mandy Home"` `[X / G]`).
+//!
+//! Uses GTA 6's exact native `CPromptSystem` (`0x09E2_5800`) + `CUiPrompt` (`0xD00` bytes allocated via
+//! `rage::operator new` `0x04F9_7130`), zero external overlays and zero `scrThread` dependency.
+//! Disjoint unique IDs (`0xBEBE_5201..0xBEBE_5202`) avoid any collision with vanilla prompts or `mod-burglary`.
+
+use std::ffi::CString;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::rva::{BASE, check_bytes, is_valid_ptr, rd};
+
+// Verified game_scarlett_master.exe (1.0.2.1) CUiPrompt RVAs & prologues (live-proven in `mod-burglary`).
+const RVA_PROMPT_SYSTEM_PTR: usize = 0x09E2_5800;
+const RVA_CONTROL_HASH_MAP: usize = 0x0AB7_7B90;
+
+const RVA_RAGE_ALLOC: usize = 0x04F9_7130;
+const ENTRY_RAGE_ALLOC: &[u8] = &[0xBA, 0x10, 0x00, 0x00, 0x00, 0xE9, 0x36, 0x50, 0xE0, 0xFF];
+
+const RVA_UIPROMPT_PARAMS_CTOR: usize = 0x05A7_4910;
+const ENTRY_UIPROMPT_PARAMS_CTOR: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x31, 0xFF, 0x48, 0xC7];
+
+const RVA_UIPROMPT_CTOR: usize = 0x0050_ADA0;
+const ENTRY_UIPROMPT_CTOR: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48];
+
+const RVA_UIPROMPT_SET_FLAG: usize = 0x0050_8870;
+const ENTRY_UIPROMPT_SET_FLAG: &[u8] = &[0x41, 0x89, 0xD1, 0x41, 0xC1, 0xE9, 0x06, 0x4A, 0x8B, 0x84];
+
+const RVA_UIPROMPT_SET_ENABLED: usize = 0x0050_88F0;
+const ENTRY_UIPROMPT_SET_ENABLED: &[u8] = &[0xF6, 0x81, 0xC2, 0x00, 0x00, 0x00, 0x20, 0x75, 0x09, 0x48];
+
+const RVA_UIPROMPT_SET_ID: usize = 0x0050_8DB0;
+const ENTRY_UIPROMPT_SET_ID: &[u8] = &[0x48, 0x39, 0x91, 0xD0, 0x0B, 0x00, 0x00, 0x75, 0x01, 0xC3];
+
+const RVA_UIPROMPT_ADD_CONTROL: usize = 0x0050_8D50;
+const ENTRY_UIPROMPT_ADD_CONTROL: &[u8] = &[0xF6, 0x81, 0x7C, 0x0C, 0x00, 0x00, 0x08, 0x75, 0x09, 0x48];
+
+const RVA_UIPROMPT_SET_STD_MODE: usize = 0x056C_6780;
+const ENTRY_UIPROMPT_SET_STD_MODE: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0xB9];
+
+const RVA_UIPROMPT_SET_TEXT_CSTR: usize = 0x056C_6710;
+const ENTRY_UIPROMPT_SET_TEXT_CSTR: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48];
+
+const RVA_UIPROMPT_AFTER_SET_TEXT: usize = 0x0050_AC40;
+const ENTRY_UIPROMPT_AFTER_SET_TEXT: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x99];
+
+const RVA_UIPROMPT_REGISTER: usize = 0x0050_A080;
+const ENTRY_UIPROMPT_REGISTER: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
+const RVA_CONTROL_HASH_TO_INPUT: usize = 0x00B1_B050;
+const ENTRY_CONTROL_HASH_TO_INPUT: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48];
+
+const PRIMARY_Y_HASHES: &[(&str, u32)] = &[
+    ("INPUT_CONTEXT_Y", 0xD51B_784F),
+    ("INPUT_PICKUP", 0xE636_0A8E),
+    ("INPUT_ENTER", 0xCEFD_9220),
+    ("INPUT_FRONTEND_Y", 0x7C01_62C0),
+];
+
+const SECONDARY_X_HASHES: &[(&str, u32)] = &[
+    ("INPUT_CONTEXT_X", 0xE3BF_959B),
+    ("INPUT_JUMP", 0xD9D0_E1C0),
+    ("INPUT_RELOAD", 0xE30C_D707),
+    ("INPUT_FRONTEND_X", 0x6DB8_C62F),
+];
+
+const PROMPT_ID_SPEND_TIME: u64 = 0x0000_0000_BEBE_5201;
+const PROMPT_ID_SEND_HOME: u64 = 0x0000_0000_BEBE_5202;
+
+const UIPROMPT_SIZE: usize = 0xD00;
+const UIPROMPT_TEXT_OFF: usize = 0xB50;
+const UIPROMPT_DIRTY_OFF: usize = 0x124;
+const FLAG_VISIBLE: u32 = 0;
+const FLAG_SCRIPT: u32 = 1;
+const FLAG_IGNORE_DISABLED_CONTROL: u32 = 61;
+
+#[repr(C, align(16))]
+struct AlignedPromptParams {
+    bytes: [u8; 0xC0],
+}
+
+#[derive(Default)]
+struct PromptSlot {
+    ptr: usize,
+    visible: bool,
+    last_text: String,
+}
+
+struct PromptManager {
+    init_attempted: bool,
+    prologues_ok: bool,
+    slots: [PromptSlot; 2],
+}
+
+impl PromptManager {
+    const fn new() -> Self {
+        Self {
+            init_attempted: false,
+            prologues_ok: false,
+            slots: [
+                PromptSlot { ptr: 0, visible: false, last_text: String::new() },
+                PromptSlot { ptr: 0, visible: false, last_text: String::new() },
+            ],
+        }
+    }
+}
+
+static PROMPTS: Mutex<PromptManager> = Mutex::new(PromptManager::new());
+static READY: AtomicBool = AtomicBool::new(false);
+
+fn verify_prompt_prologues(base: usize) -> bool {
+    let checks: &[(&str, usize, &[u8])] = &[
+        ("RAGE_ALLOC", RVA_RAGE_ALLOC, ENTRY_RAGE_ALLOC),
+        ("UIPROMPT_PARAMS_CTOR", RVA_UIPROMPT_PARAMS_CTOR, ENTRY_UIPROMPT_PARAMS_CTOR),
+        ("UIPROMPT_CTOR", RVA_UIPROMPT_CTOR, ENTRY_UIPROMPT_CTOR),
+        ("UIPROMPT_SET_FLAG", RVA_UIPROMPT_SET_FLAG, ENTRY_UIPROMPT_SET_FLAG),
+        ("UIPROMPT_SET_ENABLED", RVA_UIPROMPT_SET_ENABLED, ENTRY_UIPROMPT_SET_ENABLED),
+        ("UIPROMPT_SET_ID", RVA_UIPROMPT_SET_ID, ENTRY_UIPROMPT_SET_ID),
+        ("UIPROMPT_ADD_CONTROL", RVA_UIPROMPT_ADD_CONTROL, ENTRY_UIPROMPT_ADD_CONTROL),
+        ("UIPROMPT_SET_STD_MODE", RVA_UIPROMPT_SET_STD_MODE, ENTRY_UIPROMPT_SET_STD_MODE),
+        ("UIPROMPT_SET_TEXT_CSTR", RVA_UIPROMPT_SET_TEXT_CSTR, ENTRY_UIPROMPT_SET_TEXT_CSTR),
+        ("UIPROMPT_AFTER_SET_TEXT", RVA_UIPROMPT_AFTER_SET_TEXT, ENTRY_UIPROMPT_AFTER_SET_TEXT),
+        ("UIPROMPT_REGISTER", RVA_UIPROMPT_REGISTER, ENTRY_UIPROMPT_REGISTER),
+        ("CONTROL_HASH_TO_INPUT", RVA_CONTROL_HASH_TO_INPUT, ENTRY_CONTROL_HASH_TO_INPUT),
+    ];
+    let mut ok = true;
+    for &(name, rva, expected) in checks {
+        if !check_bytes(base + rva, expected) {
+            tracing::error!("intimacy::prompt: prologue mismatch at {name} (+{rva:#x})");
+            ok = false;
+        }
+    }
+    ok
+}
+
+fn get_prompt_system(base: usize) -> Option<usize> {
+    let sys = unsafe { rd::<usize>(base + RVA_PROMPT_SYSTEM_PTR)? };
+    if !is_valid_ptr(sys) {
+        return None;
+    }
+    let active = unsafe { rd::<u8>(sys + 0xE8)? };
+    (active == 1).then_some(sys)
+}
+
+unsafe fn resolve_control_input(base: usize, candidates: &[(&'static str, u32)]) -> Option<(&'static str, u16, u8)> {
+    let lookup: unsafe extern "win64" fn(usize, *mut [u8; 4], u32) =
+        unsafe { std::mem::transmute(base + RVA_CONTROL_HASH_TO_INPUT) };
+    let map_ptr = base + RVA_CONTROL_HASH_MAP;
+    for &(name, hash) in candidates {
+        let mut out = [0u8; 4];
+        unsafe { lookup(map_ptr, &mut out, hash) };
+        let input_id = u16::from_le_bytes([out[0], out[1]]);
+        let input_flag = out[2];
+        if input_id != 0 && input_flag != 0 {
+            return Some((name, input_id, input_flag));
+        }
+    }
+    None
+}
+
+unsafe fn set_prompt_flag(base: usize, prompt: usize, flag_idx: u32, val: bool) {
+    let f: unsafe extern "win64" fn(usize, u32, u8) =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_SET_FLAG) };
+    unsafe { f(prompt, flag_idx, u8::from(val)) };
+}
+
+unsafe fn set_prompt_enabled(base: usize, prompt: usize, enabled: bool) {
+    let f: unsafe extern "win64" fn(usize, u8) =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_SET_ENABLED) };
+    unsafe { f(prompt, u8::from(enabled)) };
+}
+
+unsafe fn set_prompt_text_cstr(base: usize, prompt: usize, text: &str) {
+    let Ok(cs) = CString::new(text.replace('\0', "")) else { return };
+    let set_cstr: unsafe extern "win64" fn(usize, *const i8) -> u8 =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_SET_TEXT_CSTR) };
+    let after: unsafe extern "win64" fn(usize, usize) =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_AFTER_SET_TEXT) };
+    let changed = unsafe { set_cstr(prompt + UIPROMPT_TEXT_OFF, cs.as_ptr()) };
+    if changed != 0 {
+        unsafe {
+            let dirty = (prompt + UIPROMPT_DIRTY_OFF) as *mut u8;
+            *dirty |= 2;
+        }
+    }
+    unsafe { after(prompt, 0) };
+}
+
+unsafe fn create_and_register_slot(
+    base: usize,
+    sys: usize,
+    unique_id: u64,
+    candidates: &[(&'static str, u32)],
+    initial_label: &str,
+) -> usize {
+    let Some((ctrl_name, input_id, input_flag)) = (unsafe { resolve_control_input(base, candidates) }) else {
+        tracing::warn!("intimacy::prompt: failed to resolve control input for slot {unique_id:#x}");
+        return 0;
+    };
+
+    let rage_alloc: unsafe extern "win64" fn(usize) -> usize =
+        unsafe { std::mem::transmute(base + RVA_RAGE_ALLOC) };
+    let prompt = unsafe { rage_alloc(UIPROMPT_SIZE) };
+    if !is_valid_ptr(prompt) {
+        tracing::error!("intimacy::prompt: RAGE alloc(0xD00) failed for slot {unique_id:#x}");
+        return 0;
+    }
+
+    let mut params = AlignedPromptParams { bytes: [0u8; 0xC0] };
+    let params_ctor: unsafe extern "win64" fn(*mut AlignedPromptParams) -> *mut AlignedPromptParams =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_PARAMS_CTOR) };
+    let prompt_ctor: unsafe extern "win64" fn(usize, *const AlignedPromptParams) -> usize =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_CTOR) };
+    let set_id: unsafe extern "win64" fn(usize, u64) =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_SET_ID) };
+    let set_std_mode: unsafe extern "win64" fn(usize) =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_SET_STD_MODE) };
+    let add_ctrl: unsafe extern "win64" fn(usize, u16, u8) -> u32 =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_ADD_CONTROL) };
+    let register: unsafe extern "win64" fn(usize, usize) =
+        unsafe { std::mem::transmute(base + RVA_UIPROMPT_REGISTER) };
+
+    unsafe {
+        params_ctor(&mut params);
+        prompt_ctor(prompt, &params);
+        set_prompt_flag(base, prompt, FLAG_VISIBLE, false);
+        set_prompt_flag(base, prompt, FLAG_SCRIPT, true);
+        set_prompt_flag(base, prompt, FLAG_IGNORE_DISABLED_CONTROL, true);
+        set_id(prompt, unique_id);
+        set_std_mode(prompt);
+        let ctrl_idx = add_ctrl(prompt, input_id, input_flag);
+        set_prompt_text_cstr(base, prompt, initial_label);
+        set_prompt_enabled(base, prompt, false);
+        register(sys, prompt);
+
+        tracing::info!(
+            "intimacy::prompt: registered native CUiPrompt slot {unique_id:#x} @ {prompt:#x} ctrl={ctrl_name} (id={input_id:#x}, flag={input_flag:#x}, idx={ctrl_idx})"
+        );
+    }
+
+    prompt
+}
+
+fn ensure_initialized(mgr: &mut PromptManager, base: usize) -> bool {
+    if mgr.init_attempted {
+        return mgr.prologues_ok && mgr.slots[0].ptr != 0;
+    }
+    let Some(sys) = get_prompt_system(base) else {
+        return false;
+    };
+    mgr.init_attempted = true;
+    mgr.prologues_ok = verify_prompt_prologues(base);
+    if !mgr.prologues_ok {
+        return false;
+    }
+
+    unsafe {
+        mgr.slots[0].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_SPEND_TIME,
+            PRIMARY_Y_HASHES,
+            "Spend Time With Mandy",
+        );
+        mgr.slots[1].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_SEND_HOME,
+            SECONDARY_X_HASHES,
+            "Send Mandy Home",
+        );
+    }
+
+    let ok = mgr.slots[0].ptr != 0;
+    READY.store(ok, Ordering::Release);
+    ok
+}
+
+fn apply_slot(base: usize, slot: &mut PromptSlot, text: Option<&str>) {
+    if slot.ptr == 0 {
+        return;
+    }
+    match text {
+        Some(lbl) if !lbl.is_empty() => {
+            if slot.last_text != lbl {
+                unsafe { set_prompt_text_cstr(base, slot.ptr, lbl) };
+                slot.last_text.clear();
+                slot.last_text.push_str(lbl);
+            }
+            if !slot.visible {
+                unsafe {
+                    set_prompt_flag(base, slot.ptr, FLAG_VISIBLE, true);
+                    set_prompt_enabled(base, slot.ptr, true);
+                }
+                slot.visible = true;
+            }
+        }
+        _ => {
+            if slot.visible {
+                unsafe {
+                    set_prompt_enabled(base, slot.ptr, false);
+                    set_prompt_flag(base, slot.ptr, FLAG_VISIBLE, false);
+                }
+                slot.visible = false;
+            }
+        }
+    }
+}
+
+/// Updates GTA 6's native bottom-right `CUiPrompt` slots (must be called on the script thread under `RVA_NATIVES_LOCK`):
+/// - `primary`: `[Y / E]` ("Spend Time With Mandy")
+/// - `secondary`: `[X / G]` ("Send Mandy Home")
+pub fn set_prompts(primary: Option<&str>, secondary: Option<&str>) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else { return };
+    if primary.is_none() && secondary.is_none() {
+        if !mgr.init_attempted {
+            return;
+        }
+    } else if !ensure_initialized(&mut mgr, base) {
+        return;
+    }
+    apply_slot(base, &mut mgr.slots[0], primary);
+    apply_slot(base, &mut mgr.slots[1], secondary);
+}
+
+/// Immediately hides both native bottom-right `CUiPrompt` slots.
+pub fn hide_all() {
+    set_prompts(None, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_params_is_16_byte_aligned() {
+        assert_eq!(std::mem::align_of::<AlignedPromptParams>(), 16);
+        assert!(std::mem::size_of::<AlignedPromptParams>() >= 0xB4);
+    }
+
+    #[test]
+    fn prompt_ids_are_disjoint_from_burglary() {
+        assert_ne!(PROMPT_ID_SPEND_TIME, PROMPT_ID_SEND_HOME);
+        assert!(PROMPT_ID_SPEND_TIME > 0xBEBE_5000);
+        assert!(PROMPT_ID_SEND_HOME > 0xBEBE_5000);
+    }
+}
