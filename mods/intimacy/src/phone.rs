@@ -155,6 +155,7 @@ const TRANS_TO_APP_CONTACTS: u32 = 0x5A77_E648;
 const TRANS_TO_APP_TEXT_MESSENGER: u32 = 0xAEBD_6A85;
 const TRANS_TO_TEXT_MESSENGER_MAIN: u32 = 0x696A_83F2;
 const TRANS_TO_TEXT_MESSENGER_CHATROOM: u32 = 0x8893_0F92;
+const TRANS_EXIT_APP: u32 = 0xF3D4_D121;
 
 // Disjoint custom label hashes served via `bbc_mods::pause_entries::set_label` (`native_ui.rs` uses `0xBEBE_5000..5004`)
 const TXT_PREVIEW_IDLE: u32 = 0xBEBE_5100;
@@ -169,6 +170,15 @@ const TXT_PREVIEW_FOLLOWUP: u32 = 0xBEBE_5108;
 const TXT_MSG_FOLLOWUP: u32 = 0xBEBE_5109;
 const TXT_PROMPT_SEND: u32 = 0xBEBE_510A;
 const TXT_PROMPT_BACK: u32 = 0xBEBE_510B;
+
+// Disjoint dynamic label hashes for Fappages escort WhatUp! booking chat (`0xBEBE_5360..5364`)
+const TXT_ESCORT_OPENING: u32 = 0xBEBE_5360;
+const TXT_ESCORT_RESP: u32 = 0xBEBE_5361;
+const TXT_ESCORT_JASON_MSG: u32 = 0xBEBE_5362;
+const TXT_ESCORT_REPLY: u32 = 0xBEBE_5363;
+const TXT_ESCORT_RESP_AGAIN: u32 = 0xBEBE_5364;
+const RAW_ESCORT_JASON_MSG: &CStr = c"Saw your Fappages ad — I'm ready to book tonight.";
+const RAW_ESCORT_RESP_AGAIN: &CStr = c"Book again / head over?";
 
 // `rage::parMember` ABI constants verified in `game_scarlett_master.exe` & `sixm-client/src/phone_ui.rs`
 const PAR_TYPE_BOOL: u8 = 0x00;
@@ -230,13 +240,22 @@ static REGISTERED: AtomicBool = AtomicBool::new(false);
 static REGISTERING: AtomicBool = AtomicBool::new(false);
 
 static MANDY_CHAT_OPEN: AtomicBool = AtomicBool::new(false);
+/// `-1` = Mandy's stock Bootycall chatroom; `0..AD_COUNT` = Fappages escort WhatUp! booking chatroom.
+static ACTIVE_ESCORT_IDX: AtomicI32 = AtomicI32::new(-1);
+static MANDY_AVATAR_TEX_ID: AtomicU64 = AtomicU64::new(0);
+static PENDING_COMPANION_INVITE: Mutex<Option<crate::bootycall::CompanionSpec>> = Mutex::new(None);
 static IN_CONTACTS_SCREEN: AtomicBool = AtomicBool::new(false);
 static ENTERED_CHAT_FROM_CONTACTS: AtomicBool = AtomicBool::new(false);
 static LAST_FOCUSED_OBJ_ID: AtomicU32 = AtomicU32::new(0);
 static CHAT_STATE: AtomicU8 = AtomicU8::new(ChatState::ReadyToInvite as u8);
 static TYPING_DONE_AT_MS: AtomicU64 = AtomicU64::new(0);
+/// Escort index latched when `SendMandyInvite` begins the 1.5 s typing timer so backing out of
+/// WhatUp! mid-typing still dispatches the texted escort rather than falling back to Mandy.
+static TYPING_ESCORT_IDX: AtomicI32 = AtomicI32::new(-1);
 static PENDING_TRANSITION_AT_MS: AtomicU64 = AtomicU64::new(0);
 static PENDING_TRANSITION_HASH: AtomicU32 = AtomicU32::new(0);
+/// Second queued transition step (used for 3-step `app_news -> exit_app -> to_app_text_messenger -> to_text_messenger_chatroom`).
+static PENDING_TRANSITION2_HASH: AtomicU32 = AtomicU32::new(0);
 static PENDING_CHAT_REFRESH: AtomicBool = AtomicBool::new(false);
 static BOOTYCALL_INVITE_PENDING: AtomicBool = AtomicBool::new(false);
 static LOGGED_PHONE_EVENTS: AtomicU32 = AtomicU32::new(0);
@@ -258,6 +277,7 @@ pub fn is_bootycall_enabled() -> bool {
 
 pub fn set_enabled(on: bool) {
     BOOTYCALL_ENABLED.store(on, Ordering::Relaxed);
+    crate::fappages::set_enabled(on);
     if !on {
         MANDY_CHAT_OPEN.store(false, Ordering::Release);
         UNLOCKED_CACHED.store(false, Ordering::Release);
@@ -266,8 +286,104 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Returns true if Mandy has accepted a WhatUp! bootycall invite and is waiting to be picked up / spawned.
+#[allow(dead_code)]
 pub fn take_invite_accepted() -> bool {
     BOOTYCALL_INVITE_PENDING.swap(false, Ordering::AcqRel)
+}
+
+/// Returns the next accepted companion invite (`CompanionSpec::mandy()` or a booked Fappages stripper).
+pub fn take_companion_invite_accepted() -> Option<crate::bootycall::CompanionSpec> {
+    if let Ok(mut slot) = PENDING_COMPANION_INVITE.lock() {
+        if let Some(spec) = slot.take() {
+            BOOTYCALL_INVITE_PENDING.store(false, Ordering::Release);
+            return Some(spec);
+        }
+    }
+    if BOOTYCALL_INVITE_PENDING.swap(false, Ordering::AcqRel) {
+        return Some(crate::bootycall::CompanionSpec::mandy());
+    }
+    None
+}
+
+#[inline]
+fn is_escort_chat_active() -> bool {
+    ACTIVE_ESCORT_IDX.load(Ordering::Acquire) >= 0 && crate::fappages::should_expose_fappages()
+}
+
+/// Restores Mandy's stock header/avatar/sender fields in `ROOT_DATA` after an escort booking chat closes.
+fn restore_mandy_chat_identity() {
+    let mandy_tex = MANDY_AVATAR_TEX_ID.load(Ordering::Acquire);
+    unsafe {
+        let root = &mut *ROOT_DATA.get();
+        root.chat.header_label = HASH_LABEL_MANDY;
+        if mandy_tex != 0 {
+            root.chat.icon_tex_id = mandy_tex;
+            for m in root.msgs.iter_mut() {
+                m.sender_tex_id = mandy_tex;
+            }
+        }
+        for m in root.msgs.iter_mut() {
+            m.sender_name = HASH_LABEL_MANDY;
+        }
+    }
+}
+
+/// Opens a live native WhatUp! chatroom for a Fappages stripper (`ad_idx`) so Jason can book her
+/// via classic Backpage "Text to Book" flow (reusing VISF's live-verified WhatUp! chatroom engine).
+pub fn open_escort_booking_chat(ad_idx: usize) {
+    let idx = ad_idx.min(crate::fappages::AD_COUNT - 1);
+    let ad = &crate::fappages::FAPPAGES_ADS[idx];
+    let name_hash = ad.name_label_hash(idx);
+    let near_crib = local_player_ped()
+        .and_then(crate::rva::entity_world_pos)
+        .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+    let reply_cstr = if near_crib { ad.chat_reply_crib_cstr } else { ad.chat_reply_club_cstr };
+
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_OPENING, Some(ad.chat_opening_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_RESP, Some(ad.chat_resp_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_JASON_MSG, Some(RAW_ESCORT_JASON_MSG));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_REPLY, Some(reply_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_RESP_AGAIN, Some(RAW_ESCORT_RESP_AGAIN));
+
+    ACTIVE_ESCORT_IDX.store(idx as i32, Ordering::Release);
+    CHAT_STATE.store(ChatState::ReadyToInvite as u8, Ordering::Release);
+    TYPING_DONE_AT_MS.store(0, Ordering::Release);
+    ENTERED_CHAT_FROM_CONTACTS.store(false, Ordering::Release);
+    MANDY_CHAT_OPEN.store(true, Ordering::Release);
+    LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
+
+    unsafe {
+        let root = &mut *ROOT_DATA.get();
+        root.chat.header_label = name_hash;
+        root.chat.icon_tex_id = ad.portrait_tex_id;
+        root.chat.group_member_count = 0;
+        root.chat.conversation_view_is_typing = 0;
+        root.chat.accept_prompt_label = TXT_PROMPT_SEND;
+        root.chat.accept_prompt_visibility = 1;
+        root.chat.back_prompt_label = TXT_PROMPT_BACK;
+        root.chat.enable_inputs = 1;
+        for m in root.msgs.iter_mut() {
+            m.sender_name = name_hash;
+            m.sender_tex_id = ad.portrait_tex_id;
+        }
+    }
+
+    // Verified in `phone_launcher` (`9645f8a2a96c09f2.zmt`): `app_news` only links `exit_app` back
+    // to `app_homescreen_view`, so hop cleanly: `exit_app` -> `to_app_text_messenger` -> `to_text_messenger_chatroom`!
+    let ok = request_cellphone_transition(TRANS_EXIT_APP);
+    PENDING_TRANSITION_AT_MS.store(crate::now_ms().saturating_add(220), Ordering::Release);
+    PENDING_TRANSITION_HASH.store(TRANS_TO_APP_TEXT_MESSENGER, Ordering::Release);
+    PENDING_TRANSITION2_HASH.store(TRANS_TO_TEXT_MESSENGER_CHATROOM, Ordering::Release);
+    tracing::info!(
+        "intimacy/phone: opened Fappages WhatUp! booking chat for '{}' (idx={idx}, near_crib={near_crib}, exit_news_ok={ok})",
+        ad.display_name
+    );
+}
+
+/// Called after a safehouse hangout scene with a Fappages escort finishes cleanly.
+pub fn on_escort_hangout_completed() {
+    play_text_alert_sound();
+    tracing::info!("intimacy/phone: Fappages escort hangout completed cleanly");
 }
 
 /// Called after a safehouse hangout scene with Mandy finishes cleanly: drops a follow-up WhatUp!
@@ -308,6 +424,7 @@ fn reset_chat_for_save_switch() {
     ENTERED_CHAT_FROM_CONTACTS.store(false, Ordering::Release);
     LAST_FOCUSED_OBJ_ID.store(0, Ordering::Release);
     PENDING_TRANSITION_HASH.store(0, Ordering::Release);
+    PENDING_TRANSITION2_HASH.store(0, Ordering::Release);
     PENDING_CHAT_REFRESH.store(false, Ordering::Release);
     unsafe {
         let root = &mut *ROOT_DATA.get();
@@ -1274,14 +1391,20 @@ fn ensure_registered_ui_thread() -> bool {
     unsafe {
         let hash64: unsafe extern "win64" fn(u32, *const i8) -> u64 =
             core::mem::transmute(b + RVA_HASH64_NS);
-        let default_avatar = hash64(2, c"CONTACT_DEFAULT".as_ptr());
+        let mandy_avatar = {
+            let h = hash64(2, c"CONTACT_MANDY".as_ptr());
+            if h != 0 { h } else { hash64(2, c"CONTACT_DEFAULT".as_ptr()) }
+        };
+        MANDY_AVATAR_TEX_ID.store(mandy_avatar, Ordering::Release);
 
         let root = &mut *ROOT_DATA.get();
-        root.contact.contact_icon_tex_id = default_avatar;
-        root.conv.icon_tex_id = default_avatar;
-        root.chat.icon_tex_id = default_avatar;
-        for m in root.msgs.iter_mut() {
-            m.sender_tex_id = default_avatar;
+        root.contact.contact_icon_tex_id = mandy_avatar;
+        root.conv.icon_tex_id = mandy_avatar;
+        if ACTIVE_ESCORT_IDX.load(Ordering::Acquire) < 0 {
+            root.chat.icon_tex_id = mandy_avatar;
+            for m in root.msgs.iter_mut() {
+                m.sender_tex_id = mandy_avatar;
+            }
         }
 
         let Some(contact_ps) =
@@ -1358,7 +1481,7 @@ fn ensure_registered_ui_thread() -> bool {
             let conv_members = rd::<u16>(conv_ps + 0x28).unwrap_or(0);
             let sw_root = find_root_in_swisstable_readonly(ui_mgr, HASH_ROOT_MANDY);
             tracing::info!(
-                "intimacy/phone: registered IntimacyMandyRoot (avatar={default_avatar:#018x}, ui_owner_tid={owner_tid:#x}, members=root:{root_members}/contact:{contact_members}/conv:{conv_members}, swiss_root={sw_root:?})"
+                "intimacy/phone: registered IntimacyMandyRoot (avatar={mandy_avatar:#018x}, ui_owner_tid={owner_tid:#x}, members=root:{root_members}/contact:{contact_members}/conv:{conv_members}, swiss_root={sw_root:?})"
             );
         } else {
             tracing::warn!("intimacy/phone: partial failure registering Mandy DataModel roots");
@@ -1512,9 +1635,20 @@ fn is_mandy_chatroom_prop(prop_hash: u32) -> bool {
 }
 
 fn sync_chat_header_props(is_typing: bool, accept_visible: bool) {
+    let escort_idx = ACTIVE_ESCORT_IDX.load(Ordering::Acquire);
     unsafe {
         let root = &mut *ROOT_DATA.get();
-        root.chat.header_label = HASH_LABEL_MANDY;
+        if escort_idx >= 0 && (escort_idx as usize) < crate::fappages::AD_COUNT {
+            let ad = &crate::fappages::FAPPAGES_ADS[escort_idx as usize];
+            root.chat.header_label = ad.name_label_hash(escort_idx as usize);
+            root.chat.icon_tex_id = ad.portrait_tex_id;
+        } else {
+            root.chat.header_label = HASH_LABEL_MANDY;
+            let mandy_tex = MANDY_AVATAR_TEX_ID.load(Ordering::Acquire);
+            if mandy_tex != 0 {
+                root.chat.icon_tex_id = mandy_tex;
+            }
+        }
         root.chat.group_member_count = 0;
         root.chat.conversation_view_is_typing = u8::from(is_typing);
         root.chat.accept_prompt_label = TXT_PROMPT_SEND;
@@ -1527,19 +1661,17 @@ fn sync_chat_header_props(is_typing: bool, accept_visible: bool) {
 }
 
 /// Detour of `UIDataModelPath::Canonicalize(path_buf: *mut UiDataModelPathBuf)` (`0x141911CB0`).
-/// While Mandy's WhatUp! chatroom is open (`MANDY_CHAT_OPEN == true`), redirects `text_messenger_chatroom`'s
-/// 9 `UiTextMessengerApp.*` bindings (`_headerLabel`, `_iconTiledTextureId`, `_conversationViewIsTyping`,
-/// `_groupMemberCount`, `_acceptPromptLabel`, `_acceptPromptVisibility`, `_backPromptLabel`, `_enableInputs`,
-/// `_conversationViewDataList`) to `[IntimacyMandyRoot, _chat, <prop>]` BEFORE `BuildPropertyPathKey` and
-/// `LinkProperties`, so link & unlink stay 100% symmetric and work identically whether entered from Contacts
-/// (even before `app_text_messenger` script has ever run) or from WhatUp! main list.
 pub unsafe extern "win64" fn hook_ui_datamodel_path_canonicalize(path_ptr: usize) {
     let orig = ORIG_UI_DATAMODEL_PATH_CANONICALIZE.load(Ordering::Acquire);
     if orig != 0 {
         let f: unsafe extern "win64" fn(usize) = unsafe { core::mem::transmute(orig) };
         unsafe { f(path_ptr) };
     }
-    if !MANDY_CHAT_OPEN.load(Ordering::Acquire) || !should_expose_mandy() || !is_valid_ptr(path_ptr) {
+    if unsafe { crate::fappages::maybe_redirect_news_path(path_ptr) } {
+        return;
+    }
+    let chat_allowed = should_expose_mandy() || is_escort_chat_active();
+    if !MANDY_CHAT_OPEN.load(Ordering::Acquire) || !chat_allowed || !is_valid_ptr(path_ptr) {
         return;
     }
     let Some(span_ptr) = (unsafe { rd::<usize>(path_ptr) }) else {
@@ -1642,53 +1774,89 @@ unsafe fn populate_mandy_chatroom(b: usize, creator: usize, container: usize) {
     let tpl_resp = unsafe { pick_template_hash(creator, HASH_TPL_RESPONSE_CI, HASH_TPL_RESPONSE_CS) };
 
     let state = ChatState::from_u8(CHAT_STATE.load(Ordering::Acquire));
+    let escort_idx = ACTIVE_ESCORT_IDX.load(Ordering::Acquire);
+    let escort_ad = (escort_idx >= 0 && (escort_idx as usize) < crate::fappages::AD_COUNT)
+        .then(|| &crate::fappages::FAPPAGES_ADS[escort_idx as usize]);
+    let (lbl_open, raw_open, lbl_resp, raw_resp, lbl_jason, raw_jason, lbl_reply, raw_reply, lbl_again, raw_again) =
+        if let Some(ad) = escort_ad {
+            let near_crib = local_player_ped()
+                .and_then(crate::rva::entity_world_pos)
+                .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+            let reply_cstr = if near_crib { ad.chat_reply_crib_cstr } else { ad.chat_reply_club_cstr };
+            (
+                TXT_ESCORT_OPENING,
+                ad.chat_opening_cstr.as_ptr(),
+                TXT_ESCORT_RESP,
+                RAW_ESCORT_JASON_MSG.as_ptr(),
+                TXT_ESCORT_JASON_MSG,
+                RAW_ESCORT_JASON_MSG.as_ptr(),
+                TXT_ESCORT_REPLY,
+                reply_cstr.as_ptr(),
+                TXT_ESCORT_RESP_AGAIN,
+                RAW_ESCORT_RESP_AGAIN.as_ptr(),
+            )
+        } else {
+            (
+                TXT_MSG_OPENING,
+                RAW_MSG_OPENING.as_ptr(),
+                TXT_RESP_INVITE,
+                RAW_RESP_INVITE.as_ptr(),
+                TXT_MSG_JASON_INVITE,
+                RAW_MSG_JASON_INVITE.as_ptr(),
+                TXT_MSG_MANDY_REPLY,
+                RAW_MSG_MANDY_REPLY.as_ptr(),
+                TXT_RESP_INVITE_AGAIN,
+                RAW_RESP_INVITE_AGAIN.as_ptr(),
+            )
+        };
     let mut idx = 0u32;
 
-    // [0] Opening incoming text from Mandy
+    // [0] Opening incoming text
     unsafe {
         let root = &mut *ROOT_DATA.get();
-        root.bodies[0].primary_text = TXT_MSG_OPENING;
-        root.bodies[0].primary_raw_text = RAW_MSG_OPENING.as_ptr();
+        root.bodies[0].primary_text = lbl_open;
+        root.bodies[0].primary_raw_text = raw_open;
         insert_native_ui_item(b, creator, container, HASH_FIELD_MSGS[0], tpl_in, idx);
     }
     idx += 1;
 
     match state {
         ChatState::ReadyToInvite => {
-            // Native selectable WhatUp! response bubble (works natively on KB+M and Controller)
             unsafe {
                 let root = &mut *ROOT_DATA.get();
-                root.resp0.response_text = TXT_RESP_INVITE;
-                root.resp0.response_raw_text = RAW_RESP_INVITE.as_ptr();
+                root.resp0.response_text = lbl_resp;
+                root.resp0.response_raw_text = raw_resp;
                 insert_native_ui_item_ex(b, creator, container, HASH_FIELD_RESP0, tpl_resp, idx, 1);
             }
         }
         ChatState::MandyTyping => {
-            // Jason's outgoing invite; Rockstar's real native `PRE_Typing_Indicator` animates below!
             unsafe {
                 let root = &mut *ROOT_DATA.get();
-                root.bodies[1].primary_text = TXT_MSG_JASON_INVITE;
-                root.bodies[1].primary_raw_text = RAW_MSG_JASON_INVITE.as_ptr();
+                root.bodies[1].primary_text = lbl_jason;
+                root.bodies[1].primary_raw_text = raw_jason;
                 insert_native_ui_item(b, creator, container, HASH_FIELD_MSGS[1], tpl_out, idx);
             }
         }
         ChatState::InviteAccepted => {
-            // Jason's outgoing invite + Mandy's enthusiastic acceptance reply + re-invite response option
             unsafe {
                 let root = &mut *ROOT_DATA.get();
-                root.bodies[1].primary_text = TXT_MSG_JASON_INVITE;
-                root.bodies[1].primary_raw_text = RAW_MSG_JASON_INVITE.as_ptr();
+                root.bodies[1].primary_text = lbl_jason;
+                root.bodies[1].primary_raw_text = raw_jason;
                 insert_native_ui_item(b, creator, container, HASH_FIELD_MSGS[1], tpl_out, idx);
                 idx += 1;
-                root.bodies[2].primary_text = TXT_MSG_MANDY_REPLY;
-                root.bodies[2].primary_raw_text = RAW_MSG_MANDY_REPLY.as_ptr();
+                root.bodies[2].primary_text = lbl_reply;
+                root.bodies[2].primary_raw_text = raw_reply;
                 insert_native_ui_item(b, creator, container, HASH_FIELD_MSGS[2], tpl_in, idx);
                 idx += 1;
-                root.resp0.response_text = TXT_RESP_INVITE_AGAIN;
-                root.resp0.response_raw_text = RAW_RESP_INVITE_AGAIN.as_ptr();
+                root.resp0.response_text = lbl_again;
+                root.resp0.response_raw_text = raw_again;
                 insert_native_ui_item_ex(b, creator, container, HASH_FIELD_RESP0, tpl_resp, idx, 1);
             }
         }
+    }
+
+    if state != ChatState::MandyTyping {
+        LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
     }
 
     tracing::info!(
@@ -1777,7 +1945,9 @@ pub unsafe extern "win64" fn hook_ui_item_creator_full_refresh(
         }
     } else if root_hash == HASH_UI_TEXT_MESSENGER_APP && prop_hash == HASH_CONVERSATIONS_DATA_LIST {
         IN_CONTACTS_SCREEN.store(false, Ordering::Release);
-        if PENDING_TRANSITION_HASH.load(Ordering::Acquire) != TRANS_TO_TEXT_MESSENGER_CHATROOM {
+        if PENDING_TRANSITION_HASH.load(Ordering::Acquire) != TRANS_TO_TEXT_MESSENGER_CHATROOM
+            && PENDING_TRANSITION2_HASH.load(Ordering::Acquire) != TRANS_TO_TEXT_MESSENGER_CHATROOM
+        {
             MANDY_CHAT_OPEN.store(false, Ordering::Release);
         }
     }
@@ -1792,7 +1962,7 @@ pub unsafe extern "win64" fn hook_ui_item_creator_full_refresh(
         || (root_hash == HASH_UI_TEXT_MESSENGER_APP && prop_hash == HASH_CONVERSATION_VIEW_DATA_LIST);
     if is_mandy_chat_list
         && MANDY_CHAT_OPEN.load(Ordering::Acquire)
-        && should_expose_mandy()
+        && (should_expose_mandy() || is_escort_chat_active())
         && ensure_registered_ui_thread()
     {
         if let Some(container) = unsafe { query_target_container(b, target_ui_obj) } {
@@ -1804,8 +1974,20 @@ pub unsafe extern "win64" fn hook_ui_item_creator_full_refresh(
         }
     }
 
-    // Run vanilla population first so all stock contacts/conversations populate cleanly at indices `0..N`
+    // Run vanilla population first so all stock home tiles/contacts/conversations populate cleanly at indices `0..N`
     let ret = call_orig();
+
+    // Inject native Fappages tile at the end of Jason's phone home screen (`UiHomeScreenApp._homeScreenDynamicAppList`)
+    if root_hash == crate::fappages::HASH_UI_HOMESCREEN_APP
+        && prop_hash == crate::fappages::HASH_HOMESCREEN_DYNAMIC_APP_LIST
+    {
+        if let Some(container) = unsafe { query_target_container(b, target_ui_obj) } {
+            IN_REFRESH_HOOK.with(|c| c.set(true));
+            unsafe { crate::fappages::inject_homescreen_tile(b, creator, container) };
+            IN_REFRESH_HOOK.with(|c| c.set(false));
+        }
+        return ret;
+    }
 
     if !should_expose_mandy() || !ensure_registered_ui_thread() {
         return ret;
@@ -2046,14 +2228,25 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
         return;
     };
 
-    let last_focused = LAST_FOCUSED_OBJ_ID.load(Ordering::Acquire);
+    // Route home screen Fappages tile + Backpage feed/article events cleanly before Mandy's classifier.
     let chat_open = MANDY_CHAT_OPEN.load(Ordering::Acquire);
+    if !chat_open || crate::fappages::is_open() {
+        IN_EVENT_HOOK.with(|c| c.set(true));
+        let handled = crate::fappages::handle_cellphone_event(ev.event_hash, ev.hash_param);
+        IN_EVENT_HOOK.with(|c| c.set(false));
+        if handled {
+            return;
+        }
+    }
+
+    let last_focused = LAST_FOCUSED_OBJ_ID.load(Ordering::Acquire);
+    let exposed_for_chat = should_expose_mandy() || (chat_open && is_escort_chat_active());
     let (action, new_focus) = classify_cellphone_event(
         ev.event_hash,
         ev.hash_param,
         last_focused,
         chat_open,
-        should_expose_mandy(),
+        exposed_for_chat,
     );
     if let Some(f) = new_focus {
         LAST_FOCUSED_OBJ_ID.store(f, Ordering::Release);
@@ -2077,7 +2270,12 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
             MANDY_CHAT_OPEN.store(false, Ordering::Release);
             PENDING_CHAT_REFRESH.store(false, Ordering::Release);
             PENDING_TRANSITION_HASH.store(0, Ordering::Release);
+            PENDING_TRANSITION2_HASH.store(0, Ordering::Release);
             LAST_FOCUSED_OBJ_ID.store(0, Ordering::Release);
+            let was_escort = ACTIVE_ESCORT_IDX.swap(-1, Ordering::AcqRel) >= 0;
+            if was_escort {
+                restore_mandy_chat_identity();
+            }
             let from_contacts = ENTERED_CHAT_FROM_CONTACTS.swap(false, Ordering::AcqRel);
             let back_trans = if from_contacts {
                 TRANS_TO_APP_CONTACTS
@@ -2086,11 +2284,13 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
             };
             let ok = request_cellphone_transition(back_trans);
             tracing::info!(
-                "intimacy/phone: exited Mandy WhatUp! chatroom -> back transition {back_trans:#010x} (from_contacts={from_contacts}, ok={ok})"
+                "intimacy/phone: exited WhatUp! chatroom (was_escort={was_escort}) -> back transition {back_trans:#010x} (from_contacts={from_contacts}, ok={ok})"
             );
         }
         PhoneEventAction::OpenMandyChat => {
             IN_EVENT_HOOK.with(|c| c.set(true));
+            ACTIVE_ESCORT_IDX.store(-1, Ordering::Release);
+            restore_mandy_chat_identity();
             let state = ChatState::from_u8(CHAT_STATE.load(Ordering::Acquire));
             let from_contacts = IN_CONTACTS_SCREEN.load(Ordering::Acquire);
             ENTERED_CHAT_FROM_CONTACTS.store(from_contacts, Ordering::Release);
@@ -2124,6 +2324,10 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
                 return;
             }
             let now = crate::now_ms();
+            // Snapshot the active escort index BEFORE the 1.5 s typing timer so backing out of
+            // WhatUp! (which clears `ACTIVE_ESCORT_IDX = -1`) still dispatches the texted escort
+            // instead of falling back to Mandy.
+            TYPING_ESCORT_IDX.store(ACTIVE_ESCORT_IDX.load(Ordering::Acquire), Ordering::Release);
             TYPING_DONE_AT_MS.store(now.saturating_add(1500), Ordering::Release);
             CHAT_STATE.store(ChatState::MandyTyping as u8, Ordering::Release);
             // Defer DataModel notifications to main-thread `tick()` so `NotifyPropertyChanged` takes
@@ -2196,7 +2400,7 @@ pub fn tick() {
                     }
                 }
             }
-            if !unlocked && prev {
+            if !unlocked && prev && !is_escort_chat_active() {
                 MANDY_CHAT_OPEN.store(false, Ordering::Release);
             }
         } else {
@@ -2205,10 +2409,14 @@ pub fn tick() {
                 tracing::info!("intimacy/phone: player ped absent -> gated Mandy off during world load");
             }
             MANDY_CHAT_OPEN.store(false, Ordering::Release);
+            if ACTIVE_ESCORT_IDX.swap(-1, Ordering::AcqRel) >= 0 {
+                restore_mandy_chat_identity();
+            }
             ENTERED_CHAT_FROM_CONTACTS.store(false, Ordering::Release);
             LAST_FOCUSED_OBJ_ID.store(0, Ordering::Release);
             PENDING_TRANSITION_HASH.store(0, Ordering::Release);
             PENDING_CHAT_REFRESH.store(false, Ordering::Release);
+            TYPING_ESCORT_IDX.store(-1, Ordering::Release);
             TYPING_DONE_AT_MS.store(0, Ordering::Release);
             BOOTYCALL_INVITE_PENDING.store(false, Ordering::Release);
         }
@@ -2221,53 +2429,107 @@ pub fn tick() {
     }
     if MANDY_CHAT_OPEN.load(Ordering::Acquire) && !phone_active {
         MANDY_CHAT_OPEN.store(false, Ordering::Release);
+        if ACTIVE_ESCORT_IDX.swap(-1, Ordering::AcqRel) >= 0 {
+            restore_mandy_chat_identity();
+        }
         ENTERED_CHAT_FROM_CONTACTS.store(false, Ordering::Release);
         LAST_FOCUSED_OBJ_ID.store(0, Ordering::Release);
         PENDING_TRANSITION_HASH.store(0, Ordering::Release);
+        PENDING_TRANSITION2_HASH.store(0, Ordering::Release);
         PENDING_CHAT_REFRESH.store(false, Ordering::Release);
     }
 
-    // 3. Fire any queued two-step Contacts -> WhatUp! -> Chatroom transition
+    // 3. Fire any queued multi-step cellphone transitions (Contacts -> WhatUp! -> Chatroom, or Fappages -> Home -> WhatUp! -> Chatroom)
     let pending_trans = PENDING_TRANSITION_HASH.load(Ordering::Acquire);
     if pending_trans != 0 && now >= PENDING_TRANSITION_AT_MS.load(Ordering::Acquire) {
         if PENDING_TRANSITION_HASH
             .compare_exchange(pending_trans, 0, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
         {
+            if pending_trans == TRANS_TO_TEXT_MESSENGER_CHATROOM {
+                LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
+            }
             let ok = request_cellphone_transition(pending_trans);
-            tracing::info!("intimacy/phone: fired deferred cellphone transition {pending_trans:#010x} (ok={ok})");
+            let next_step = PENDING_TRANSITION2_HASH.swap(0, Ordering::AcqRel);
+            if next_step != 0 {
+                PENDING_TRANSITION_AT_MS.store(now.saturating_add(220), Ordering::Release);
+                PENDING_TRANSITION_HASH.store(next_step, Ordering::Release);
+            }
+            tracing::info!(
+                "intimacy/phone: fired deferred cellphone transition {pending_trans:#010x} (ok={ok}, next={next_step:#010x})"
+            );
         }
     }
 
-    // 4. Advance Mandy's 1.5s "Typing..." delay -> post her reply + native `Text_Alert` chime!
+    // 4. Advance 1.5s "Typing..." delay -> post reply + native `Text_Alert` chime & queue companion!
     if ChatState::from_u8(CHAT_STATE.load(Ordering::Acquire)) == ChatState::MandyTyping {
         let done_at = TYPING_DONE_AT_MS.load(Ordering::Acquire);
         if done_at != 0 && now >= done_at {
             CHAT_STATE.store(ChatState::InviteAccepted as u8, Ordering::Release);
             TYPING_DONE_AT_MS.store(0, Ordering::Release);
-            BOOTYCALL_INVITE_PENDING.store(true, Ordering::Release);
-            unsafe {
-                let root = &mut *ROOT_DATA.get();
-                root.conv.body_label = TXT_PREVIEW_INVITED;
-                root.conv.body_raw_text = RAW_PREVIEW_INVITED.as_ptr();
-                root.conv.has_unread = u8::from(!MANDY_CHAT_OPEN.load(Ordering::Acquire));
-                root.bodies[2].primary_text = TXT_MSG_MANDY_REPLY;
-                root.bodies[2].primary_raw_text = RAW_MSG_MANDY_REPLY.as_ptr();
+            let snapped_idx = TYPING_ESCORT_IDX.swap(-1, Ordering::AcqRel);
+            let escort_idx = if snapped_idx >= 0 {
+                snapped_idx
+            } else {
+                ACTIVE_ESCORT_IDX.load(Ordering::Acquire)
+            };
+            if escort_idx >= 0 && (escort_idx as usize) < crate::fappages::AD_COUNT {
+                let idx = escort_idx as usize;
+                let ad = &crate::fappages::FAPPAGES_ADS[idx];
+                if let Ok(mut slot) = PENDING_COMPANION_INVITE.lock() {
+                    *slot = Some(ad.to_companion_spec(idx));
+                }
+                let near_crib = local_player_ped()
+                    .and_then(crate::rva::entity_world_pos)
+                    .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+                let reply_cstr = if near_crib { ad.chat_reply_crib_cstr } else { ad.chat_reply_club_cstr };
+                bbc_mods::pause_entries::set_label(TXT_ESCORT_REPLY, Some(reply_cstr));
+                unsafe {
+                    let root = &mut *ROOT_DATA.get();
+                    root.bodies[2].primary_text = TXT_ESCORT_REPLY;
+                    root.bodies[2].primary_raw_text = reply_cstr.as_ptr();
+                }
+                play_text_alert_sound();
+                sync_chat_header_props(false, true);
+                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_BODIES[2], HASH_PRIMARY_TEXT]);
+                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_BODIES[2], HASH_PRIMARY_RAW_TEXT]);
+                if MANDY_CHAT_OPEN.load(Ordering::Acquire) {
+                    LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
+                    PENDING_CHAT_REFRESH.store(true, Ordering::Release);
+                    notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CHAT, HASH_CONVERSATION_VIEW_DATA_LIST]);
+                }
+                tracing::info!(
+                    "intimacy/phone: Fappages escort '{}' replied (Text_Alert played, companion queued)!",
+                    ad.display_name
+                );
+            } else {
+                BOOTYCALL_INVITE_PENDING.store(true, Ordering::Release);
+                if let Ok(mut slot) = PENDING_COMPANION_INVITE.lock() {
+                    *slot = Some(crate::bootycall::CompanionSpec::mandy());
+                }
+                unsafe {
+                    let root = &mut *ROOT_DATA.get();
+                    root.conv.body_label = TXT_PREVIEW_INVITED;
+                    root.conv.body_raw_text = RAW_PREVIEW_INVITED.as_ptr();
+                    root.conv.has_unread = u8::from(!MANDY_CHAT_OPEN.load(Ordering::Acquire));
+                    root.bodies[2].primary_text = TXT_MSG_MANDY_REPLY;
+                    root.bodies[2].primary_raw_text = RAW_MSG_MANDY_REPLY.as_ptr();
+                }
+                play_text_alert_sound();
+                sync_chat_header_props(false, true);
+                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_BODIES[2], HASH_PRIMARY_TEXT]);
+                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_BODIES[2], HASH_PRIMARY_RAW_TEXT]);
+                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CONV, HASH_BODY_LABEL]);
+                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CONV, HASH_BODY_RAW_TEXT]);
+                if MANDY_CHAT_OPEN.load(Ordering::Acquire) {
+                    LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
+                    PENDING_CHAT_REFRESH.store(true, Ordering::Release);
+                    notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CHAT, HASH_CONVERSATION_VIEW_DATA_LIST]);
+                }
+                tracing::info!(
+                    "intimacy/phone: Mandy replied (Text_Alert played, BOOTYCALL_INVITE_PENDING=true)!"
+                );
             }
-            play_text_alert_sound();
-            sync_chat_header_props(false, true);
-            notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_BODIES[2], HASH_PRIMARY_TEXT]);
-            notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_BODIES[2], HASH_PRIMARY_RAW_TEXT]);
-            notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CONV, HASH_BODY_LABEL]);
-            notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CONV, HASH_BODY_RAW_TEXT]);
-            if MANDY_CHAT_OPEN.load(Ordering::Acquire) {
-                LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
-                PENDING_CHAT_REFRESH.store(true, Ordering::Release);
-                notify_datamodel_property(&[HASH_ROOT_MANDY, HASH_FIELD_CHAT, HASH_CONVERSATION_VIEW_DATA_LIST]);
-            }
-            tracing::info!(
-                "intimacy/phone: Mandy replied (Text_Alert played, BOOTYCALL_INVITE_PENDING=true)!"
-            );
         }
     }
 

@@ -1,6 +1,6 @@
 # VISF — VI Sex Framework (WIP)
 
-> **Work In Progress (WIP):** VISF is under active development. The current release features **Mandy** (the *Pipework* sink mission branch + native Contacts & WhatUp! Bootycall companion flow) and 19 paired animations across 2 drop-in `.panim` packs. **More partners, story hooks, animation packs, and customization options will be added in future updates.**
+> **Work In Progress (WIP):** VISF is under active development. The current release features **Mandy** (the *Pipework* sink mission branch + native Contacts & WhatUp! Bootycall companion flow), **Fappages** (a native Backpages-parody smartphone app with 10 bookable Vice City escorts), and 19 paired animations across 2 drop-in `.panim` packs. **More partners, story hooks, animation packs, and customization options will be added in future updates.**
 >
 > **Compatibility Warning:** While VISF is in WIP, running it alongside other mods may potentially cause bugs or conflicts. If you run into unexpected behavior, test VISF standalone or disable other mods in **Pause Menu → Mod Settings**.
 
@@ -8,18 +8,22 @@
 
 ---
 
-## Current Features (v0.1.4-wip)
+## Current Features (v0.1.5-wip)
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
   - Real-time 3D spring-damper **breast & booty jiggle physics** (`SEC_L/R_Full_Breast`, `MH_L/R_Butt`, `BM_pelvisRear`) and **male genital rig posing** (`MH_C_PenisBase..Tip`).
   - Dynamic **FaceEngine facial expressions** (eye-gaze, eyelids, mouth/jaw, oral mouth-lock) and **native GTA 6 VOFX voice audio**.
   - **Scene Orbit & POV Camera** (`Game`, `Free Orbit`, `Jason POV`, `Mandy POV`, `Cinematic Close-Up`) with non-invasive raw mouse sharing (compatible with both LARP and VODKA's aiming thread).
-  - **Whole-Scene Positioning & Clean HUD:** Move, lift, and rotate both actors together cleanly out of furniture/walls on controller (`RB` + sticks/D-Pad) or keyboard (`Numpad`), plus a **Scene Status Notifications** toggle in **Mod Settings → Intimacy** for a clean HUD.
+  - **Whole-Scene Positioning & Clean HUD:** Move, lift, and rotate both actors together cleanly out of furniture/walls on controller (`RB` + sticks/D-Pad) or keyboard (`Numpad`), automatic `WorldProbe` floor/wall boundary clearance & lying-stage floor lift, stabilized SMH/SecMo hair physics, plus a **Scene Status Notifications** toggle in **Mod Settings → Intimacy** for a clean HUD.
   - **Atomic outfit stripping & restoration** — strips actors cleanly for scenes and restores every worn piece atomically on exit.
   - **2 Included Drop-In `.panim` Animation Packs (19 Positions):**
     - `mandy_bedroom_core` — 11 positions (Standing Kiss & Foreplay, Kneeling Oral, Missionary Slow/Fast, Mating Press, Cowgirl, Reverse Cowgirl, Doggystyle Slow/Fast, Spooning, Standing Face-to-Face)
     - `billyy_extended` — 8 extended positions (Lotus, Side-by-Side, Prone, Standing From Behind, 69, Laying Oral, Cunnilingus, Amazon)
+- **Fappages — Native Smartphone Backpages Parody App (Free-Roam as Jason):**
+  - Injects a native **`Fappages`** app icon & banner onto Jason's smartphone home screen with full keyboard, mouse, and controller support.
+  - Browse **10 Vice City escorts** (*Pricilla Pace, MonaLi$a, Jada, Kat, Sassy, Honey, Angel, Malena, Amber, Vicki*) with native in-game portraits, classifieds listings, and a native **`Text <Name> to Book ($...)`** prompt that opens a real **WhatUp!** booking chat.
+  - Escorts walk up to Jason's crib (or meet at their club for pickup), feature skin-tone-matched nipples, areolas, and female genitals, and deduct their listed rate from Jason's real cash wallet when sent home.
 - **Mandy — *Pipework* (`COM_KBOS_NEIGHB`) Mission Hook:**
   - Offers a native in-game choice modal to stay with Mandy after fixing her sink instead of Jason rejecting her, then hands control back cleanly to the mission when finished.
 - **Mandy — Native Smartphone Contacts & WhatUp! Bootycall (Post-Pipework Free-Roam):**
@@ -59,8 +63,8 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.4-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.4-wip.zip`** into your compatibility layer folder:
+1. Download **`VISF-v0.1.5-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.5-wip.zip`** into your compatibility layer folder:
    - **LARP:** extract directly into your LARP root folder (`bin\xinput1_4.dll`, `bin\bbc_mods.dll`, `mods\intimacy\packs\...` — never replaces `bin\larp.exe`).
    - **VODKA (flat layout):** place `xinput1_4.dll` and `bbc_mods.dll` next to `vodka.exe` in your VODKA root folder, and keep `mods\intimacy\packs\...` in the VODKA root folder (or use **BBC Mod Manager** to install automatically).
 3. Run **`Mandy-Areola-Patcher.exe`** once to add Mandy's matching chest areolas (see above).

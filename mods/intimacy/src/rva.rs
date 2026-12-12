@@ -55,6 +55,31 @@ pub const RVA_SMH_COMPUTE_BBOX: usize = 0x04ED_E150;
 pub const ENTRY_SMH_COMPUTE_BBOX: &[u8] =
     &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
 
+/// `smhGroomInstance::BuildSimDispatch(groom, out_dispatch)` (`0x1451FC540`, sole caller `0x142BD4920`).
+/// Populates the per-frame GPU strand-hair simulation dispatch struct:
+/// - `[out_dispatch + 0xE8] & 0x02`: enables GPU `smh_sim` compute solver (when clear, routes natively through `smh_pose`).
+/// - `[out_dispatch + 0xEA] & 0x40`: continue simulation state (when clear, resets hair simulation cleanly).
+/// Exact 14-byte RIP-free prologue (`push r15..rbx; sub rsp, 0x60`).
+pub const RVA_SMH_BUILD_SIM_DISPATCH: usize = 0x051F_C540;
+pub const ENTRY_SMH_BUILD_SIM_DISPATCH: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x60];
+
+/// `CAnimDirectorComponentSecMo::SyncNodeFlags(ctx, node)` (`0x142BA5D80`, called every frame via `0x142B9A8F0`).
+/// Reads `[comp + 0x184/0x188]` (cloth/secmo LOD), `[comp + 0x18C]` (weight), and `[comp + 0x1F0]` bits `2..6`
+/// to synchronize `crmtNodeCloth` / `crmtNodeSecondaryMotion` into simulated vs pure skinned mode.
+/// Exact 17-byte RIP-free prologue (`push rsi..rbx; sub rsp, 0x30; mov rdi, rcx; mov rsi, rdx; mov rcx, [rdx+0x40]`).
+pub const RVA_SECMO_SYNC_NODE_FLAGS: usize = 0x02BA_5D80;
+pub const ENTRY_SECMO_SYNC_NODE_FLAGS: &[u8] = &[
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6, 0x48, 0x8B, 0x4A, 0x40,
+];
+
+/// `CAnimDirectorComponentSecMo::InitNodeFlags(ctx, node)` (`0x142BA64C0`, called on cloth/outfit rebuild via `0x142B98FD0`).
+/// Reads `[comp + 0x1F0]` bits `2..6` to initialize `crmtNodeCloth` / `crmtNodeSecondaryMotion` enable bits.
+/// Exact 14-byte RIP-free prologue (`push rsi..rbx; sub rsp, 0x28; mov rbx, [rcx]; mov rsi, rdx`).
+pub const RVA_SECMO_INIT_NODE_FLAGS: usize = 0x02BA_64C0;
+pub const ENTRY_SECMO_INIT_NODE_FLAGS: &[u8] =
+    &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x19, 0x48, 0x89, 0xD6];
+
 /// `camManager::PropagateFrame(camFrame*)` (`0x140F51CB0`).
 /// (`first-person` patches the call site at `0x00C6_CB20`, NOT this function's entry.)
 pub const RVA_PROPAGATE_FRAME: usize = 0x00F5_1CB0;
@@ -132,15 +157,21 @@ pub const RVA_AI_TASK_UPDATE: usize = 0x0044_BE70;
 pub const ENTRY_AI_TASK_UPDATE: &[u8] =
     &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
 
-/// `fwAnimDirector::UpdateMotionTree(fwAnimDirector*, f32 dt, void*)` (`0x144EECDC0`, verified
+/// `fwAnimDirector::UpdateSecondaryMotion(fwAnimDirector*, f32 dt, void*)` (`0x144EECDC0`, verified
 /// against 1.0.2.1). Only 2 callers (`0x142BA92C2` and `0x142BB457B` right AFTER
 /// `crSkeleton::PoseAndUpdateFused` at `0x142BB4564`). `[anim_dir + 0x00]` is `CEntity*` (`CPed*`,
-/// verified at `0x144FB239B`). Skipping ONLY for our 2 frozen modal/scene actors freezes Mandy's
-/// vanilla Pipework `ig7_crash1_10` cigar-box clip in place at `t = 6.0s` while still letting
-/// `crSkeleton::PoseAndUpdateFused` run every frame so our pose driver animates at full FPS.
+/// verified at `0x144FB239B`). When SecMo is active it runs Stage 4 (updating `CAnimDirectorComponentSecMo`
+/// cloth/secmo & `[secmo + 0xC8]` body colliders); when SecMo is inactive it jumps to `0x14007A7D0`
+/// which zeroes `[secmo + 0xC4] = 0` so stale colliders are never uploaded to `smh_pose`/`smh_sim`.
 /// Exact 9-byte RIP-free prologue.
 pub const RVA_ANIM_DIR_UPDATE_MOTION: usize = 0x04EE_CDC0;
 pub const ENTRY_ANIM_DIR_UPDATE_MOTION: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x78];
+
+/// Global `u8` component-type index for `CAnimDirectorComponentSecMo` (`0x14AB83D80`, verified at
+/// `0x1403B0D13`, `0x144EECDEC`, and `0x144EECFA4`). Used with `fwAnimDirector`'s 6-slot type table
+/// at `[anim_dir + 0x18 + type*6]` (`0x1E` = empty) -> `[anim_dir + 0xA0 + slot*8]` (`secmo_comp`),
+/// where `[secmo_comp + 0xC4]` is `u32 m_ColliderCount` zeroed by `0x14007A7D0` when SecMo is off.
+pub const RVA_SECMO_COMP_TYPE: usize = 0x0AB8_3D80;
 
 /// `CPed::SetMatrix(CPed*, const Mat34V*, u8 updPhys, u8 updBounds, u8 warp)` (`0x14506E300`,
 /// `CPed` vtable `+0x170`, verified against 1.0.2.1). Exact 10-byte RIP-free prologue.
@@ -368,6 +399,16 @@ pub const RVA_UI_DATAMODEL_NOTIFY_PROP: usize = 0x0078_7A70;
 pub const ENTRY_UI_DATAMODEL_NOTIFY_PROP: &[u8] = &[
     0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x80, 0xB9, 0x10, 0x2B, 0x08, 0x00, 0x01,
 ];
+/// `UIDataModel::PushPropertyToTarget(group_count, groups, source_prop, source_pair, target_p0, target_p1)` (`0x14100AE30`).
+/// Called from `UIDataModelMgr::NotifyPropertyChangedInternal` (`0x140787B50` -> `0x1422F9BB0`) to invoke
+/// `target_prop->CopyFrom(source_prop, 6, &source_pair, &target_pair, 0)` on linked UI widget properties.
+/// Exact 13-byte RIP-free prologue (`push rsi; push rdi; push rbx; sub rsp, 0x60; vmovaps [rsp+0x50], xmm6`; within `5..=19` `MAX_DISPLACED`).
+pub const RVA_UI_DATAMODEL_PUSH_PROP: usize = 0x0100_AE30;
+pub const ENTRY_UI_DATAMODEL_PUSH_PROP: &[u8] = &[
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50,
+];
+/// `CParDataModelProperty` vtable (`0x1461AB1B0`, `GetDataPtr` +0x50 / `GetSize` +0x58 / `GetParType` +0x60 / `GetTypeInfo` +0x68).
+pub const RVA_CPAR_DATAMODEL_PROP_VTABLE: usize = 0x061A_B1B0;
 /// `atHashStringNamespace::Hash(ns, cstr) -> u32` (`0x144FC2180`).
 pub const RVA_HASH32_NS: usize = 0x04FC_2180;
 pub const ENTRY_HASH32_NS: &[u8] = &[0x89, 0xC8, 0x48, 0x8B, 0x0D, 0x8F, 0xCB, 0xA3, 0x04];
@@ -397,6 +438,19 @@ pub const RVA_PAR_MANAGER_PTR: usize = 0x0ABC_D240;
 pub const RVA_PAR_ATTR_BINDING_RW: usize = 0x0686_4BD0;
 pub const RVA_PAR_ATTR_BINDING_RW_VTABLE: usize = 0x061B_5A60;
 pub const RVA_UIAPP_MGR_PTR: usize = 0x0999_ABD8;
+/// Native `rage::fwuiDynamicList` ABI verified in `game_scarlett_master.exe` (1.0.2.1) & `sixm-client/src/phone_ui.rs`.
+pub const RVA_DYNAMIC_LIST_GET_PAR_STRUCT: usize = 0x058B_30C0;
+pub const ENTRY_DYNAMIC_LIST_GET_PAR_STRUCT: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x05];
+pub const RVA_DYNAMIC_LIST_CTOR: usize = 0x05BD_CD10;
+pub const ENTRY_DYNAMIC_LIST_CTOR: &[u8] = &[0x48, 0x89, 0xC8, 0x4C, 0x8D, 0x05, 0xF6, 0x8A];
+pub const RVA_DYNAMIC_LIST_VTABLE: usize = 0x0662_5810;
+pub const RVA_PURECALL_STUB: usize = 0x05F4_0510;
+pub const RVA_DYNAMIC_LIST_RESIZE: usize = 0x05BA_9AB0;
+pub const ENTRY_DYNAMIC_LIST_RESIZE: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+pub const RVA_DYNAMIC_LIST_SET_ELEMENT: usize = 0x0230_E370;
+pub const ENTRY_DYNAMIC_LIST_SET_ELEMENT: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+pub const RVA_DYNAMIC_LIST_GET_SLOT: usize = 0x0230_3950;
+pub const ENTRY_DYNAMIC_LIST_GET_SLOT: &[u8] = &[0x44, 0x8B, 0x89, 0x28, 0x01, 0x00, 0x00, 0x44];
 /// `joaat("com_kbos_neighb")` — Pipework mission hash verified directly in `data.rpf` (`bb07e51b07f62c2d.zmt`).
 pub const MISSION_HASH_PIPEWORK: u32 = 0xC851_3199;
 pub const CELLPHONE_APP_HASH: u32 = 0xC44A_10D7;
@@ -490,6 +544,31 @@ pub const ENTRY_FREEZE_ENTITY: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x4
 /// `SET_ENTITY_COLLISION` direct `CEntity*` inner (`0x1420833E0`).
 pub const RVA_SET_ENTITY_COLLISION: usize = 0x0208_33E0;
 pub const ENTRY_SET_ENTITY_COLLISION: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28];
+
+/// GTA 6 native synchronous physics `WorldProbe` raycast primitives (verified by disassembly of
+/// `0x144B9C030` and `0x140FDBA70` in `game_scarlett_master.exe` 1.0.2.1):
+/// - `CShapeTestProbeDesc::Ctor` (`0x1451AE520`): initializes 0x500-byte probe descriptor on stack.
+/// - `CShapeTestProbeDesc::GetProbe` (`0x144FEBB80`): returns `desc + 0x4A0` inner probe pointer.
+/// - `SetStartAndEnd` (`0x1451AE4B0`): sets 16-byte aligned start/end `Vec4` endpoints.
+/// - `SetResultsStructure` (`0x144F65500`): attaches `phIntersection` hit buffer (`0x30` bytes/hit).
+/// - `SubmitSyncProbe` (`0x14141ABE0` -> `0x140411760`): runs synchronous raycast against `PHLEVEL`,
+///   writing hit world position `(x, y, z)` at `[hit + 0x00..0x0C]` and returning hit count.
+pub const RVA_WORLD_PROBE_CTOR: usize = 0x051A_E520;
+pub const ENTRY_WORLD_PROBE_CTOR: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+pub const RVA_WORLD_PROBE_GET: usize = 0x04FE_BB80;
+pub const ENTRY_WORLD_PROBE_GET: &[u8] = &[0x48, 0x8D, 0x81, 0xA0, 0x04, 0x00, 0x00, 0xC3];
+pub const RVA_WORLD_PROBE_SET_SE: usize = 0x051A_E4B0;
+pub const ENTRY_WORLD_PROBE_SET_SE: &[u8] = &[0xC4, 0xC1, 0x78, 0x28, 0x00, 0xC5, 0xF8, 0x28];
+pub const RVA_WORLD_PROBE_SET_RES: usize = 0x04F6_5500;
+pub const ENTRY_WORLD_PROBE_SET_RES: &[u8] = &[0x41, 0x81, 0xF8, 0xFE, 0xFF, 0x00, 0x00, 0xB8];
+pub const RVA_WORLD_PROBE_SUBMIT: usize = 0x0141_ABE0;
+pub const ENTRY_WORLD_PROBE_SUBMIT: &[u8] = &[0x48, 0x89, 0x91, 0x70, 0x04, 0x00, 0x00, 0x4C];
+/// Verified RAGE 9 `WorldProbe` include flags:
+/// - `0x4` (`FindGroundZ` `0x140FDBC34`): static world/map/interior geometry (floors, walls, stairs).
+/// - `0x2084` (`0x143468401`): map + objects/furniture/cover (floors, walls, beds, couches, tables).
+pub const WORLD_PROBE_FLAGS_MAP: u64 = 0x0004;
+pub const WORLD_PROBE_FLAGS_MAP_AND_PROPS: u64 = 0x2084;
+pub const WORLD_PROBE_TYPE_FLAGS: u64 = 0x0040_0000;
 
 /// `CEntity::SetIsVisibleForModule(ent, module_bit, visible, update_attached)` (`0x140B19CC0`,
 /// verified against 1.0.2.1). Clears/sets `1 << module_bit` in the entity's 32-bit visibility
@@ -713,6 +792,34 @@ const RVA_GPS_MGR_PTR: usize = 0x074F_C260;
 const RVA_GPS_ROUTE_MGR_PTR: usize = 0x07BC_7E88;
 pub const GPS_ROUTE_COLOR_MISSION: u32 = 0x0490_DEB3;
 
+/// Verified native GTA 6 `CInventory` cash removal & HUD refresh RVAs (`game_scarlett_master.exe` 1.0.2.1,
+/// cross-verified with `mod-burglary/src/rva.rs` and `0x142EC18F0` / `0x142ED7155` / `0x142FA05C7`).
+pub const RVA_GET_LOCAL_INVENTORY: usize = 0x00D0_C870;
+pub const ENTRY_GET_LOCAL_INVENTORY: &[u8] = &[0x48, 0x8B, 0x05, 0xC1, 0xA5, 0xE4, 0x09, 0x48, 0x85, 0xC0];
+pub const RVA_GET_PED_INVENTORY: usize = 0x004D_D470;
+pub const ENTRY_GET_PED_INVENTORY: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0xE8, 0x17, 0x00, 0x00, 0x00, 0x48];
+pub const RVA_ITEM_DEF_DB_PTR: usize = 0x0ABB_75A0;
+pub const RVA_ITEM_DEF_MGR_FIND: usize = 0x00B1_ED80;
+pub const ENTRY_ITEM_DEF_MGR_FIND: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x89, 0xD6, 0x48, 0x89];
+pub const RVA_GET_CURRENCY_BALANCE: usize = 0x00B1_EF00;
+pub const ENTRY_GET_CURRENCY_BALANCE: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00];
+pub const RVA_GET_TOTAL_CASH: usize = 0x00B7_CA30;
+pub const ENTRY_GET_TOTAL_CASH: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x05, 0xFD, 0xA3, 0xFD];
+pub const RVA_IS_SP_CURRENCY_INV: usize = 0x00B7_CB20;
+pub const ENTRY_IS_SP_CURRENCY_INV: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x08];
+pub const RVA_HUD_REFRESH_ALL_CASH: usize = 0x05B7_6B10;
+pub const ENTRY_HUD_REFRESH_ALL_CASH: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0xE8, 0xF4, 0x5D];
+pub const RVA_HUD_SYNC_CASH: usize = 0x05A8_20C0;
+pub const ENTRY_HUD_SYNC_CASH: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xBA, 0x83, 0x70, 0x40];
+/// `CInventory::RemoveItemAutoResolve(inv, out_op_id, item_hash, qty, container_filter, reason_hash, flag_ptr, extra_u32)`.
+pub const RVA_INV_REMOVE_ITEM_AUTO: usize = 0x02EC_18F0;
+pub const ENTRY_INV_REMOVE_ITEM_AUTO: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57];
+
+pub const HASH_CURRENCY_CAT: u32 = 0x7C40_7083;
+pub const HASH_SP_CASH_96F2: u32 = 0x96F2_DE61;
+pub const INV_REMOVE_CONTAINER_FILTER: u32 = 0xA121_2100;
+pub const INV_REMOVE_REASON_SPEND: u32 = 0x518E_5C1C;
+
 // --- Verified globals ---
 pub const RVA_PLAYER_PED: usize = 0x0AB5_6E38;
 pub const RVA_PED_POOL: usize = 0x0ABB_6918;
@@ -744,6 +851,14 @@ pub const LUCIA_MODEL_KEY: u64 = 0x6B13_B6B4_3F95_9856;
 /// skin-tone-matched female genitals `0x1ee1_efb2` (parent `0x7f6c_d8ad` -> `bodygenitalsgen_fr1_008`,
 /// lower diffuse `0x02c1b0930d8c1f3f`, byte-for-byte identical to Mandy's own `bodylowers` `0x2d33_8191`).
 pub const MANDY_TONE_MODEL_KEY: u64 = 0x60C2_ED33_168C_A0AB;
+/// Universal `fr1` nude pack (`packs.rpf@123e010`, `joaat=0x90e5d421`): defines ALL 4 shared `fr1`
+/// nipple tones (`0x768f20fb`, `0x1e0360b1`, `0xc13281a0`, `0x42d6759a`) + exact diffuse-matched
+/// `FEM_GENITALS` for Light Caucasian (`0x1ee1efb2`), Deep Brown (`0xcda1a082`), Olive/Latina
+/// (`0x2b55a578`), and Fair/Asian (`0xf4e0c036`).
+pub const ALL_TONES_NUDE_MODEL_KEY: u64 = 0x0C33_6006_DF26_28F4;
+/// Vicki-tone nude pack (`packs.rpf@42a1010`, `joaat=0x0fa8550e`): defines Vicki's exact tanned
+/// `FEM_GENITALS` (`0x0d0f4c0d`, live-verified in `wardrobe-genitals`).
+pub const VICKI_GENITALS_MODEL_KEY: u64 = 0x701B_45EC_E9EE_F895;
 /// Where a model record keeps the hash its outfits are filed under (`swap/wears.rs`).
 const RECORD_WARDROBE_OFF: usize = 0x21C;
 
@@ -801,6 +916,9 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("smhGroomInstance::UpdateBBox", RVA_SMH_UPDATE_BBOX, ENTRY_SMH_UPDATE_BBOX),
         ("smhGroomInstance::PackBBox", RVA_SMH_PACK_BBOX, ENTRY_SMH_PACK_BBOX),
         ("smhGroom::ComputeSkinnedBBox", RVA_SMH_COMPUTE_BBOX, ENTRY_SMH_COMPUTE_BBOX),
+        ("smhGroomInstance::BuildSimDispatch", RVA_SMH_BUILD_SIM_DISPATCH, ENTRY_SMH_BUILD_SIM_DISPATCH),
+        ("CAnimDirectorComponentSecMo::SyncNodeFlags", RVA_SECMO_SYNC_NODE_FLAGS, ENTRY_SECMO_SYNC_NODE_FLAGS),
+        ("CAnimDirectorComponentSecMo::InitNodeFlags", RVA_SECMO_INIT_NODE_FLAGS, ENTRY_SECMO_INIT_NODE_FLAGS),
         ("camManager::PropagateFrame", RVA_PROPAGATE_FRAME, ENTRY_PROPAGATE_FRAME),
         ("scrThread::UpdateAll", RVA_SCR_UPDATE_ALL, ENTRY_SCR_UPDATE_ALL),
         ("scrFiberScheduler::DrainPending", RVA_SCR_FIBER_DRAIN, ENTRY_SCR_FIBER_DRAIN),
@@ -835,9 +953,19 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("Unlock", RVA_UNLOCK, ENTRY_UNLOCK),
         ("DefaultLook", RVA_DEFAULT_LOOK, ENTRY_DEFAULT_LOOK),
         ("LoadLook", RVA_LOAD_LOOK, ENTRY_LOAD_LOOK),
+        ("fwuiDynamicList::GetStaticParStructure", RVA_DYNAMIC_LIST_GET_PAR_STRUCT, ENTRY_DYNAMIC_LIST_GET_PAR_STRUCT),
+        ("fwuiDynamicList::Ctor", RVA_DYNAMIC_LIST_CTOR, ENTRY_DYNAMIC_LIST_CTOR),
+        ("fwuiDynamicList::ResizeElements", RVA_DYNAMIC_LIST_RESIZE, ENTRY_DYNAMIC_LIST_RESIZE),
+        ("fwuiDynamicList::SetElement", RVA_DYNAMIC_LIST_SET_ELEMENT, ENTRY_DYNAMIC_LIST_SET_ELEMENT),
+        ("fwuiDynamicList::GetSlotIndex", RVA_DYNAMIC_LIST_GET_SLOT, ENTRY_DYNAMIC_LIST_GET_SLOT),
         ("EntityToRef16", RVA_ENTITY_TO_REF16, ENTRY_ENTITY_TO_REF16),
         ("FreezeEntity", RVA_FREEZE_ENTITY, ENTRY_FREEZE_ENTITY),
         ("SetEntityCollision", RVA_SET_ENTITY_COLLISION, ENTRY_SET_ENTITY_COLLISION),
+        ("WorldProbe::Ctor", RVA_WORLD_PROBE_CTOR, ENTRY_WORLD_PROBE_CTOR),
+        ("WorldProbe::GetProbe", RVA_WORLD_PROBE_GET, ENTRY_WORLD_PROBE_GET),
+        ("WorldProbe::SetStartAndEnd", RVA_WORLD_PROBE_SET_SE, ENTRY_WORLD_PROBE_SET_SE),
+        ("WorldProbe::SetResults", RVA_WORLD_PROBE_SET_RES, ENTRY_WORLD_PROBE_SET_RES),
+        ("WorldProbe::SubmitSync", RVA_WORLD_PROBE_SUBMIT, ENTRY_WORLD_PROBE_SUBMIT),
         ("SetEntityVisibleForModule", RVA_SET_ENTITY_VISIBLE_MODULE, ENTRY_SET_ENTITY_VISIBLE_MODULE),
         ("SetEntityCoords", RVA_SET_ENTITY_COORDS, ENTRY_SET_ENTITY_COORDS),
         ("ClearPedTasksImm", RVA_CLEAR_PED_TASKS_IMM, ENTRY_CLEAR_PED_TASKS_IMM),
@@ -876,6 +1004,7 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("UIDataModelMgr::RegisterRoot", RVA_UI_DATAMODEL_REGISTER_ROOT, ENTRY_UI_DATAMODEL_REGISTER_ROOT),
         ("UIDataModel::BuildPropertyPathKey", RVA_UI_DATAMODEL_BUILD_PATH, ENTRY_UI_DATAMODEL_BUILD_PATH),
         ("UIDataModelMgr::NotifyPropertyChanged", RVA_UI_DATAMODEL_NOTIFY_PROP, ENTRY_UI_DATAMODEL_NOTIFY_PROP),
+        ("UIDataModel::PushPropertyToTarget", RVA_UI_DATAMODEL_PUSH_PROP, ENTRY_UI_DATAMODEL_PUSH_PROP),
         ("atHashStringNamespace::Hash", RVA_HASH32_NS, ENTRY_HASH32_NS),
         ("atHashString64Namespace::Hash", RVA_HASH64_NS, ENTRY_HASH64_NS),
         ("REQUEST_UIAPP_TRANSITION_BY_HASH", RVA_REQUEST_UIAPP_TRANSITION, ENTRY_REQUEST_UIAPP_TRANSITION),
@@ -927,6 +1056,15 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("CGpsManager::SetBlip", RVA_GPS_SET_BLIP, ENTRY_GPS_SET_BLIP),
         ("MAP::SET_BLIP_ROUTE", RVA_MAP_SET_BLIP_ROUTE, ENTRY_MAP_SET_BLIP_ROUTE),
         ("CGpsManager::ClearRoute", RVA_GPS_CLEAR_ROUTE, ENTRY_GPS_CLEAR_ROUTE),
+        ("CInventory::GetLocal", RVA_GET_LOCAL_INVENTORY, ENTRY_GET_LOCAL_INVENTORY),
+        ("CInventory::GetPed", RVA_GET_PED_INVENTORY, ENTRY_GET_PED_INVENTORY),
+        ("ItemDefMgr::Find", RVA_ITEM_DEF_MGR_FIND, ENTRY_ITEM_DEF_MGR_FIND),
+        ("CInventory::GetCurrencyBalance", RVA_GET_CURRENCY_BALANCE, ENTRY_GET_CURRENCY_BALANCE),
+        ("GetTotalCash", RVA_GET_TOTAL_CASH, ENTRY_GET_TOTAL_CASH),
+        ("IsSpCurrencyInv", RVA_IS_SP_CURRENCY_INV, ENTRY_IS_SP_CURRENCY_INV),
+        ("RefreshHudAllCash", RVA_HUD_REFRESH_ALL_CASH, ENTRY_HUD_REFRESH_ALL_CASH),
+        ("HudSyncCash", RVA_HUD_SYNC_CASH, ENTRY_HUD_SYNC_CASH),
+        ("CInventory::RemoveItemAutoResolve", RVA_INV_REMOVE_ITEM_AUTO, ENTRY_INV_REMOVE_ITEM_AUTO),
     ];
     for &(name, rva, expected) in table {
         if !check_bytes(b + rva, expected) {
@@ -974,10 +1112,15 @@ pub fn lookup_model_record(key: u64) -> Option<usize> {
     lookup_model(key).map(|(_, rec)| rec)
 }
 
+/// Returns true if `ped` uses the given 64-bit `mm3_64` model key.
+pub fn is_ped_model(ped: usize, key: u64) -> bool {
+    let Some(rec) = lookup_model_record(key) else { return false };
+    unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(rec) }
+}
+
 /// Returns true if `ped` is `cs_mandy`.
 pub fn is_mandy_ped(ped: usize) -> bool {
-    let Some(mandy_rec) = lookup_model_record(MANDY_MODEL_KEY) else { return false };
-    unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(mandy_rec) }
+    is_ped_model(ped, MANDY_MODEL_KEY)
 }
 
 /// Returns true if `ped` is `player_one` (Jason).
@@ -1044,10 +1187,16 @@ pub fn item_def_exists(item: u32) -> bool {
     }
 }
 
-/// Requests streaming of Vicki's full chest/nude look pack (`0xc4f3_abea` nipples, `0xb6eb_5ca8`
-/// areolas, `0xce4d_ee0e` stage skin — same proven fix as `wardrobe.rs` / `undress.rs`) and Lucia's
-/// shared `fr1` nude look (`0x5ba5_864b` genitals + `0x1058_a252` pubic hair) onto `target_ped`'s model.
-pub fn preload_mandy_nude_files(target_ped: usize) {
+/// Requests streaming of the exact nude body/genital/nipple packs required by `target_ped`'s model
+/// onto `target_ped`'s `model_idx` (and source pack models) via `RVA_LOAD_LOOK` on the main-thread
+/// streaming-safe window (`0x140C4CE10`).
+///
+/// Pack selection is intentionally targeted per character so Mandy (`is_mandy == true`) never loads
+/// `packs.rpf@123e010` (whose `0x7f6cd8ad` `Base` variant overrides `@3a60010`'s `h3` normal map
+/// `0x5091e86de6196bc3` with an unstreamed hash `0x40e7319fd21fc0a5`), while `@123e010` escorts
+/// stream `@123e010` cleanly so their `v2`/`v4` genital variants (`0x9D90_363B` / `0xC152_FDC0`)
+/// and exact skin-tone diffuses are resident.
+pub fn preload_mandy_nude_files(target_ped: usize, is_mandy: bool, genitals_item: u32) {
     let b = base();
     if b == 0 {
         return;
@@ -1059,19 +1208,31 @@ pub fn preload_mandy_nude_files(target_ped: usize) {
         tracing::warn!("intimacy: could not resolve target model number for nude file preload");
         return;
     };
+    let need_vicki = is_mandy || genitals_item == crate::undress::ITEM_GENITALS_VICKI_TAN;
+    let need_vicki_genitals = genitals_item == crate::undress::ITEM_GENITALS_VICKI_TAN;
+    let need_all_tones = !is_mandy
+        && matches!(
+            genitals_item,
+            crate::undress::ITEM_GENITALS_LIGHT_CAU
+                | crate::undress::ITEM_GENITALS_DEEP_BROWN
+                | crate::undress::ITEM_GENITALS_OLIVE_LATINA
+                | crate::undress::ITEM_GENITALS_FAIR_ASIAN
+        );
+    let need_mandy_tone = is_mandy
+        || genitals_item == crate::undress::ITEM_GENITALS_LIGHT_CAU
+        || need_all_tones;
     unsafe {
         let default_look: extern "win64" fn(*mut u8, u32, u32) = std::mem::transmute(b + RVA_DEFAULT_LOOK);
         let load_look: extern "win64" fn(*mut u8, u32, *const u8, u8) = std::mem::transmute(b + RVA_LOAD_LOOK);
 
-        // 1) Vicki's full look pack (`packs.rpf@3c74010`: defines nipples 0xc4f3_abea, areolas 0xb6eb_5ca8,
-        //    and stage skin overlay 0xce4d_ee0e cleanly onto fr1 bodies).
-        if let Some((vicki_num, vicki_rec)) = lookup_model(VICKI_MODEL_KEY) {
-            let filed = rd::<u32>(vicki_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
+        let stream_pack = |label: &str, key: u64, max_looks: usize, also_onto_src: bool| {
+            let Some((pack_num, pack_rec)) = lookup_model(key) else { return };
+            let filed = rd::<u32>(pack_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
             let mut count = 0usize;
             let mut first = 0u32;
-            while count < 128 {
+            while count < max_looks {
                 let mut l = [0u8; 16];
-                default_look(l.as_mut_ptr(), vicki_num, count as u32);
+                default_look(l.as_mut_ptr(), pack_num, count as u32);
                 let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
                 let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
                 if (filed != 0 && under != filed) || (count > 0 && id == first) {
@@ -1081,16 +1242,21 @@ pub fn preload_mandy_nude_files(target_ped: usize) {
                     first = id;
                 }
                 let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
-                let out: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
-                load_look(out.as_mut_ptr(), target_num, kept.as_ptr(), 1);
+                let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), 1);
+                if also_onto_src && pack_num != target_num {
+                    let out_p: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                    load_look(out_p.as_mut_ptr(), pack_num, kept.as_ptr(), 1);
+                }
                 count += 1;
             }
-            tracing::info!("intimacy: requested Vicki chest pack ({count} looks) stream onto model {target_num}");
-        }
+            tracing::info!(
+                "intimacy: requested {label} ({count} looks) stream onto pack={pack_num} & target={target_num}"
+            );
+        };
 
-        // 2) Lucia's looks on BOTH `lucia_num` (proven in `swap/wears.rs:1080` to load `packs.rpf@2b71010`/`@63b7010`
-        //    into the C++ item store `0x140065FB0`) AND `target_num`, registering `0x5ba5_864b` (female genitals)
-        //    and `0x1058_a252` (pubic hair) for Mandy.
+        // 1) Lucia's looks on BOTH `lucia_num` and `target_num`: streams shared `bodygenitalsgen_fr1_008`
+        //    mesh + normal map (`h3=0x5091e86de6196bc3`) + pubic hair `0x1058_a252`.
         if let Some((lucia_num, _)) = lookup_model(LUCIA_MODEL_KEY) {
             for idx in 0..4u32 {
                 let mut look = [0u8; 16];
@@ -1106,66 +1272,33 @@ pub fn preload_mandy_nude_files(target_ped: usize) {
             tracing::info!("intimacy: requested Lucia fr1 nude pieces stream onto lucia={lucia_num} & target={target_num}");
         }
 
-        // 3) Mandy's own looks (`packs.rpf@387e010`, etc.) so Mandy's Bikini pieces (`0x662d_9bf7` bra +
-        //    `0x191c_995c` undies) are registered in `0x140065FB0` even when Mandy spawned in tank top + shorts.
-        if let Some((mandy_num, mandy_rec)) = lookup_model(MANDY_MODEL_KEY) {
-            let filed = rd::<u32>(mandy_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
-            let mut count = 0usize;
-            let mut first = 0u32;
-            while count < 32 {
-                let mut l = [0u8; 16];
-                default_look(l.as_mut_ptr(), mandy_num, count as u32);
-                let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
-                let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
-                if (filed != 0 && under != filed) || (count > 0 && id == first) {
-                    break;
-                }
-                if count == 0 {
-                    first = id;
-                }
-                let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
-                let out_m: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
-                load_look(out_m.as_mut_ptr(), mandy_num, kept.as_ptr(), 1);
-                if target_num != mandy_num {
-                    let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
-                    load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), 1);
-                }
-                count += 1;
-            }
-            tracing::info!("intimacy: requested Mandy bikini pack ({count} looks) stream onto mandy={mandy_num} & target={target_num}");
+        // 2) Vicki's chest/stage pack (for Vicki + fallback areolas/nipples).
+        if need_vicki {
+            stream_pack("Vicki chest pack (packs.rpf@3c74010)", VICKI_MODEL_KEY, 128, false);
         }
 
-        // 4) Dancer / Mandy-tone nude pack (`packs.rpf@3a60010`, model `0x60C2_ED33_168C_A0AB`):
-        //    registers Mandy's exact skin-tone-matched female genitals `0x1ee1_efb2` (lower diffuse
-        //    `0x02c1b0930d8c1f3f`, byte-for-byte identical to Mandy's own `bodylowers` `0x2d33_8191`)
-        //    into the C++ item store `0x140065FB0`.
-        if let Some((tone_num, tone_rec)) = lookup_model(MANDY_TONE_MODEL_KEY) {
-            let filed = rd::<u32>(tone_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
-            let mut count = 0usize;
-            let mut first = 0u32;
-            while count < 64 {
-                let mut l = [0u8; 16];
-                default_look(l.as_mut_ptr(), tone_num, count as u32);
-                let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
-                let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
-                if (filed != 0 && under != filed) || (count > 0 && id == first) {
-                    break;
-                }
-                if count == 0 {
-                    first = id;
-                }
-                let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
-                let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
-                load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), 1);
-                if tone_num != target_num {
-                    let out_d: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
-                    load_look(out_d.as_mut_ptr(), tone_num, kept.as_ptr(), 1);
-                }
-                count += 1;
-            }
-            tracing::info!(
-                "intimacy: requested Mandy-tone nude pack (packs.rpf@3a60010, {count} looks) stream onto tone={tone_num} & target={target_num}"
-            );
+        // 3) Mandy's own looks (bikini pieces `0x662d_9bf7` + `0x191c_995c` when cycling Mandy outfits).
+        if is_mandy {
+            stream_pack("Mandy bikini pack (packs.rpf@387e010)", MANDY_MODEL_KEY, 32, true);
+        }
+
+        // 4) Mandy-tone nude pack (`packs.rpf@3a60010`, `0x768f_20fb` nipples + `0x1ee1_efb2` Base):
+        //    loaded BEFORE `@123e010` so `0x7f6cd8ad` `Base` keeps `h3=0x5091e86de6196bc3` if the
+        //    C++ item store preserves first-registered entries.
+        if need_mandy_tone {
+            stream_pack("Mandy-tone nude pack (packs.rpf@3a60010)", MANDY_TONE_MODEL_KEY, 64, true);
+        }
+
+        // 5) Universal 4-skin-tone `fr1` nude pack (`packs.rpf@123e010`) — ONLY for non-Mandy escorts,
+        //    so its 16 full-nude looks stream `v2`/`v3`/`v4` genitals (`0x1ee1_efb2`, `0xcda1_a082`,
+        //    `0x2b55_a578`, `0xf4e0_c036`) cleanly onto `target_num`.
+        if need_all_tones {
+            stream_pack("all-tones fr1 (packs.rpf@123e010)", ALL_TONES_NUDE_MODEL_KEY, 16, true);
+        }
+
+        // 6) Vicki's bespoke tanned genitals (`packs.rpf@42a1010`, `0x0d0f_4c0d` Base).
+        if need_vicki_genitals {
+            stream_pack("Vicki-tan genitals (packs.rpf@42a1010)", VICKI_GENITALS_MODEL_KEY, 16, true);
         }
     }
 }
@@ -1560,6 +1693,171 @@ pub unsafe fn freeze_vehicle_locked(veh: usize, freeze: bool) {
     let f: unsafe extern "system" fn(*const EntityRef16, u8) =
         unsafe { std::mem::transmute(b + RVA_FREEZE_ENTITY) };
     unsafe { f(&r, u8::from(freeze)) };
+}
+
+/// Synchronous native GTA 6 physics raycast (`0x144B9C030` / `0x14141ABE0` -> `0x140411760`).
+/// Casts a segment from `start` to `end` against live `PHLEVEL` geometry matching `include_flags`
+/// (`WORLD_PROBE_FLAGS_MAP = 0x4` or `WORLD_PROBE_FLAGS_MAP_AND_PROPS = 0x2084`) and returns
+/// the first hit world position `(x, y, z)` if struck.
+pub fn probe_world_ray(start: Vec3, end: Vec3, include_flags: u64) -> Option<Vec3> {
+    let b = base();
+    if b == 0
+        || !start.x.is_finite()
+        || !start.y.is_finite()
+        || !start.z.is_finite()
+        || !end.x.is_finite()
+        || !end.y.is_finite()
+        || !end.z.is_finite()
+    {
+        return None;
+    }
+    #[repr(C, align(16))]
+    struct ProbeDesc([u8; 0x520]);
+    #[repr(C, align(16))]
+    struct ProbeHit([u8; 0x40]);
+    #[repr(C, align(16))]
+    struct AlignedVec4([f32; 4]);
+
+    let mut desc = ProbeDesc([0u8; 0x520]);
+    let mut hit = ProbeHit([0u8; 0x40]);
+    let s4 = AlignedVec4([start.x, start.y, start.z, 0.0]);
+    let e4 = AlignedVec4([end.x, end.y, end.z, 0.0]);
+
+    let ctor: unsafe extern "win64" fn(*mut u8) = unsafe { std::mem::transmute(b + RVA_WORLD_PROBE_CTOR) };
+    let get_probe: unsafe extern "win64" fn(*mut u8) -> *mut u8 =
+        unsafe { std::mem::transmute(b + RVA_WORLD_PROBE_GET) };
+    let set_se: unsafe extern "win64" fn(*mut u8, *const AlignedVec4, *const AlignedVec4) =
+        unsafe { std::mem::transmute(b + RVA_WORLD_PROBE_SET_SE) };
+    let set_res: unsafe extern "win64" fn(*mut u8, *mut u8, u32, u32) =
+        unsafe { std::mem::transmute(b + RVA_WORLD_PROBE_SET_RES) };
+    let submit: unsafe extern "win64" fn(*mut u8, u64, u64, u64) -> i32 =
+        unsafe { std::mem::transmute(b + RVA_WORLD_PROBE_SUBMIT) };
+
+    unsafe {
+        // Exact `phIntersection` sentinel init verified at `0x144B9C0A7..0x144B9C0C0`:
+        // `[hit+0x00..0x20] = 0`, `[hit+0x20] = 0xFFFFFFFF_00000000`, `[hit+0x28] = 0xFFFF`.
+        std::ptr::write_unaligned(hit.0.as_mut_ptr().add(0x20) as *mut u64, 0xFFFF_FFFF_0000_0000u64);
+        std::ptr::write_unaligned(hit.0.as_mut_ptr().add(0x28) as *mut u16, 0xFFFFu16);
+
+        ctor(desc.0.as_mut_ptr());
+        let probe = get_probe(desc.0.as_mut_ptr());
+        set_se(probe, &s4, &e4);
+        set_res(probe, hit.0.as_mut_ptr(), 1, 0);
+        let hits = submit(desc.0.as_mut_ptr(), include_flags, WORLD_PROBE_TYPE_FLAGS, 0);
+        if hits == 0 {
+            return None;
+        }
+        let hx = std::ptr::read_unaligned(hit.0.as_ptr() as *const f32);
+        let hy = std::ptr::read_unaligned(hit.0.as_ptr().add(4) as *const f32);
+        let hz = std::ptr::read_unaligned(hit.0.as_ptr().add(8) as *const f32);
+        if hx.is_finite() && hy.is_finite() && hz.is_finite() {
+            Some(Vec3::new(hx, hy, hz))
+        } else {
+            None
+        }
+    }
+}
+
+/// Probes vertically downward from `(x, y, ref_standing_z + 0.30)` to `ref_standing_z - 1.75`
+/// against GTA 6's physical floor & furniture surfaces (`0x2084`, fallback `0x4`) to find the
+/// exact physical surface Z underneath the actors (floor, deck, bed mattress, couch cushion).
+pub fn probe_surface_z(x: f32, y: f32, ref_standing_z: f32) -> Option<f32> {
+    let start = Vec3::new(x, y, ref_standing_z + 0.30);
+    let end = Vec3::new(x, y, ref_standing_z - 1.75);
+    let hit = probe_world_ray(start, end, WORLD_PROBE_FLAGS_MAP_AND_PROPS)
+        .or_else(|| probe_world_ray(start, end, WORLD_PROBE_FLAGS_MAP))?;
+    // Sanity window: standing ped center is ~0.95 m above floor, so any real floor/bed surface
+    // under the ped lies within `[ref_standing_z - 1.65, ref_standing_z + 0.25]`.
+    if hit.z >= ref_standing_z - 1.65 && hit.z <= ref_standing_z + 0.25 {
+        Some(hit.z)
+    } else {
+        None
+    }
+}
+
+/// Refines a candidate scene anchor `(pos, yaw)` against GTA 6's real physics world boundaries:
+/// 1. Snaps vertical anchor height cleanly to `surface_z + 0.96` (measured by downward `WorldProbe`)
+///    so actors never sink below decks/floors when a partner is still on stairs.
+/// 2. Casts 8 radial horizontal probes at knee (`+0.35 m`) and waist (`+0.78 m`) heights against
+///    walls and furniture (`0x2084`), gently pushing the anchor away from any nearby obstacle
+///    (up to `0.65 m`, re-verified with a clear path + solid floor check so we never push off a deck
+///    or through a wall).
+pub fn adjust_anchor_for_boundaries(pos: Vec3, yaw: f32) -> Vec3 {
+    const STANDING_CENTER_ABOVE_FLOOR: f32 = 0.96;
+    const PROBE_RADIUS: f32 = 0.85;
+    const MAX_PUSH_M: f32 = 0.65;
+
+    let Some(surface_z) = probe_surface_z(pos.x, pos.y, pos.z) else {
+        return pos;
+    };
+    let mut best_x = pos.x;
+    let mut best_y = pos.y;
+    let mut best_surface_z = surface_z;
+
+    let mut push_x = 0.0f32;
+    let mut push_y = 0.0f32;
+    let mut hit_count = 0u32;
+    for k in 0..8 {
+        let ang = yaw + (k as f32) * (std::f32::consts::FRAC_PI_4);
+        let dx = ang.cos();
+        let dy = ang.sin();
+        let mut closest = PROBE_RADIUS;
+        for &h in &[0.35f32, 0.78f32] {
+            let s = Vec3::new(pos.x, pos.y, surface_z + h);
+            let e = Vec3::new(pos.x + dx * PROBE_RADIUS, pos.y + dy * PROBE_RADIUS, surface_z + h);
+            if let Some(hit) = probe_world_ray(s, e, WORLD_PROBE_FLAGS_MAP_AND_PROPS) {
+                let d = ((hit.x - pos.x).powi(2) + (hit.y - pos.y).powi(2)).sqrt();
+                if d < closest {
+                    closest = d;
+                }
+            }
+        }
+        if closest < PROBE_RADIUS {
+            hit_count += 1;
+            let pen = PROBE_RADIUS - closest;
+            push_x -= dx * pen;
+            push_y -= dy * pen;
+        }
+    }
+
+    let push_len = (push_x * push_x + push_y * push_y).sqrt();
+    if push_len > 0.04 {
+        let scale = push_len.min(MAX_PUSH_M) / push_len;
+        let cand_x = pos.x + push_x * scale;
+        let cand_y = pos.y + push_y * scale;
+        // Verify clear path to candidate AND solid same-level floor underneath candidate.
+        let path_clear = probe_world_ray(
+            Vec3::new(pos.x, pos.y, surface_z + 0.55),
+            Vec3::new(cand_x, cand_y, surface_z + 0.55),
+            WORLD_PROBE_FLAGS_MAP_AND_PROPS,
+        )
+        .is_none();
+        if path_clear {
+            if let Some(cand_surf) = probe_surface_z(cand_x, cand_y, pos.z) {
+                if (cand_surf - surface_z).abs() <= 0.35 {
+                    best_x = cand_x;
+                    best_y = cand_y;
+                    best_surface_z = cand_surf;
+                }
+            }
+        }
+    }
+
+    let out = Vec3::new(best_x, best_y, best_surface_z + STANDING_CENTER_ABOVE_FLOOR);
+    tracing::info!(
+        "intimacy[boundary]: in=({:.2},{:.2},{:.2}) surface_z={:.2}->{:.2} hits={hit_count} shift=({:+.2},{:+.2}) -> anchor=({:.2},{:.2},{:.2})",
+        pos.x,
+        pos.y,
+        pos.z,
+        surface_z,
+        best_surface_z,
+        best_x - pos.x,
+        best_y - pos.y,
+        out.x,
+        out.y,
+        out.z,
+    );
+    out
 }
 
 /// Enables or disables `ped`'s collision capsule (`SET_ENTITY_COLLISION` direct `0x1420833E0`).
@@ -2005,7 +2303,8 @@ impl PinnedPedModelReq {
 }
 
 /// Scans `model_idx`'s native look table (`0x145B56120` -> `0x141D6FCE0`) for the look entry whose
-/// `outfit_store_id` (`+0x04`) matches `want_outfit_id` (e.g. `MANDY_PIPEWORK_OUTFIT_ID = 0x181B_1544`),
+/// `outfit_store_id` (`+0x04`) or `look_id` (`+0x00`) matches `want_outfit_id` (scanning up to 512
+/// entries so large stage-dancer pools such as Malena's 168-outfit pool are covered completely),
 /// and builds its exact 12-byte `CPedCreateParams` look descriptor via `RVA_DEFAULT_LOOK` (`0x145B56080`).
 pub fn find_model_look_by_outfit(model_idx: u32, want_outfit_id: u32) -> Option<[u8; 12]> {
     let b = base();
@@ -2014,32 +2313,46 @@ pub fn find_model_look_by_outfit(model_idx: u32, want_outfit_id: u32) -> Option<
     }
     let get_entry: unsafe extern "win64" fn(u32, u32) -> usize =
         unsafe { std::mem::transmute(b + RVA_GET_MODEL_LOOK_ENTRY) };
-    let build_look: unsafe extern "win64" fn(*mut u8, u32, u32) =
-        unsafe { std::mem::transmute(b + RVA_DEFAULT_LOOK) };
 
     let mut found_idx: Option<u32> = None;
+    let mut total_entries = 0u32;
     let mut summary = String::new();
-    for idx in 0..64u32 {
+    for idx in 0..512u32 {
         let entry = unsafe { get_entry(model_idx, idx) };
         if !is_valid_ptr(entry) {
             break;
         }
+        total_entries += 1;
         let look_id = unsafe { rd::<u32>(entry) }.unwrap_or(0);
         let outfit_id = unsafe { rd::<u32>(entry + 4) }.unwrap_or(0);
-        if !summary.is_empty() {
-            summary.push_str(", ");
+        if idx < 12 {
+            if !summary.is_empty() {
+                summary.push_str(", ");
+            }
+            summary.push_str(&format!("#{idx}:look={look_id:#010x}/outfit={outfit_id:#010x}"));
         }
-        summary.push_str(&format!("#{idx}:look={look_id:#010x}/outfit={outfit_id:#010x}"));
-        if outfit_id == want_outfit_id && found_idx.is_none() {
+        if (outfit_id == want_outfit_id || look_id == want_outfit_id) && found_idx.is_none() {
             found_idx = Some(idx);
         }
     }
     tracing::info!(
-        "intimacy[look]: model_idx={model_idx} want_outfit={want_outfit_id:#010x} matched={found_idx:?} table=[{summary}]"
+        "intimacy[look]: model_idx={model_idx} want_outfit={want_outfit_id:#010x} matched={found_idx:?} total={total_entries} sample=[{summary}]"
     );
     let idx = found_idx?;
+    default_model_look(model_idx, idx)
+}
+
+/// Builds the 12-byte `CPedCreateParams` look descriptor for `look_idx` on `model_idx` via
+/// `RVA_DEFAULT_LOOK` (`0x145B56080`), returning `None` if the look ID is zero.
+pub fn default_model_look(model_idx: u32, look_idx: u32) -> Option<[u8; 12]> {
+    let b = base();
+    if b == 0 || (model_idx & NO_MODEL) == NO_MODEL {
+        return None;
+    }
+    let build_look: unsafe extern "win64" fn(*mut u8, u32, u32) =
+        unsafe { std::mem::transmute(b + RVA_DEFAULT_LOOK) };
     let mut buf = [0u8; 16];
-    unsafe { build_look(buf.as_mut_ptr(), model_idx, idx) };
+    unsafe { build_look(buf.as_mut_ptr(), model_idx, look_idx) };
     let mut out = [0u8; 12];
     out.copy_from_slice(&buf[..12]);
     let out_id = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
@@ -2059,20 +2372,31 @@ pub fn has_look_loaded(model_idx: u32, look12: &[u8; 12]) -> bool {
 
 /// Requests streaming of a single 12-byte look descriptor onto `model_idx` via `RVA_LOAD_LOOK` (`0x145BAFA20`).
 /// MUST be called from the streaming-safe main-thread tick (`hook_every_frame_stream` `0x140C4CE10`).
-pub fn request_load_look_on_stream_thread(model_idx: u32, look12: [u8; 12]) {
+/// Passes `flags = 0x22` (matching `CPedFactory::CreatePedDirect` @ `0x143B6A7BB`) and returns the
+/// resolved 12-byte look descriptor written back into `kept` by `RVA_LOAD_LOOK` plus `has_look_loaded`.
+pub fn request_load_look_on_stream_thread(model_idx: u32, look12: [u8; 12]) -> ([u8; 12], bool) {
     let b = base();
     if b == 0 || (model_idx & NO_MODEL) == NO_MODEL {
-        return;
+        return (look12, false);
     }
+    let orig_id = u32::from_le_bytes([look12[0], look12[1], look12[2], look12[3]]);
     let mut look16 = [0u8; 16];
     look16[..12].copy_from_slice(&look12);
     let kept: &'static mut [u8; 16] = Box::leak(Box::new(look16));
     let out: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
-    let load_look: unsafe extern "win64" fn(*mut u8, u32, *const u8, u8) =
+    let load_look: unsafe extern "win64" fn(*mut u8, u32, *mut u8, u8) =
         unsafe { std::mem::transmute(b + RVA_LOAD_LOOK) };
-    unsafe { load_look(out.as_mut_ptr(), model_idx, kept.as_ptr(), 1) };
-    let look_id = u32::from_le_bytes([look12[0], look12[1], look12[2], look12[3]]);
-    tracing::info!("intimacy[look]: requested stream of look={look_id:#010x} onto model_idx={model_idx}");
+    unsafe { load_look(out.as_mut_ptr(), model_idx, kept.as_mut_ptr(), 0x22) };
+    let mut resolved = [0u8; 12];
+    resolved.copy_from_slice(&kept[..12]);
+    let res_id = u32::from_le_bytes([resolved[0], resolved[1], resolved[2], resolved[3]]);
+    let final_look = if res_id != 0 { resolved } else { look12 };
+    let out_handle = u16::from_le_bytes([out[0], out[1]]) & 0x3FFF;
+    let loaded = has_look_loaded(model_idx, &final_look);
+    tracing::info!(
+        "intimacy[look]: streamed look orig={orig_id:#010x} -> resolved={res_id:#010x} onto model_idx={model_idx} (handle={out_handle:#x}, loaded={loaded})"
+    );
+    (final_look, loaded)
 }
 
 /// Attaches (if absent) GTA 6's native `CEntityPromptNameComponent` (ECS slot `0x6a`) onto `ped` and writes
@@ -2672,4 +2996,181 @@ pub unsafe fn remove_native_blip_locked(blip_id: i32) {
         let destroy: unsafe extern "win64" fn(usize, i32, u8) = std::mem::transmute(b + RVA_BLIP_DESTROY);
         destroy(mgr, blip_id, 0);
     }
+}
+
+// ============================================================================
+// Real GTA 6 Player Cash Inspection & Deduction (`CInventory::RemoveItemAutoResolve`)
+// ============================================================================
+
+/// Snapshot of the local player's real spendable GTA 6 Green Wallet cash (`0x96F2_DE61`) and total cash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveCashSnapshot {
+    pub total: i64,
+    pub is_sp_inv: bool,
+    pub sp_96f2: i64,
+}
+
+/// Outcome of requesting a real GTA 6 `CInventory::RemoveItemAutoResolve` cash spend.
+#[derive(Clone, Copy, Debug)]
+pub struct CashDeductResult {
+    pub before: LiveCashSnapshot,
+    pub after_immediate: LiveCashSnapshot,
+    pub requested_usd: u32,
+    pub deducted_usd: i64,
+    pub op_id: u32,
+}
+
+/// Computes the exact dollar amount to remove from the player's wallet, clamping cleanly to available
+/// spendable Green Wallet cash so the wallet never goes negative.
+#[inline]
+pub fn compute_cash_deduction(rate_usd: u32, wallet_cash: i64) -> i64 {
+    if rate_usd == 0 || wallet_cash <= 0 {
+        0
+    } else {
+        (rate_usd as i64).min(wallet_cash)
+    }
+}
+
+unsafe fn get_ped_or_local_inventory_locked(ped: usize) -> Option<usize> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ped) {
+        return None;
+    }
+    let handle = unsafe { rd::<u32>(ped + ENT_HANDLE_OFF)? };
+    let get_ped_inv: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_PED_INVENTORY) };
+    let mut inv = unsafe { get_ped_inv(handle) };
+    if !is_valid_ptr(inv) {
+        let get_local_inv: unsafe extern "win64" fn() -> usize =
+            unsafe { std::mem::transmute(b + RVA_GET_LOCAL_INVENTORY) };
+        inv = unsafe { get_local_inv() };
+    }
+    is_valid_ptr(inv).then_some(inv)
+}
+
+unsafe fn item_def_mgr_find_locked(item_hash: u32) -> Option<usize> {
+    let b = base();
+    if b == 0 || item_hash == 0 {
+        return None;
+    }
+    let db = unsafe { rd::<usize>(b + RVA_ITEM_DEF_DB_PTR)? };
+    if !is_valid_ptr(db) {
+        return None;
+    }
+    let find_fn: unsafe extern "win64" fn(usize, u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_ITEM_DEF_MGR_FIND) };
+    let def = unsafe { find_fn(db, item_hash) };
+    is_valid_ptr(def).then_some(def)
+}
+
+/// Reads the local player's real spendable GTA 6 cash balances (`0x00B7_CA30`, `0x00B7_CB20`,
+/// `0x00B1_EF00`). Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn snapshot_player_cash_locked() -> Option<LiveCashSnapshot> {
+    let b = base();
+    if b == 0 {
+        return None;
+    }
+    let inv = local_player_ped()
+        .and_then(|ped| unsafe { get_ped_or_local_inventory_locked(ped) })
+        .or_else(|| {
+            let get_inv: unsafe extern "win64" fn() -> usize =
+                unsafe { std::mem::transmute(b + RVA_GET_LOCAL_INVENTORY) };
+            let p = unsafe { get_inv() };
+            is_valid_ptr(p).then_some(p)
+        })?;
+    let get_total: unsafe extern "win64" fn() -> i64 =
+        unsafe { std::mem::transmute(b + RVA_GET_TOTAL_CASH) };
+    let is_sp_fn: unsafe extern "win64" fn(usize) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_IS_SP_CURRENCY_INV) };
+    let get_bal: unsafe extern "win64" fn(usize, u32, u32) -> i64 =
+        unsafe { std::mem::transmute(b + RVA_GET_CURRENCY_BALANCE) };
+    Some(LiveCashSnapshot {
+        total: unsafe { get_total() },
+        is_sp_inv: unsafe { is_sp_fn(inv) } != 0,
+        sp_96f2: unsafe { get_bal(inv, HASH_CURRENCY_CAT, HASH_SP_CASH_96F2) },
+    })
+}
+
+/// Fires GTA 6's native HUD cash refresh (`0x05B7_6B10` + `0x05A8_20C0`) so the top-right cash
+/// counter reflects the updated wallet balance immediately. Script thread only.
+pub unsafe fn refresh_native_hud_cash_locked() {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let refresh_all: unsafe extern "win64" fn() =
+        unsafe { std::mem::transmute(b + RVA_HUD_REFRESH_ALL_CASH) };
+    unsafe { refresh_all() };
+    if let Some(inv) = local_player_ped().and_then(|ped| unsafe { get_ped_or_local_inventory_locked(ped) }) {
+        let sync_hud: unsafe extern "win64" fn(usize) =
+            unsafe { std::mem::transmute(b + RVA_HUD_SYNC_CASH) };
+        unsafe { sync_hud(inv) };
+    }
+}
+
+/// Removes up to `amount_usd` of real spendable cash from Jason's GTA 6 Green Wallet (`0x96F2_DE61`)
+/// via Rockstar's native `CInventory::RemoveItemAutoResolve` (`0x02EC_18F0`), clamping cleanly to
+/// available wallet cash and refreshing the native HUD.
+/// Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn remove_player_cash_locked(amount_usd: u32) -> Option<CashDeductResult> {
+    let b = base();
+    if b == 0 || amount_usd == 0 {
+        return None;
+    }
+    let ped = local_player_ped()?;
+    let before = unsafe { snapshot_player_cash_locked()? };
+    let deduct = compute_cash_deduction(amount_usd, before.sp_96f2);
+    if deduct <= 0 {
+        tracing::info!(
+            "intimacy[cash]: skipping deduction of ${amount_usd} — Wallet_96F2DE61=${} (total=${}, is_sp={})",
+            before.sp_96f2,
+            before.total,
+            before.is_sp_inv
+        );
+        return Some(CashDeductResult {
+            before,
+            after_immediate: before,
+            requested_usd: amount_usd,
+            deducted_usd: 0,
+            op_id: 0,
+        });
+    }
+    let Some(_) = (unsafe { item_def_mgr_find_locked(HASH_CURRENCY_CAT) }) else {
+        tracing::warn!("intimacy[cash]: g_ItemDefDB lookup failed for HASH_CURRENCY_CAT (0x{HASH_CURRENCY_CAT:08X})");
+        return None;
+    };
+    let inv = unsafe { get_ped_or_local_inventory_locked(ped)? };
+    let mut out_op_id: u32 = 0;
+    let flag: u8 = 0;
+    let remove_auto: unsafe extern "win64" fn(usize, *mut u32, u32, i64, u32, u32, *const u8, u32) =
+        unsafe { std::mem::transmute(b + RVA_INV_REMOVE_ITEM_AUTO) };
+    unsafe {
+        remove_auto(
+            inv,
+            &mut out_op_id,
+            HASH_CURRENCY_CAT,
+            deduct,
+            INV_REMOVE_CONTAINER_FILTER,
+            INV_REMOVE_REASON_SPEND,
+            &flag,
+            0,
+        );
+        refresh_native_hud_cash_locked();
+    }
+    let after_immediate = unsafe { snapshot_player_cash_locked() }.unwrap_or(before);
+    tracing::info!(
+        "intimacy[cash]: RemoveItemAutoResolve(0x02EC_18F0) inv={inv:#x} req=${amount_usd} deduct=${deduct} op_id=0x{out_op_id:08X} Wallet {} -> {} total {} -> {} is_sp={}",
+        before.sp_96f2,
+        after_immediate.sp_96f2,
+        before.total,
+        after_immediate.total,
+        before.is_sp_inv,
+    );
+    Some(CashDeductResult {
+        before,
+        after_immediate,
+        requested_usd: amount_usd,
+        deducted_usd: deduct,
+        op_id: out_op_id,
+    })
 }

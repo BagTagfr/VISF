@@ -102,6 +102,8 @@ static SKIP_EVENTS_STAGE: AtomicU64 = AtomicU64::new(0);
 static SKIP_ENTITY_STAGE: AtomicU64 = AtomicU64::new(0);
 static SKIP_AI_TASKS: AtomicU64 = AtomicU64::new(0);
 static SKIP_ANIM_DIR_MOTION: AtomicU64 = AtomicU64::new(0);
+static SECMO_COLLIDERS_CLEARED: AtomicU64 = AtomicU64::new(0);
+static SECMO_COLLIDER_LOG_BUDGET: AtomicU64 = AtomicU64::new(6);
 
 /// Live `CPed*` pointers whose `aiTaskTree::UpdateTask` is frozen (`FSM_Continue`) while the
 /// Pipework choice modal is open or an intimacy scene is running (never deletes/aborts tasks).
@@ -166,6 +168,10 @@ fn is_engine_paused() -> bool {
 pub fn set_frozen_task_peds(a0: usize, a1: usize) {
     FROZEN_TASK_PEDS[0].store(a0, Ordering::Release);
     FROZEN_TASK_PEDS[1].store(a1, Ordering::Release);
+    if a0 != 0 || a1 != 0 {
+        SECMO_COLLIDERS_CLEARED.store(0, Ordering::Relaxed);
+        SECMO_COLLIDER_LOG_BUDGET.store(6, Ordering::Relaxed);
+    }
 }
 
 /// Clears one actor ped from `FROZEN_TASK_PEDS` when unlocked (or despawned).
@@ -679,24 +685,80 @@ pub extern "win64" fn hook_ai_task_update(tree: usize, task: usize, dt: f32) -> 
     }
 }
 
-/// Detour of `fwAnimDirector::UpdateMotionTree(fwAnimDirector*, f32 dt, void*)` (`0x144EECDC0`).
+/// Mirrors Rockstar's own SecMo-disabled clear path (`0x144EECDEC..0x144EECE28` -> `0x14007A7D0`):
+/// looks up `CAnimDirectorComponentSecMo` via `[base + RVA_SECMO_COMP_TYPE]` and zeroes
+/// `[secmo + 0xC4] = 0` (`m_ColliderCount`). Without this, skipping `0x144EECDC0` leaves the
+/// actor's standing-pose body OBB/capsule colliders frozen in `[secmo + 0xC8]`, which `0x1403B0D70`
+/// uploads to GPU buffer `t20` and `smh_pose_0:CS_UpdatePosePosition` pushes kneeling/lying hair
+/// outward against (causing flat cuts and crown ridges).
+unsafe fn clear_stale_secmo_colliders(anim_dir: usize, ent: usize) {
+    let b = base();
+    if b == 0 || !is_valid_ptr(anim_dir) {
+        return;
+    }
+    let Some(comp_type) = (unsafe { rd::<u8>(b + crate::rva::RVA_SECMO_COMP_TYPE) }) else {
+        return;
+    };
+    if comp_type >= 22 {
+        return;
+    }
+    let slot_base = (comp_type as usize) * 6;
+    let mut slot: u8 = 0x1E;
+    for k in 0..6 {
+        let s = unsafe { rd::<u8>(anim_dir + 0x18 + slot_base + k) }.unwrap_or(0x1E);
+        if s < 0x1E {
+            slot = s;
+            break;
+        }
+    }
+    if slot >= 0x1E {
+        return;
+    }
+    let secmo = unsafe { rd::<usize>(anim_dir + 0xA0 + (slot as usize) * 8) }.unwrap_or(0);
+    if !is_valid_ptr(secmo) {
+        return;
+    }
+    let prev_cnt = unsafe { rd::<u32>(secmo + 0xC4) }.unwrap_or(0);
+    if prev_cnt != 0 {
+        unsafe { ((secmo + 0xC4) as *mut u32).write_unaligned(0) };
+        SECMO_COLLIDERS_CLEARED.fetch_add(1, Ordering::Relaxed);
+        if SECMO_COLLIDER_LOG_BUDGET
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            tracing::info!(
+                "intimacy[secmo_col] cleared stale body colliders on ped={ent:#x} secmo={secmo:#x} (count {prev_cnt} -> 0)"
+            );
+        }
+    }
+}
+
+pub fn secmo_colliders_cleared_count() -> u64 {
+    SECMO_COLLIDERS_CLEARED.load(Ordering::Relaxed)
+}
+
+/// Detour of `fwAnimDirector::UpdateSecondaryMotion(fwAnimDirector*, f32 dt, void*)` (`0x144EECDC0`).
 /// Runs right AFTER `crSkeleton::PoseAndUpdateFused` (`0x142BB4564`). Skipping for `FROZEN_TASK_PEDS`
 /// AND nearby Pipework block entities (Bert, truck, props) while `is_engine_paused()` freezes both
 /// Mandy's cigar-box clip and Bert's outside sequence in place while still letting our pose driver
-/// run at full FPS.
+/// run at full FPS. For our two active scene actors (`p0`/`p1`), zeroes `[secmo + 0xC4] = 0` per
+/// `0x14007A7D0` so frozen standing colliders never deform kneeling/lying strand hair.
 pub extern "win64" fn hook_anim_dir_update_motion(anim_dir: usize, dt: f32, arg2: usize) {
     if is_valid_ptr(anim_dir) {
         let ent = unsafe { rd::<usize>(anim_dir) }.unwrap_or(0);
         if ent != 0 {
             let p0 = FROZEN_TASK_PEDS[0].load(Ordering::Acquire);
             let p1 = FROZEN_TASK_PEDS[1].load(Ordering::Acquire);
-            let should_freeze = ent == p0
-                || ent == p1
+            let is_scene_actor = ent == p0 || ent == p1;
+            let should_freeze = is_scene_actor
                 || (is_engine_paused()
                     && is_valid_ptr(ent)
                     && matches!(unsafe { rd::<u8>(ent + ENT_KIND_OFF) }, Some(2 | 3 | 4))
                     && entity_world_pos(ent).is_some_and(is_in_mandy_block));
             if should_freeze {
+                if is_scene_actor {
+                    unsafe { clear_stale_secmo_colliders(anim_dir, ent) };
+                }
                 SKIP_ANIM_DIR_MOTION.fetch_add(1, Ordering::Relaxed);
                 return;
             }

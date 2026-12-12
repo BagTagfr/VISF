@@ -18,16 +18,16 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::math::{Vec3, unpack_world_pos};
 use crate::pack::StripLevel;
 use crate::rva::{
     RVA_COMP_MUL, RVA_COMP_POOL, RVA_COMP_TABLE, RVA_LOCK, RVA_NATIVES_LOCK, RVA_PED_COMP_IS_REQ_MODE, RVA_PED_POOL,
     RVA_UNLOCK, base, dismiss_modal_dialog_locked, entity_world_pos, for_each_live_object, freeze_entity_locked,
-    is_mandy_ped, is_object_live, is_ped_live, is_valid_ptr, item_def_exists, post_feed_toast_locked,
-    post_modal_dialog_locked, preload_mandy_nude_files, rd, set_entity_collision_locked, set_entity_coords_locked,
-    set_object_visible_locked,
+    is_mandy_ped, is_object_live, is_ped_live, is_valid_ptr, item_def_exists, ped_model_number,
+    post_feed_toast_locked, post_modal_dialog_locked, preload_mandy_nude_files, rd, set_entity_collision_locked,
+    set_entity_coords_locked, set_object_visible_locked,
 };
 
 // Verified atomic clothing-request RVAs (1.0.2.1, exact sequence of `0x143850c10`:
@@ -59,9 +59,15 @@ pub static ORIG_PED_SET_MATRIX: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_ENTITY_SET_POSITION: AtomicUsize = AtomicUsize::new(0);
 static HAS_WORK: AtomicBool = AtomicBool::new(false);
 static PRELOAD_PED: AtomicUsize = AtomicUsize::new(0);
-static LAST_PRELOADED_PED: AtomicUsize = AtomicUsize::new(0);
+/// Tracks the last `model_number` (NOT raw `CPed*` pointer!) whose nude packs were preloaded,
+/// so `CPedPool` slot reuse across different escorts (e.g. Pricilla `3918` -> MonaLi$a `3876`)
+/// NEVER skips preloading the new escort's nude drawables/textures.
+static LAST_PRELOADED_MODEL_NUM: AtomicU32 = AtomicU32::new(u32::MAX);
 static PRELOAD_LOOK_PENDING: AtomicBool = AtomicBool::new(false);
 static PRELOAD_LOOK: Mutex<Option<(u32, [u8; 12])>> = Mutex::new(None);
+/// Completed result `(model_idx, resolved_look12, has_loaded)` written by `hook_every_frame_stream`
+/// right after `RVA_LOAD_LOOK(..., 0x22)` finishes synchronously on the main thread.
+static PRELOAD_LOOK_DONE: Mutex<Option<(u32, [u8; 12], bool)>> = Mutex::new(None);
 static LAST_STEP_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_KEEP_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_LOCK_KEEP_MS: AtomicU64 = AtomicU64::new(0);
@@ -153,11 +159,112 @@ pub struct Piece {
     pub slot: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FemaleNudeProfile {
+    pub nipples: u32,
+    pub areolas: u32,
+    pub stage_skin: u32,
+    pub genitals: u32,
+    pub genitals_variant: u32,
+    pub pubic_hair: u32,
+    pub is_mandy: bool,
+}
+
+impl FemaleNudeProfile {
+    pub const fn mandy() -> Self {
+        Self {
+            nipples: ITEM_MANDY_NIPPLES,
+            areolas: 0,
+            stage_skin: 0,
+            genitals: ITEM_MANDY_GENITALS,
+            genitals_variant: BASE_VARIANT,
+            pubic_hair: 0,
+            is_mandy: true,
+        }
+    }
+
+    pub const fn lucia_default() -> Self {
+        Self {
+            nipples: ITEM_FR1_NIPPLES,
+            areolas: 0,
+            stage_skin: 0,
+            genitals: ITEM_FR1_GENITALS,
+            genitals_variant: BASE_VARIANT,
+            pubic_hair: ITEM_FR1_PUBIC_HAIR,
+            is_mandy: false,
+        }
+    }
+
+    pub const fn stripper(nipples: u32, areolas: u32, stage_skin: u32, genitals: u32) -> Self {
+        // Verified against `packs.rpf@123e010`, `@42a1010`, and `@63b7010`:
+        // - `@123e010` nude looks wear `v2` (`0x9D90_363B`) for Light Cau (`0x1ee1_efb2`), Deep Brown
+        //   (`0xcda1_a082`), and Fair Asian (`0xf4e0_c036`), and `v4` (`0xC152_FDC0`) for Olive Latina
+        //   (`0x2b55_a578`, whose `Base` variant is empty/wrong skin tone in `@123e010`).
+        // - `@42a1010` (`0x0d0f_4c0d`) and `@63b7010` (`0x5ba5_864b`) wear `Base` (`0x44E2_1C90`).
+        let genitals_variant = match genitals {
+            ITEM_GENITALS_OLIVE_LATINA => GENITAL_VARIANT_V4,
+            ITEM_GENITALS_LIGHT_CAU | ITEM_GENITALS_DEEP_BROWN | ITEM_GENITALS_FAIR_ASIAN => GENITAL_VARIANT_V2,
+            _ => BASE_VARIANT,
+        };
+        Self {
+            nipples,
+            areolas,
+            stage_skin,
+            genitals,
+            genitals_variant,
+            pubic_hair: 0,
+            is_mandy: false,
+        }
+    }
+}
+
+static PED_NUDE_PROFILES: Mutex<Vec<(usize, FemaleNudeProfile)>> = Mutex::new(Vec::new());
+
+/// Registers an explicit skin-tone-matched `FemaleNudeProfile` for a spawned companion ped.
+pub fn register_ped_nude_profile(ped: usize, profile: FemaleNudeProfile) {
+    if ped == 0 {
+        return;
+    }
+    if let Ok(mut list) = PED_NUDE_PROFILES.lock() {
+        if let Some(entry) = list.iter_mut().find(|(p, _)| *p == ped) {
+            entry.1 = profile;
+        } else {
+            if list.len() >= 16 {
+                list.remove(0);
+            }
+            list.push((ped, profile));
+        }
+    }
+}
+
+/// Removes any registered `FemaleNudeProfile` when a companion ped is cleaned up.
+pub fn clear_ped_nude_profile(ped: usize) {
+    if ped == 0 {
+        return;
+    }
+    if let Ok(mut list) = PED_NUDE_PROFILES.lock() {
+        list.retain(|(p, _)| *p != ped);
+    }
+}
+
+fn resolve_female_profile(ped: usize) -> FemaleNudeProfile {
+    if let Ok(list) = PED_NUDE_PROFILES.lock() {
+        if let Some(&(_, prof)) = list.iter().find(|(p, _)| *p == ped) {
+            return prof;
+        }
+    }
+    if is_mandy_ped(ped) {
+        FemaleNudeProfile::mandy()
+    } else {
+        FemaleNudeProfile::lucia_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ActiveTarget {
     ped: usize,
     is_female: bool,
-    is_mandy: bool,
+    profile: FemaleNudeProfile,
     level: StripLevel,
     nude_retries: u8,
 }
@@ -199,7 +306,13 @@ const FULL_EXTRA_SLOTS: &[u32] = &[
 /// diffuse `27d85c83d55837f1`) so the 3D nipple tip matches Mandy's `bodyuppers` skin and the patched
 /// areola texture seamlessly (avoiding Vicki's pale `0xC4F3_ABEA` nipple cap mismatch).
 const BASE_VARIANT: u32 = 0x44E2_1C90;
+/// Verified `@123e010` nude look genital variants (`joaat("v2")` / `joaat("v4")`,
+/// drawables `bodygenitalsgen_fr1_008_regular_ws00_full_alt_00` / `_alt_02`, normal `h3=0x5091e86de6196bc3`).
+const GENITAL_VARIANT_V2: u32 = 0x9D90_363B;
+const GENITAL_VARIANT_V4: u32 = 0xC152_FDC0;
 const SLOT_BODYNIPPLES: u32 = 0x560B_FB65;
+const SLOT_AREOLAS: u32 = 0x0458_B227;
+const SLOT_VICKI_STAGE_SKIN: u32 = 0x8F42_DC14;
 const SLOT_FEMALE_GENITALS: u32 = 0xC8BC_4E01;
 const SLOT_BODYHAIR_GENITALS: u32 = 0xA228_CC57;
 const SLOT_MALE_GENITALS: u32 = 0x2A7A_13A4;
@@ -207,13 +320,33 @@ const SLOT_MALE_GENITALS: u32 = 0x2A7A_13A4;
 /// Mandy-tone-group `fr1` nipples (`packs.rpf@3a60010`, parent = shared fr1 nipples `0x74e793f4`,
 /// diffuse `27d85c83d55837f1`, exact match to Mandy's own `bodyuppers` & `Mandy-Areola-Patcher`).
 const ITEM_MANDY_NIPPLES: u32 = 0x768F_20FB;
+const ITEM_VICKI_AREOLAS: u32 = 0xB6EB_5CA8;
 const ITEM_FR1_NIPPLES: u32 = 0xC4A5_0FF5;
 /// Lucia's `fr1` female genitals (`packs.rpf@63b7010`, lower diffuse `0x684784bdaaf9dd3c`, exact match to Lucia's `bodylowers`).
 const ITEM_FR1_GENITALS: u32 = 0x5BA5_864B;
 /// Mandy-tone-group `fr1` female genitals (`packs.rpf@3a60010`, parent `0x7f6c_d8ad` -> `bodygenitalsgen_fr1_008_regular_ws00_full`,
 /// lower diffuse `0x02c1b0930d8c1f3f`, byte-for-byte identical to Mandy's own `bodylowers` `0x2d33_8191`).
 const ITEM_MANDY_GENITALS: u32 = 0x1EE1_EFB2;
+/// Additional verified `fr1` skin-tone-matched `FEM_GENITALS` pieces from `packs.rpf@123e010` & `@42a1010`:
+pub const ITEM_GENITALS_LIGHT_CAU: u32 = 0x1EE1_EFB2;
+pub const ITEM_GENITALS_VICKI_TAN: u32 = 0x0D0F_4C0D;
+pub const ITEM_GENITALS_DEEP_BROWN: u32 = 0xCDA1_A082;
+pub const ITEM_GENITALS_OLIVE_LATINA: u32 = 0x2B55_A578;
+pub const ITEM_GENITALS_FAIR_ASIAN: u32 = 0xF4E0_C036;
 const ITEM_FR1_PUBIC_HAIR: u32 = 0x1058_A252;
+
+#[inline]
+fn is_non_protag_genitals_item(item: u32) -> bool {
+    matches!(
+        item,
+        ITEM_GENITALS_LIGHT_CAU
+            | ITEM_GENITALS_VICKI_TAN
+            | ITEM_GENITALS_DEEP_BROWN
+            | ITEM_GENITALS_OLIVE_LATINA
+            | ITEM_GENITALS_FAIR_ASIAN
+            | 0xD292_A2E0
+    )
+}
 
 /// Mandy's exact bikini pieces (`wardrobe.rs` / `packs.rpf@387e010`, variant `BASE_VARIANT`):
 /// Bikini Top (`0x662d_9bf7`, `SLOT_BRAS`) + Bikini Bottom (`0x191c_995c`, `SLOT_UNDIES`).
@@ -325,14 +458,17 @@ pub fn worn_pieces(ped: usize) -> Vec<Piece> {
     out
 }
 
-fn piece_should_strip(p: Piece, level: StripLevel) -> bool {
+fn piece_should_strip_for(p: Piece, level: StripLevel, is_mandy: bool) -> bool {
     match level {
         StripLevel::None => false,
         StripLevel::BottomsOnly => BOTTOMS_ONLY_SLOTS.contains(&p.slot),
         StripLevel::Bikini => {
-            // Keep Mandy's exact bikini top & bikini bottom; strip all outerwear, shorts, shoes,
-            // floating watches/necklaces, and any non-bikini bra/underwear pieces.
-            if p.item == ITEM_MANDY_BIKINI_TOP || p.item == ITEM_MANDY_BIKINI_BOTTOM {
+            if !is_mandy {
+                // Non-Mandy escorts/strippers already wear their own stage lingerie/bikini/heels:
+                // keep their outfit intact while Jason strips completely.
+                false
+            } else if p.item == ITEM_MANDY_BIKINI_TOP || p.item == ITEM_MANDY_BIKINI_BOTTOM {
+                // Keep Mandy's exact bikini top & bikini bottom; strip outerwear, shorts, shoes, accessories.
                 false
             } else {
                 TOP_SLOTS.contains(&p.slot) || FULL_EXTRA_SLOTS.contains(&p.slot)
@@ -343,62 +479,97 @@ fn piece_should_strip(p: Piece, level: StripLevel) -> bool {
     }
 }
 
-fn required_female_pieces(is_mandy: bool, level: StripLevel) -> Vec<Piece> {
+fn piece_should_strip(p: Piece, level: StripLevel) -> bool {
+    piece_should_strip_for(p, level, true)
+}
+
+fn required_female_pieces(profile: FemaleNudeProfile, cur_worn: &[Piece], level: StripLevel) -> Vec<Piece> {
     let mut need = Vec::new();
     let add_chest = |out: &mut Vec<Piece>| {
-        if is_mandy {
-            out.push(Piece { item: ITEM_MANDY_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
+        if profile.is_mandy {
+            if profile.nipples != 0 {
+                out.push(Piece { item: profile.nipples, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
+            }
+            if profile.areolas != 0 {
+                out.push(Piece { item: profile.areolas, variant: BASE_VARIANT, slot: SLOT_AREOLAS });
+            }
+            if profile.stage_skin != 0 {
+                out.push(Piece { item: profile.stage_skin, variant: BASE_VARIANT, slot: SLOT_VICKI_STAGE_SKIN });
+            }
         } else {
-            out.push(Piece { item: ITEM_FR1_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
+            // Preserve built-in stage nipples/areolas if the stripper ped already wears them;
+            // otherwise add her exact skin-tone-matched pieces.
+            if profile.nipples != 0 && !cur_worn.iter().any(|w| w.slot == SLOT_BODYNIPPLES) {
+                out.push(Piece { item: profile.nipples, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
+            }
+            if profile.areolas != 0 && !cur_worn.iter().any(|w| w.slot == SLOT_AREOLAS) {
+                out.push(Piece { item: profile.areolas, variant: BASE_VARIANT, slot: SLOT_AREOLAS });
+            }
+            if profile.stage_skin != 0 && !cur_worn.iter().any(|w| w.item == profile.stage_skin) {
+                out.push(Piece { item: profile.stage_skin, variant: BASE_VARIANT, slot: SLOT_VICKI_STAGE_SKIN });
+            }
         }
     };
-    let female_genitals_item = if is_mandy { ITEM_MANDY_GENITALS } else { ITEM_FR1_GENITALS };
+    let add_genitals = |out: &mut Vec<Piece>| {
+        if profile.genitals != 0 && !cur_worn.iter().any(|w| w.slot == SLOT_FEMALE_GENITALS) {
+            let var = if profile.genitals_variant != 0 { profile.genitals_variant } else { BASE_VARIANT };
+            out.push(Piece { item: profile.genitals, variant: var, slot: SLOT_FEMALE_GENITALS });
+        }
+        if profile.pubic_hair != 0 {
+            out.push(Piece { item: profile.pubic_hair, variant: BASE_VARIANT, slot: SLOT_BODYHAIR_GENITALS });
+        }
+    };
     match level {
         StripLevel::None => {}
         StripLevel::Bikini => {
-            need.push(Piece { item: ITEM_MANDY_BIKINI_TOP, variant: BASE_VARIANT, slot: SLOT_BRAS });
-            need.push(Piece { item: ITEM_MANDY_BIKINI_BOTTOM, variant: BASE_VARIANT, slot: SLOT_UNDIES });
+            if profile.is_mandy {
+                need.push(Piece { item: ITEM_MANDY_BIKINI_TOP, variant: BASE_VARIANT, slot: SLOT_BRAS });
+                need.push(Piece { item: ITEM_MANDY_BIKINI_BOTTOM, variant: BASE_VARIANT, slot: SLOT_UNDIES });
+            }
         }
         StripLevel::BottomsOnly => {
-            need.push(Piece { item: female_genitals_item, variant: BASE_VARIANT, slot: SLOT_FEMALE_GENITALS });
-            if !is_mandy {
-                need.push(Piece { item: ITEM_FR1_PUBIC_HAIR, variant: BASE_VARIANT, slot: SLOT_BODYHAIR_GENITALS });
-            }
+            add_genitals(&mut need);
         }
         StripLevel::Top => {
             add_chest(&mut need);
         }
         StripLevel::Full => {
             add_chest(&mut need);
-            need.push(Piece { item: female_genitals_item, variant: BASE_VARIANT, slot: SLOT_FEMALE_GENITALS });
-            // Omit Lucia's dark brown curly pubic hair (`0x1058_a252`) on blonde Mandy so it doesn't
-            // create a dark misplaced vertical patch between her thighs in spread positions.
-            if !is_mandy {
-                need.push(Piece { item: ITEM_FR1_PUBIC_HAIR, variant: BASE_VARIANT, slot: SLOT_BODYHAIR_GENITALS });
-            }
+            add_genitals(&mut need);
         }
     }
     need
 }
 
 /// Queues stripping `ped` down to `level`, recording every removed piece for clean exit restoration,
-/// and for female NPCs adding either Mandy's Bikini (`StripLevel::Bikini`) or tone-matched nipples +
-/// shared `fr1` female genitals (`StripLevel::Top` / `StripLevel::Full`) with `BASE_VARIANT` (`0x44e2_1c90`).
+/// and for female NPCs adding either Mandy's Bikini (`StripLevel::Bikini`) or skin-tone-matched
+/// nipples/areolas + `fr1` female genitals (`StripLevel::Top` / `StripLevel::Full`) with `BASE_VARIANT`.
 pub fn request_strip(ped: usize, level: StripLevel, is_female: bool) {
     if level == StripLevel::None || !is_ped_live(ped) {
         return;
     }
-    let is_mandy = is_mandy_ped(ped);
-    if is_female && LAST_PRELOADED_PED.load(Ordering::Relaxed) != ped {
-        PRELOAD_PED.store(ped, Ordering::Release);
+    let profile = if is_female {
+        resolve_female_profile(ped)
+    } else {
+        FemaleNudeProfile::lucia_default()
+    };
+    if is_female {
+        let cur_model = ped_model_number(ped).unwrap_or(u32::MAX);
+        if cur_model == u32::MAX || LAST_PRELOADED_MODEL_NUM.load(Ordering::Relaxed) != cur_model {
+            PRELOAD_PED.store(ped, Ordering::Release);
+        }
     }
 
     let pieces = worn_pieces(ped);
-    let to_remove: Vec<Piece> = pieces.iter().copied().filter(|&p| piece_should_strip(p, level)).collect();
+    let to_remove: Vec<Piece> = pieces
+        .iter()
+        .copied()
+        .filter(|&p| piece_should_strip_for(p, level, profile.is_mandy))
+        .collect();
 
     let mut to_add = Vec::new();
     if is_female {
-        for np in required_female_pieces(is_mandy, level) {
+        for np in required_female_pieces(profile, &pieces, level) {
             if !pieces.iter().any(|w| w.item == np.item) && item_def_exists(np.item) {
                 to_add.push(np);
             }
@@ -411,10 +582,10 @@ pub fn request_strip(ped: usize, level: StripLevel, is_female: bool) {
     if let Some(t) = st.targets.iter_mut().find(|t| t.ped == ped) {
         t.level = level;
         t.is_female = is_female;
-        t.is_mandy = is_mandy;
+        t.profile = profile;
         t.nude_retries = 0;
     } else {
-        st.targets.push(ActiveTarget { ped, is_female, is_mandy, level, nude_retries: 0 });
+        st.targets.push(ActiveTarget { ped, is_female, profile, level, nude_retries: 0 });
     }
 
     let mut steps: Vec<(u32, u32, bool)> = Vec::new();
@@ -465,10 +636,26 @@ pub fn request_strip(ped: usize, level: StripLevel, is_female: bool) {
 
 /// Queues preloading a specific 12-byte look descriptor on the streaming-safe main-thread tick (`0x140C4CE10`).
 pub fn request_preload_look(model_idx: u32, look12: [u8; 12]) {
+    if let Ok(mut done) = PRELOAD_LOOK_DONE.lock() {
+        *done = None;
+    }
     if let Ok(mut slot) = PRELOAD_LOOK.lock() {
         *slot = Some((model_idx, look12));
         PRELOAD_LOOK_PENDING.store(true, Ordering::Release);
     }
+}
+
+/// Consumes the completed `(resolved_look12, has_loaded)` result once `hook_every_frame_stream`
+/// finishes streaming `model_idx`'s look on the main thread.
+pub fn take_preloaded_look(model_idx: u32) -> Option<([u8; 12], bool)> {
+    let mut done = PRELOAD_LOOK_DONE.lock().ok()?;
+    if let Some((m, look, loaded)) = *done {
+        if m == model_idx {
+            *done = None;
+            return Some((look, loaded));
+        }
+    }
+    None
 }
 
 /// Queues preloading Mandy's chest/nude clothing packs on the streaming-safe main-thread tick (`0x140C4CE10`).
@@ -818,7 +1005,7 @@ unsafe fn put_pieces_atomic_locked(ped: usize, steps: &[(u32, u32, bool)]) -> Re
         }
         for &(item, variant, add) in steps {
             if add {
-                if item == ITEM_MANDY_GENITALS {
+                if is_non_protag_genitals_item(item) {
                     whitelist_nude_token_locked(b, item, variant);
                 }
                 let pair = [item, variant];
@@ -890,23 +1077,29 @@ pub fn log_worn_summary(label: &str, ped: usize) {
     let list = worn_pieces(ped);
     let has_nip = list.iter().any(|p| p.slot == SLOT_BODYNIPPLES);
     let nip_item = list.iter().find(|p| p.slot == SLOT_BODYNIPPLES).map(|p| p.item).unwrap_or(0);
+    let has_areola = list.iter().any(|p| p.slot == SLOT_AREOLAS);
     let has_fgen = list.iter().any(|p| p.slot == SLOT_FEMALE_GENITALS);
-    let fgen_item = list.iter().find(|p| p.slot == SLOT_FEMALE_GENITALS).map(|p| p.item).unwrap_or(0);
+    let (fgen_item, fgen_var) = list
+        .iter()
+        .find(|p| p.slot == SLOT_FEMALE_GENITALS)
+        .map(|p| (p.item, p.variant))
+        .unwrap_or((0, 0));
     let has_mgen = list.iter().any(|p| p.slot == SLOT_MALE_GENITALS);
     let fgen_def = item_def_exists(ITEM_FR1_GENITALS);
     let mgen_f_def = item_def_exists(ITEM_MANDY_GENITALS);
     let mnip_def = item_def_exists(ITEM_MANDY_NIPPLES);
+    let vare_def = item_def_exists(ITEM_VICKI_AREOLAS);
     let (layers, req_mode) = ped_comp_diag(ped).unwrap_or((u32::MAX, u8::MAX));
     let cloth: Vec<Piece> = list.iter().copied().filter(|&p| piece_should_strip(p, StripLevel::Full)).collect();
     if cloth.is_empty() {
         tracing::info!(
-            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces=0 male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(item={nip_item:#x},mandy_def={mnip_def})",
+            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces=0 male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},var={fgen_var:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(item={nip_item:#x},mandy_def={mnip_def}) areolas={has_areola}(def={vare_def})",
             list.len()
         );
     } else {
         let slots: Vec<String> = cloth.iter().map(|p| format!("{:#x}:{:#x}", p.slot, p.item)).collect();
         tracing::info!(
-            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces={} [{}] male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(item={nip_item:#x},mandy_def={mnip_def})",
+            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces={} [{}] male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},var={fgen_var:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(item={nip_item:#x},mandy_def={mnip_def}) areolas={has_areola}(def={vare_def})",
             list.len(),
             cloth.len(),
             slots.join(", ")
@@ -934,10 +1127,14 @@ fn enforce_keep_stripped(now_ms: u64) {
             continue;
         }
         let cur = worn_pieces(t.ped);
-        let re_strip: Vec<Piece> = cur.iter().copied().filter(|&p| piece_should_strip(p, t.level)).collect();
+        let re_strip: Vec<Piece> = cur
+            .iter()
+            .copied()
+            .filter(|&p| piece_should_strip_for(p, t.level, t.profile.is_mandy))
+            .collect();
         let mut re_add = Vec::new();
         if t.is_female && t.nude_retries < 4 {
-            for np in required_female_pieces(t.is_mandy, t.level) {
+            for np in required_female_pieces(t.profile, &cur, t.level) {
                 if !cur.iter().any(|w| w.item == np.item) && item_def_exists(np.item) {
                     re_add.push(np);
                 }
@@ -1379,13 +1576,25 @@ pub extern "win64" fn hook_every_frame_stream() {
             if preload_look && PRELOAD_LOOK_PENDING.swap(false, Ordering::AcqRel) {
                 let job = PRELOAD_LOOK.lock().ok().and_then(|mut g| g.take());
                 if let Some((model_idx, look12)) = job {
-                    crate::rva::request_load_look_on_stream_thread(model_idx, look12);
+                    let (resolved, loaded) = crate::rva::request_load_look_on_stream_thread(model_idx, look12);
+                    if let Ok(mut done) = PRELOAD_LOOK_DONE.lock() {
+                        *done = Some((model_idx, resolved, loaded));
+                    }
                 }
             }
             if preload_ped != 0 {
                 let ped = PRELOAD_PED.swap(0, Ordering::AcqRel);
-                if ped != 0 && is_ped_live(ped) && LAST_PRELOADED_PED.swap(ped, Ordering::AcqRel) != ped {
-                    preload_mandy_nude_files(ped);
+                if ped != 0 && is_ped_live(ped) {
+                    let model_num = ped_model_number(ped).unwrap_or(u32::MAX);
+                    let prev_model = if model_num != u32::MAX {
+                        LAST_PRELOADED_MODEL_NUM.swap(model_num, Ordering::AcqRel)
+                    } else {
+                        u32::MAX
+                    };
+                    if model_num == u32::MAX || prev_model != model_num {
+                        let prof = resolve_female_profile(ped);
+                        preload_mandy_nude_files(ped, prof.is_mandy, prof.genitals);
+                    }
                 }
             }
             IN_STREAM_HOOK.with(|f| f.set(false));
@@ -1499,7 +1708,8 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
     if b != 0 && mtx == b + RVA_NATIVES_LOCK {
         let undress_work = HAS_WORK.load(Ordering::Acquire);
         let bootycall_work = crate::bootycall::has_script_work();
-        if undress_work || bootycall_work {
+        let fappages_prompt_work = crate::fappages::has_prompt_work();
+        if undress_work || bootycall_work || fappages_prompt_work {
             let entered = IN_HOOK.with(|f| {
                 if f.get() {
                     false
@@ -1515,6 +1725,9 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
                 if bootycall_work {
                     unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };
                 }
+                if fappages_prompt_work {
+                    crate::fappages::pump_prompt_script_thread_locked();
+                }
                 IN_HOOK.with(|f| f.set(false));
             }
         }
@@ -1524,5 +1737,32 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
     if orig_addr != 0 {
         let orig: extern "win64" fn(usize) = unsafe { std::mem::transmute(orig_addr) };
         orig(mtx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn female_nude_profiles_select_exact_streamed_genital_variants() {
+        let mandy = FemaleNudeProfile::mandy();
+        assert_eq!(mandy.genitals, ITEM_MANDY_GENITALS);
+        assert_eq!(mandy.genitals_variant, BASE_VARIANT);
+
+        let pricilla = FemaleNudeProfile::stripper(0x768F_20FB, 0x5B0D_65BE, 0, ITEM_GENITALS_LIGHT_CAU);
+        assert_eq!(pricilla.genitals_variant, GENITAL_VARIANT_V2);
+
+        let mona = FemaleNudeProfile::stripper(0x42D6_759A, 0xB3AC_D627, 0, ITEM_GENITALS_DEEP_BROWN);
+        assert_eq!(mona.genitals_variant, GENITAL_VARIANT_V2);
+
+        let malena = FemaleNudeProfile::stripper(0x1E03_60B1, 0x7998_A2D4, 0, ITEM_GENITALS_FAIR_ASIAN);
+        assert_eq!(malena.genitals_variant, GENITAL_VARIANT_V2);
+
+        let vanessa = FemaleNudeProfile::stripper(0xC132_81A0, 0x7998_A2D4, 0, ITEM_GENITALS_OLIVE_LATINA);
+        assert_eq!(vanessa.genitals_variant, GENITAL_VARIANT_V4);
+
+        let vicki = FemaleNudeProfile::stripper(0xC4F3_ABEA, 0xB6EB_5CA8, 0xCE4D_EE0E, ITEM_GENITALS_VICKI_TAN);
+        assert_eq!(vicki.genitals_variant, BASE_VARIANT);
     }
 }

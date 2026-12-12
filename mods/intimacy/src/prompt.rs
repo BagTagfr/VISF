@@ -69,8 +69,16 @@ const SECONDARY_X_HASHES: &[(&str, u32)] = &[
     ("INPUT_FRONTEND_X", 0x6DB8_C62F),
 ];
 
+/// Active inside GTA 6's `PHONE` input context on Xbox (`A`), DualSense (`Cross`), and KB+M (`Enter`/`Click`).
+const PHONE_ACCEPT_HASHES: &[(&str, u32)] = &[
+    ("INPUT_CELLPHONE_SELECT", 0xDC26_4018),
+    ("INPUT_FRONTEND_ACCEPT", 0xC7B5_340A),
+    ("INPUT_FRONTEND_Y", 0x7C01_62C0),
+];
+
 const PROMPT_ID_SPEND_TIME: u64 = 0x0000_0000_BEBE_5201;
 const PROMPT_ID_SEND_HOME: u64 = 0x0000_0000_BEBE_5202;
+const PROMPT_ID_PHONE_BOOK: u64 = 0x0000_0000_BEBE_5203;
 
 const UIPROMPT_SIZE: usize = 0xD00;
 const UIPROMPT_TEXT_OFF: usize = 0xB50;
@@ -104,7 +112,7 @@ struct PromptSlot {
 struct PromptManager {
     init_attempted: bool,
     prologues_ok: bool,
-    slots: [PromptSlot; 2],
+    slots: [PromptSlot; 3],
 }
 
 impl PromptManager {
@@ -113,6 +121,13 @@ impl PromptManager {
             init_attempted: false,
             prologues_ok: false,
             slots: [
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                },
                 PromptSlot {
                     ptr: 0,
                     visible: false,
@@ -296,6 +311,13 @@ fn ensure_initialized(mgr: &mut PromptManager, base: usize) -> bool {
             SECONDARY_X_HASHES,
             "Send Mandy Home",
         );
+        mgr.slots[2].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_PHONE_BOOK,
+            PHONE_ACCEPT_HASHES,
+            "Text to Book",
+        );
     }
 
     let ok = mgr.slots[0].ptr != 0;
@@ -369,8 +391,9 @@ fn poll_slot_triggered(slot: &mut PromptSlot, label: &str) -> bool {
     let down = (bits & 1) != 0 || progress > 0.5;
     let triggered = step_slot_latch(&mut slot.prev_pressed, &mut slot.armed_release, down);
     if triggered {
+        let log_lbl = if slot.last_text.is_empty() { label } else { slot.last_text.as_str() };
         tracing::info!(
-            "intimacy::prompt: native CUiPrompt '{label}' triggered (slot={:#x}, mode={mode:#x}, bits={bits:#x}, progress={progress:.2})",
+            "intimacy::prompt: native CUiPrompt '{log_lbl}' triggered (slot={:#x}, mode={mode:#x}, bits={bits:#x}, progress={progress:.2})",
             slot.ptr
         );
     }
@@ -391,13 +414,55 @@ pub fn poll_triggered() -> (bool, bool) {
     (primary, secondary)
 }
 
+/// Polls GTA 6's native `CStandardPromptMode` for the Fappages phone booking prompt (`slot[2]`).
+pub fn poll_phone_book_triggered() -> bool {
+    if !READY.load(Ordering::Acquire) {
+        return false;
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return false;
+    };
+    poll_slot_triggered(&mut mgr.slots[2], "Text to Book")
+}
+
+/// Clears trigger latch on the Fappages phone booking prompt (`slot[2]`).
+pub fn reset_phone_book_latch() {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut mgr) = PROMPTS.try_lock() {
+        mgr.slots[2].prev_pressed = false;
+        mgr.slots[2].armed_release = false;
+    }
+}
+
+/// Shows or hides the Fappages phone booking `CUiPrompt` (`slot[2]`, bound to `INPUT_CELLPHONE_SELECT`).
+/// Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub fn set_phone_book_prompt(label: Option<&str>) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return;
+    };
+    if label.is_none() {
+        if !READY.load(Ordering::Acquire) {
+            return;
+        }
+    } else if !ensure_initialized(&mut mgr, base) {
+        return;
+    }
+    apply_slot(base, &mut mgr.slots[2], label);
+}
+
 /// Clears trigger edge latches while prompts are inactive/occluded so stale presses never fire later.
 pub fn reset_trigger_latches() {
     if !READY.load(Ordering::Acquire) {
         return;
     }
     if let Ok(mut mgr) = PROMPTS.try_lock() {
-        for slot in &mut mgr.slots {
+        for slot in &mut mgr.slots[..2] {
             slot.prev_pressed = false;
             slot.armed_release = false;
         }
@@ -442,8 +507,11 @@ mod tests {
     #[test]
     fn prompt_ids_are_disjoint_from_burglary() {
         assert_ne!(PROMPT_ID_SPEND_TIME, PROMPT_ID_SEND_HOME);
+        assert_ne!(PROMPT_ID_SPEND_TIME, PROMPT_ID_PHONE_BOOK);
+        assert_ne!(PROMPT_ID_SEND_HOME, PROMPT_ID_PHONE_BOOK);
         assert!(PROMPT_ID_SPEND_TIME > 0xBEBE_5000);
         assert!(PROMPT_ID_SEND_HOME > 0xBEBE_5000);
+        assert!(PROMPT_ID_PHONE_BOOK > 0xBEBE_5000);
     }
 
     #[test]

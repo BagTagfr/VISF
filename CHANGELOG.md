@@ -1,5 +1,18 @@
 # VISF Changelog
 
+## v0.1.5-wip (2026-12-12)
+- **NEW — Fappages (Native Backpages-Parody Smartphone App):**
+  - Injects a native **`Fappages`** app tile onto Jason's smartphone home screen (with native `Fappages` app name pill on `TXT_AppName` / `GRD_AppName` via `UIDataModel::PushPropertyToTarget`, full KB+M & controller support, zero savegame mutation).
+  - Features **10 Vice City escorts** (*Pricilla Pace, MonaLi$a, Jada, Kat, Sassy, Honey, Angel, Malena, Amber, Vicki*) with native in-game portraits (`ttdb_ui.ttpf`), classic mobile Backpage classifieds feed & ad detail pages, native **`Text <Name> to Book ($...)`** `CUiPrompt` handoff into **WhatUp!**, live escort arrival/pickup companion AI, real wallet cash deduction when sending an escort home, and exact skin-tone-matched nipples, areolas, and whitelisted `@123e010` female genitals.
+  - **Mandy's Contact & WhatUp! Profile Picture:** Updated Mandy's avatar from generic `CONTACT_DEFAULT` to GTA 6's built-in stock `CONTACT_MANDY` portrait (`0x70274b59cd285231`).
+- **Hair & Clothing Physics Stability:**
+  - Suppressed SMH strand-hair simulation/colliders during paired scenes and cleared stale standing `CAnimDirectorComponentSecMo` body colliders (`[secmo + 0xC4] = 0`) so kneeling/lying hair never stretches or deforms against frozen standing capsules.
+- **Floor & Furniture Boundary Collision Fixes:**
+  - Added synchronous native `WorldProbe` raycasts (`0x1451AE520`, flags `0x2084` / `0x4`) to probe surface height and wall/furniture clearance when anchoring scenes, automatic per-stage lying floor-clearance lift, and wall-sliding / floor-clamped scene nudging.
+- **Escort Look Streaming & Reliability Fixes:**
+  - Expanded look matching to scan all outfit looks (`0..512`) with default-look fallback, switched `RVA_LOAD_LOOK` to native `flags = 0x22` with resolved 12-byte look readback, tracked nude-pack preloading by `model_num` (fixing `CPedPool` pointer reuse across consecutive escorts), and latched the booked escort index across WhatUp! typing animations.
+- **Live-verified in-game** on both **VODKA** and **LARP** (`36/36 hooks placed`, native `Fappages` home banner, all 10 escorts spawning cleanly with zero crashes, skin-tone-matched genitals, hair & floor/furniture collision fixes, and real cash deduction).
+
 ## v0.1.4-wip (2026-12-12)
 - **Fixed Mandy's broken / mismatched nipple texture during scenes (fixes [bbc-mods#10](https://github.com/fxceless/bbc-mods/issues/10)):**
   - Root cause: `mods/intimacy/src/undress.rs` was still equipping Vicki's pale 3-piece chest (`0xC4F3_ABEA` nipples + `0xB6EB_5CA8` areolas + `0xCE4D_EE0E` stage skin) on Mandy instead of Mandy's own tone-matched nipple mesh, causing a pale polygonal cap on top of Mandy's patched areolas.

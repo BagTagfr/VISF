@@ -20,6 +20,7 @@ mod audio;
 mod bootycall;
 mod camera;
 mod face;
+mod fappages;
 mod gamepad;
 mod mandy_sink;
 mod math;
@@ -38,9 +39,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_DIVIDE, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_MULTIPLY, VK_NEXT, VK_NUMPAD0,
-    VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9,
-    VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_SHIFT,
+    GetAsyncKeyState, VK_BACK, VK_DIVIDE, VK_E, VK_F, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_MULTIPLY, VK_NEXT,
+    VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8,
+    VK_NUMPAD9, VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -52,16 +53,19 @@ use crate::rva::{
     ENTRY_AUDIO_UNPAUSE, ENTRY_COMPUTE_SPEECH_TIMER_ID, ENTRY_CONV_DIR_UPDATE, ENTRY_CR_EXPR_PROCESS_ALL,
     ENTRY_CR_SKELETON_POSE_UPDATE, ENTRY_CR_SKELETON_UPDATE, ENTRY_ENTITY_SET_POSITION, ENTRY_EVERY_FRAME_STREAM,
     ENTRY_NATIVE_GET_GAME_TIMER_SECS, ENTRY_NATIVE_SIMPLE_TIMER, ENTRY_PED_SET_MATRIX, ENTRY_PROPAGATE_FRAME,
-    ENTRY_SCR_FIBER_DRAIN, ENTRY_SCR_UPDATE_ALL, ENTRY_SMH_UPDATE_BBOX, ENTRY_STOP_LIVE_SPEECH,
-    ENTRY_UI_DATAMODEL_PATH_CANONICALIZE, ENTRY_UI_EVENT_BUS_DISPATCH, ENTRY_UI_ITEM_CREATOR_COLL_CHANGED,
-    ENTRY_UI_ITEM_CREATOR_FULL_REFRESH, ENTRY_UI_OBJ_TEMPLATE_FULL_REFRESH, ENTRY_UI_SCRIPT_EVENT_PUSH, ENTRY_UNLOCK,
+    ENTRY_SCR_FIBER_DRAIN, ENTRY_SCR_UPDATE_ALL, ENTRY_SECMO_INIT_NODE_FLAGS, ENTRY_SECMO_SYNC_NODE_FLAGS,
+    ENTRY_SMH_BUILD_SIM_DISPATCH, ENTRY_SMH_UPDATE_BBOX, ENTRY_STOP_LIVE_SPEECH,
+    ENTRY_UI_DATAMODEL_PATH_CANONICALIZE, ENTRY_UI_DATAMODEL_PUSH_PROP, ENTRY_UI_EVENT_BUS_DISPATCH,
+    ENTRY_UI_ITEM_CREATOR_COLL_CHANGED, ENTRY_UI_ITEM_CREATOR_FULL_REFRESH, ENTRY_UI_OBJ_TEMPLATE_FULL_REFRESH,
+    ENTRY_UI_SCRIPT_EVENT_PUSH, ENTRY_UNLOCK,
     RIP_REL_EVERY_FRAME_STREAM, RVA_AI_TASK_UPDATE, RVA_ANIM_DIR_UPDATE_MOTION, RVA_ANIM_SCENE_ENTITY_STAGE,
     RVA_ANIM_SCENE_EVENTS_STAGE, RVA_ANIM_SCENE_MGR_UPDATE, RVA_ANIM_SCENE_UPDATE_STAGE, RVA_AUD_SPEECH_PLAY,
     RVA_AUDIO_UNPAUSE, RVA_COMPUTE_SPEECH_TIMER_ID, RVA_CONV_DIR_UPDATE, RVA_CR_EXPR_PROCESS_ALL,
     RVA_CR_SKELETON_POSE_UPDATE, RVA_CR_SKELETON_UPDATE, RVA_ENTITY_SET_POSITION, RVA_EVERY_FRAME_STREAM,
     RVA_NATIVE_GET_FRAME_COUNT, RVA_NATIVE_GET_GAME_TIMER, RVA_NATIVE_GET_GAME_TIMER_SECS,
     RVA_NATIVE_GET_UNSCALED_TIMER, RVA_PED_SET_MATRIX, RVA_PROPAGATE_FRAME, RVA_SCR_FIBER_DRAIN, RVA_SCR_UPDATE_ALL,
-    RVA_SMH_UPDATE_BBOX, RVA_STOP_LIVE_SPEECH, RVA_UI_DATAMODEL_PATH_CANONICALIZE, RVA_UI_EVENT_BUS_DISPATCH,
+    RVA_SECMO_INIT_NODE_FLAGS, RVA_SECMO_SYNC_NODE_FLAGS, RVA_SMH_BUILD_SIM_DISPATCH, RVA_SMH_UPDATE_BBOX,
+    RVA_STOP_LIVE_SPEECH, RVA_UI_DATAMODEL_PATH_CANONICALIZE, RVA_UI_DATAMODEL_PUSH_PROP, RVA_UI_EVENT_BUS_DISPATCH,
     RVA_UI_ITEM_CREATOR_COLL_CHANGED, RVA_UI_ITEM_CREATOR_FULL_REFRESH, RVA_UI_OBJ_TEMPLATE_FULL_REFRESH,
     RVA_UI_SCRIPT_EVENT_PUSH, RVA_UNLOCK,
     entity_world_pos, entity_yaw, find_mandy_near, find_nearest_ped, is_mandy_ped, is_ped_live, local_player_ped,
@@ -500,6 +504,7 @@ fn tick_frame() {
     }
 
     phone::tick();
+    fappages::tick();
 
     // Validate live actors while scene is running.
     let (active, speed, actor0, actor1) = {
@@ -542,6 +547,28 @@ fn tick_frame() {
     let Ok(mut keys) = KEYS.lock() else { return };
     let Ok(mut pad) = PAD.lock() else { return };
     pad.poll();
+
+    let fappages_book_visible = !active && fappages::wants_book_prompt();
+    if fappages_book_visible {
+        let prompt_fired = prompt::poll_phone_book_triggered();
+        let any_held = pad.held(gamepad::BTN_A)
+            || pad.held(gamepad::BTN_Y)
+            || keys.held(VK_RETURN as i32)
+            || keys.held(VK_SPACE as i32)
+            || keys.held(VK_E as i32)
+            || keys.held(VK_F as i32);
+        let any_pressed = pad.pressed(gamepad::BTN_A)
+            || pad.pressed(gamepad::BTN_Y)
+            || keys.pressed(VK_RETURN as i32)
+            || keys.pressed(VK_SPACE as i32)
+            || keys.pressed(VK_E as i32)
+            || keys.pressed(VK_F as i32);
+        if fappages::step_book_input(now, any_held, any_pressed, prompt_fired) {
+            fappages::on_book_prompt_triggered();
+        }
+    } else {
+        prompt::reset_phone_book_latch();
+    }
 
     let (crib_primary, crib_secondary) = if !active && bootycall::crib_prompts_visible() {
         prompt::poll_triggered()
@@ -596,10 +623,12 @@ fn tick_frame() {
                             let partner = bootycall_partner
                                 .or_else(|| find_mandy_near(player, ppos, 16.0))
                                 .or_else(|| find_nearest_ped(player, ppos, 10.0));
-                            if let Some((ped, mpos)) = partner {
-                                // Anchor at Jason's open standing floor spot in the kitchen (avoids clipping into counter/sink).
-                                let anchor = Vec3::new(ppos.x, ppos.y, ppos.z.min(mpos.z));
+                            if let Some((ped, _mpos)) = partner {
+                                // Anchor at Jason's open standing floor spot, refined via native GTA 6
+                                // WorldProbe against floor height and nearby walls/furniture (never
+                                // `ppos.z.min(mpos.z)`, which sank deck scenes when partner was on stairs).
                                 let yaw = entity_yaw(player);
+                                let anchor = rva::adjust_anchor_for_boundaries(ppos, yaw);
                                 let outfit = if choice == native_ui::KitchenChoice::Bikini {
                                     OutfitChoice::MandyBikini
                                 } else {
@@ -657,10 +686,11 @@ fn tick_frame() {
             if let Some(player) = local_player_ped() {
                 if let Some(ppos) = entity_world_pos(player) {
                     let partner = find_mandy_near(player, ppos, 14.0).or_else(|| find_nearest_ped(player, ppos, 8.0));
-                    if let Some((ped, pos)) = partner {
-                        // Anchor directly where Jason is standing so walking to an open spot avoids fences/walls.
-                        let anchor = Vec3::new(ppos.x, ppos.y, ppos.z.min(pos.z));
+                    if let Some((ped, _pos)) = partner {
+                        // Anchor directly where Jason is standing, refined via native WorldProbe against
+                        // floor surface height and nearby walls/furniture.
                         let yaw = entity_yaw(player);
+                        let anchor = rva::adjust_anchor_for_boundaries(ppos, yaw);
                         let in_house = mandy_sink::is_in_mandy_house(ppos);
                         let choice = if shift_held { OutfitChoice::MandyBikini } else { OutfitChoice::Auto };
                         start_scene(player, ped, anchor, yaw, in_house, choice);
@@ -734,7 +764,7 @@ fn tick_frame() {
         let toast_label = if bikini_mode {
             undress::request_strip(actor0, StripLevel::Full, false);
             undress::request_strip(actor1, StripLevel::Bikini, true);
-            "Mandy's Bikini"
+            if is_mandy_ped(actor1) { "Mandy's Bikini" } else { "Partner's Outfit" }
         } else if next == StripLevel::None {
             undress::request_restore_all();
             "Original Outfits"
@@ -1052,6 +1082,27 @@ pub fn install(base: usize) {
             &skeleton::ORIG_SMH_UPDATE_BBOX,
         ),
         (
+            "smhGroomInstance::BuildSimDispatch (scene strand-hair sim suppression)",
+            RVA_SMH_BUILD_SIM_DISPATCH,
+            ENTRY_SMH_BUILD_SIM_DISPATCH,
+            skeleton::hook_smh_build_sim_dispatch as *const () as usize,
+            &skeleton::ORIG_SMH_BUILD_SIM_DISPATCH,
+        ),
+        (
+            "CAnimDirectorComponentSecMo::SyncNodeFlags (scene cloth/secmo suppression)",
+            RVA_SECMO_SYNC_NODE_FLAGS,
+            ENTRY_SECMO_SYNC_NODE_FLAGS,
+            skeleton::hook_secmo_sync_node_flags as *const () as usize,
+            &skeleton::ORIG_SECMO_SYNC_NODE_FLAGS,
+        ),
+        (
+            "CAnimDirectorComponentSecMo::InitNodeFlags (scene cloth/secmo init suppression)",
+            RVA_SECMO_INIT_NODE_FLAGS,
+            ENTRY_SECMO_INIT_NODE_FLAGS,
+            skeleton::hook_secmo_init_node_flags as *const () as usize,
+            &skeleton::ORIG_SECMO_INIT_NODE_FLAGS,
+        ),
+        (
             "camManager::PropagateFrame",
             RVA_PROPAGATE_FRAME,
             ENTRY_PROPAGATE_FRAME,
@@ -1233,6 +1284,13 @@ pub fn install(base: usize) {
             phone::hook_ui_datamodel_path_canonicalize as *const () as usize,
             &phone::ORIG_UI_DATAMODEL_PATH_CANONICALIZE,
         ),
+        (
+            "UIDataModel::PushPropertyToTarget (Fappages home screen app banner)",
+            RVA_UI_DATAMODEL_PUSH_PROP,
+            ENTRY_UI_DATAMODEL_PUSH_PROP,
+            fappages::hook_ui_datamodel_push_prop as *const () as usize,
+            &fappages::ORIG_UI_DATAMODEL_PUSH_PROP,
+        ),
     ];
 
     let mut placed = 0usize;
@@ -1272,11 +1330,20 @@ pub fn install(base: usize) {
 
     native_ui::register_labels();
     phone::register_labels();
+    fappages::register_labels();
     let pack_count = packs().lock().map(|g| g.len()).unwrap_or(0);
     mouse::start();
     register_switches();
     let _ = Duration::from_millis(0);
-    tracing::info!("intimacy: {placed}/{total_hooks} hooks placed ({pack_count} animation pack(s) ready)");
+    let ini_display = bbc_mods::switches::resolved_ini_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<none>".into());
+    tracing::info!(
+        "intimacy: {placed}/{total_hooks} hooks placed ({pack_count} animation pack(s) ready, enabled={}, phone={}, fappages={}, ini={ini_display})",
+        is_enabled(),
+        phone::enabled(),
+        fappages::is_enabled(),
+    );
 }
 
 /// Installs an inline detour on `target` if its entry bytes are pristine, OR chains cleanly onto an
