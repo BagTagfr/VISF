@@ -41,6 +41,12 @@ const RVA_REQ_ATTACH: usize = 0x01AD_8A60;
 const RVA_REQ_REMOVE: usize = 0x0277_7040;
 const RVA_REQ_ADD: usize = 0x01D8_E120;
 const RVA_REQ_SUBMIT: usize = 0x0279_93D0;
+const RVA_ITEM_DEF: usize = 0x0006_5FB0;
+const RVA_CLOTH_LOCK: usize = 0x0789_5AB8;
+const RVA_GET_NUDE_TOKEN: usize = 0x03E4_9960;
+const RVA_WHITELIST_ADD: usize = 0x0277_6A40;
+const GET_NUDE_TOKEN_ENTRY: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xD6, 0x89, 0xCA, 0x44];
+const WHITELIST_ADD_ENTRY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48];
 const RVA_CB1_INVOKE: usize = 0x0279_9230;
 const RVA_CB1_COPY: usize = 0x0236_C450;
 const RVA_CB2_INVOKE: usize = 0x0279_9220;
@@ -815,6 +821,9 @@ unsafe fn put_pieces_atomic_locked(ped: usize, steps: &[(u32, u32, bool)]) -> Re
         }
         for &(item, variant, add) in steps {
             if add {
+                if item == ITEM_MANDY_GENITALS {
+                    whitelist_nude_token_locked(b, item, variant);
+                }
                 let pair = [item, variant];
                 req_add(&pair, req_id, 0, 0);
             }
@@ -836,6 +845,45 @@ unsafe fn put_pieces_atomic_locked(ped: usize, steps: &[(u32, u32, bool)]) -> Re
         ];
         req_submit(req_id, 1, &cb1, &cb2);
         Ok(())
+    }
+}
+
+/// Registers an item's `0x92f4b557` genitals token in GTA 6's global whitelist (`0x1478a94e0`,
+/// checked by `req_add` at `0x141d8e224..0x141d8e25d`). Rockstar's `0x142773ff0` only whitelists
+/// Jason (`0x7d49e472`/`0x76978833`) and Lucia (`0x5ba5864b`/`0x1058a252`/`0xc4a50ff5`), so
+/// `req_add` silently rejects Mandy's `0x1ee1_efb2` unless its token is added via `0x142776a40`.
+unsafe fn whitelist_nude_token_locked(b: usize, item: u32, variant: u32) {
+    unsafe {
+        if std::slice::from_raw_parts((b + RVA_GET_NUDE_TOKEN) as *const u8, GET_NUDE_TOKEN_ENTRY.len())
+            != GET_NUDE_TOKEN_ENTRY
+            || std::slice::from_raw_parts((b + RVA_WHITELIST_ADD) as *const u8, WHITELIST_ADD_ENTRY.len())
+                != WHITELIST_ADD_ENTRY
+        {
+            return;
+        }
+        let item_def: extern "win64" fn(u32, u32) -> usize = std::mem::transmute(b + RVA_ITEM_DEF);
+        let get_token: extern "win64" fn(u32, u32, u32) -> usize = std::mem::transmute(b + RVA_GET_NUDE_TOKEN);
+        let whitelist_add: extern "win64" fn(u64) = std::mem::transmute(b + RVA_WHITELIST_ADD);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(b + RVA_LOCK);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(b + RVA_UNLOCK);
+
+        let def = item_def(0, item);
+        if def < 0x1_0000 {
+            return;
+        }
+        let id = rd::<u32>(def).unwrap_or(item);
+        let tag = get_token(id, variant, 0);
+        if tag < 0x1_0000 {
+            return;
+        }
+        let token = rd::<u64>(tag + 8).unwrap_or(0);
+        if token == 0 {
+            return;
+        }
+        lock(b + RVA_CLOTH_LOCK);
+        whitelist_add(token);
+        unlock(b + RVA_CLOTH_LOCK);
+        tracing::info!("intimacy: whitelisted nude token {token:#018x} for item {item:#010x}/{variant:#010x}");
     }
 }
 

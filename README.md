@@ -8,7 +8,7 @@
 
 ---
 
-## Current Features (v0.1.0-wip)
+## Current Features (v0.1.1-wip)
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
@@ -58,8 +58,8 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.0-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.0-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
+1. Download **`VISF-v0.1.1-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.1-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
 3. Run **`Mandy-Areola-Patcher.exe`** once to add Mandy's matching chest areolas (see above).
 4. Launch GTA 6, open **Pause Menu → Mod Settings → Intimacy**, and toggle **Intimacy Framework** ON (or set `intimacy.enabled=1` in `mods.ini`).
 
