@@ -4,6 +4,7 @@
 //! unmodified across LARP v1.2.2+ (NVIDIA and AMD) without ever recompiling or replacing `larp.exe`.
 
 pub(crate) mod larp_loader;
+mod self_bootstrap;
 
 use std::fs::OpenOptions;
 use std::path::PathBuf;

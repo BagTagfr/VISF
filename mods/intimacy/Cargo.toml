@@ -1,6 +1,6 @@
 [package]
 name = "intimacy"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "GTA 6 paired animation framework (runtime skeleton pose driver + drop-in .panim packs) and Mandy sink mission (COM_KBOS_NEIGHB) scene trigger"

@@ -471,6 +471,27 @@ fn load_and_init_mod_dlls(base: usize, tls_idx: u32) {
 // ---------------------------------------------------------------------------------------------
 // DllMain
 
+/// Exported marker so `bbc_mods.dll` knows `xinput1_4.dll` is actively driving initialization
+/// and does not install a duplicate `LoadLibraryExW` IAT hook when VODKA's `mods\` loader
+/// pre-loads DLLs from `<vodka_root>\mods\`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bbc_loader_active() -> u32 {
+    1
+}
+
+fn is_gui_launcher_host() -> bool {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return false;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    path.file_name().is_some_and(|name| {
+        let low = name.to_string_lossy().to_ascii_lowercase();
+        low == "vodka-launcher.exe" || low == "bbc-mod-manager.exe"
+    })
+}
+
 const DLL_PROCESS_ATTACH: u32 = 1;
 
 #[unsafe(no_mangle)]
@@ -478,8 +499,11 @@ pub unsafe extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *m
     if reason == DLL_PROCESS_ATTACH {
         SELF_MODULE.store(hinst as usize, Ordering::Release);
         unsafe { DisableThreadLibraryCalls(hinst) };
-        // Patch ONLY `larp.exe`'s IAT slot for `LoadLibraryExW` (no LoadLibraryW inside DllMain!).
-        let _ = unsafe { patch_host_iat_load_library_ex_w() };
+        // Patch ONLY the game runner's (`larp.exe` / `vodka.exe`) IAT slot for `LoadLibraryExW`
+        // (no LoadLibraryW inside DllMain; skip GUI wrappers like `vodka-launcher.exe`).
+        if !is_gui_launcher_host() {
+            let _ = unsafe { patch_host_iat_load_library_ex_w() };
+        }
     }
     1
 }

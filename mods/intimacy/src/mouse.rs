@@ -5,7 +5,7 @@
 //! and wheel zoom work smoothly whether the game locks/re-centers the cursor or leaves it free.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -19,8 +19,10 @@ const RIDEV_INPUTSINK: u32 = 0x0000_0100;
 const RIM_TYPEMOUSE: u32 = 0;
 const MOUSE_MOVE_ABSOLUTE: u16 = 0x0001;
 const RI_MOUSE_WHEEL: u16 = 0x0400;
+const PAGE_READWRITE: u32 = 0x04;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct RawInputDevice {
     us_usage_page: u16,
     us_usage: u16,
@@ -58,6 +60,11 @@ struct RawInputMousePacket {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn RegisterRawInputDevices(devices: *const RawInputDevice, num_devices: u32, cb_size: u32) -> i32;
+    fn GetRegisteredRawInputDevices(
+        devices: *mut RawInputDevice,
+        num_devices: *mut u32,
+        cb_size: u32,
+    ) -> u32;
     fn GetRawInputData(
         h_raw_input: isize,
         ui_command: u32,
@@ -67,11 +74,161 @@ unsafe extern "system" {
     ) -> u32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
+    fn VirtualProtect(addr: *const c_void, size: usize, new_protect: u32, old_protect: *mut u32) -> i32;
+}
+
 static STARTED: AtomicBool = AtomicBool::new(false);
 static CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ACCUM_DX: AtomicI32 = AtomicI32::new(0);
 static ACCUM_DY: AtomicI32 = AtomicI32::new(0);
 static ACCUM_WHEEL: AtomicI32 = AtomicI32::new(0);
+static ORIG_GET_RAW_INPUT_DATA: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn record_mouse_packet(pkt: &RawInputMousePacket) {
+    if pkt.header.dw_type != RIM_TYPEMOUSE {
+        return;
+    }
+    let m = &pkt.mouse;
+    if (m.us_flags & MOUSE_MOVE_ABSOLUTE) == 0 {
+        if m.l_last_x != 0 {
+            ACCUM_DX.fetch_add(m.l_last_x, Ordering::Relaxed);
+        }
+        if m.l_last_y != 0 {
+            ACCUM_DY.fetch_add(m.l_last_y, Ordering::Relaxed);
+        }
+    }
+    if (m.us_button_flags & RI_MOUSE_WHEEL) != 0 && m.us_button_data != 0 {
+        ACCUM_WHEEL.fetch_add(i32::from(m.us_button_data), Ordering::Relaxed);
+    }
+}
+
+/// Returns true if the host launcher (e.g. VODKA's `vodka-raw-mouse` thread) already registered a
+/// raw-input mouse device (`UsagePage=1, Usage=2`). Calling `RegisterRawInputDevices` on our own
+/// hidden window in that case would steal raw mouse ownership away from the host's aiming thread.
+fn host_owns_raw_mouse() -> bool {
+    let mut count: u32 = 0;
+    let sz = std::mem::size_of::<RawInputDevice>() as u32;
+    let _ = unsafe { GetRegisteredRawInputDevices(std::ptr::null_mut(), &mut count, sz) };
+    if count == 0 || count > 64 {
+        return false;
+    }
+    let mut devs = vec![
+        RawInputDevice {
+            us_usage_page: 0,
+            us_usage: 0,
+            dw_flags: 0,
+            hwnd_target: std::ptr::null_mut(),
+        };
+        count as usize
+    ];
+    let got = unsafe { GetRegisteredRawInputDevices(devs.as_mut_ptr(), &mut count, sz) };
+    if got == u32::MAX {
+        return false;
+    }
+    devs[..(got as usize).min(devs.len())]
+        .iter()
+        .any(|d| d.us_usage_page == 0x01 && d.us_usage == 0x02)
+}
+
+unsafe fn cstr_eq(mut ptr: *const u8, expected: &[u8]) -> bool {
+    for &b in expected {
+        if unsafe { *ptr } != b {
+            return false;
+        }
+        ptr = unsafe { ptr.add(1) };
+    }
+    unsafe { *ptr == 0 }
+}
+
+/// Non-invasive read-only IAT tap on the host runner's `user32!GetRawInputData` slot.
+/// Lets VISF orbit camera read raw mouse deltas when `CAPTURE_ACTIVE` is true without ever calling
+/// `RegisterRawInputDevices` or disturbing VODKA's dedicated raw-input aiming thread.
+unsafe fn patch_host_iat_get_raw_input_data() -> bool {
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    if base == 0 || unsafe { (base as *const u16).read_unaligned() } != 0x5A4D {
+        return false;
+    }
+    let pe_off = unsafe { ((base + 0x3C) as *const u32).read_unaligned() } as usize;
+    if unsafe { ((base + pe_off) as *const u32).read_unaligned() } != 0x0000_4550 {
+        return false;
+    }
+    if unsafe { ((base + pe_off + 24) as *const u16).read_unaligned() } != 0x020B {
+        return false;
+    }
+    let imp_rva = unsafe { ((base + pe_off + 24 + 120) as *const u32).read_unaligned() } as usize;
+    if imp_rva == 0 {
+        return false;
+    }
+
+    let mut desc = base + imp_rva;
+    let mut patched = false;
+    loop {
+        let orig_ft = unsafe { (desc as *const u32).read_unaligned() } as usize;
+        let name_rva = unsafe { ((desc + 12) as *const u32).read_unaligned() } as usize;
+        let ft = unsafe { ((desc + 16) as *const u32).read_unaligned() } as usize;
+        if name_rva == 0 && ft == 0 {
+            break;
+        }
+        if ft != 0 && orig_ft != 0 {
+            let mut oft_p = base + orig_ft;
+            let mut iat_p = base + ft;
+            loop {
+                let thunk = unsafe { (oft_p as *const u64).read_unaligned() };
+                if thunk == 0 {
+                    break;
+                }
+                if (thunk & (1u64 << 63)) == 0 {
+                    let name_ptr = (base + thunk as usize + 2) as *const u8;
+                    if unsafe { cstr_eq(name_ptr, b"GetRawInputData") } {
+                        let slot = iat_p as *mut usize;
+                        let orig = unsafe { slot.read() };
+                        if orig != 0 && orig != (hook_get_raw_input_data as *const () as usize) {
+                            let mut old = 0u32;
+                            if unsafe { VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) } != 0 {
+                                ORIG_GET_RAW_INPUT_DATA.store(orig, Ordering::Release);
+                                unsafe { slot.write(hook_get_raw_input_data as *const () as usize) };
+                                let mut ign = 0u32;
+                                unsafe { VirtualProtect(slot.cast(), 8, old, &mut ign) };
+                                patched = true;
+                            }
+                        }
+                    }
+                }
+                oft_p += 8;
+                iat_p += 8;
+            }
+        }
+        desc += 20;
+    }
+    patched
+}
+
+unsafe extern "system" fn hook_get_raw_input_data(
+    h_raw_input: isize,
+    ui_command: u32,
+    p_data: *mut c_void,
+    pcb_size: *mut u32,
+    cb_size_header: u32,
+) -> u32 {
+    type Orig = unsafe extern "system" fn(isize, u32, *mut c_void, *mut u32, u32) -> u32;
+    let orig_ptr = ORIG_GET_RAW_INPUT_DATA.load(Ordering::Acquire);
+    let orig: Orig = unsafe { std::mem::transmute(orig_ptr) };
+    let ret = unsafe { orig(h_raw_input, ui_command, p_data, pcb_size, cb_size_header) };
+    if ret != u32::MAX
+        && ui_command == RID_INPUT
+        && !p_data.is_null()
+        && (ret as usize) >= std::mem::size_of::<RawInputMousePacket>()
+        && CAPTURE_ACTIVE.load(Ordering::Relaxed)
+    {
+        let pkt = unsafe { (p_data as *const RawInputMousePacket).read_unaligned() };
+        record_mouse_packet(&pkt);
+    }
+    ret
+}
 
 /// Enables or disables accumulating raw mouse deltas (clears any queued deltas when turned off).
 pub fn set_capture(on: bool) {
@@ -105,28 +262,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 hdr_sz,
             )
         };
-        if ret != u32::MAX && pkt.header.dw_type == RIM_TYPEMOUSE {
-            let m = &pkt.mouse;
-            if (m.us_flags & MOUSE_MOVE_ABSOLUTE) == 0 {
-                if m.l_last_x != 0 {
-                    ACCUM_DX.fetch_add(m.l_last_x, Ordering::Relaxed);
-                }
-                if m.l_last_y != 0 {
-                    ACCUM_DY.fetch_add(m.l_last_y, Ordering::Relaxed);
-                }
-            }
-            if (m.us_button_flags & RI_MOUSE_WHEEL) != 0 && m.us_button_data != 0 {
-                ACCUM_WHEEL.fetch_add(i32::from(m.us_button_data), Ordering::Relaxed);
-            }
+        if ret != u32::MAX {
+            record_mouse_packet(&pkt);
         }
         return 0;
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Spawns the lightweight background Win32 Raw Input listener thread once.
+/// Starts raw mouse delta capture for scene orbit camera:
+/// - If the host launcher (e.g. VODKA) already owns Windows raw mouse input, taps its
+///   `GetRawInputData` IAT slot read-only so we never steal raw mouse ownership from host aiming.
+/// - Otherwise spawns the standalone `HWND_MESSAGE` raw-input listener thread as before.
 pub fn start() {
     if STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if host_owns_raw_mouse() && unsafe { patch_host_iat_get_raw_input_data() } {
+        tracing::info!("intimacy: sharing host raw mouse input via GetRawInputData IAT tap");
         return;
     }
     let _ = std::thread::Builder::new().name("intimacy-mouse".into()).spawn(|| unsafe {

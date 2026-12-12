@@ -4,11 +4,11 @@
 >
 > **Compatibility Warning:** While VISF is in WIP, running it alongside other mods may potentially cause bugs or conflicts. If you run into unexpected behavior, test VISF standalone or disable other mods in **Pause Menu → Mod Settings**.
 
-**VISF (VI Sex Framework)** is a native paired-animation and intimacy framework for GTA 6 running on **[LarpCity (LARP)](https://github.com/larpcity/larp/releases)** — built with 100% native engine integration (zero savegame mutation, zero external overlays, full keyboard, mouse, and controller support).
+**VISF (VI Sex Framework)** is a native paired-animation and intimacy framework for GTA 6 running on **[LarpCity (LARP)](https://github.com/larpcity/larp/releases)** and **[VODKA](https://github.com/skuza-oss/vodka/releases)** — built with 100% native engine integration (zero savegame mutation, zero external overlays, full keyboard, mouse, and controller support).
 
 ---
 
-## Current Features (v0.1.3-wip)
+## Current Features (v0.1.4-wip)
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
@@ -52,14 +52,16 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 ### Option 1: Via BBC Mod Manager (Recommended)
 
 1. Download **`BBC-Mod-Manager.exe`** from **[fxceless/bbc-mods Releases](https://github.com/fxceless/bbc-mods/releases)**.
-2. Select your **LARP** folder and click **Install** (this installs the universal DLL loader, VISF, and both `.panim` animation packs automatically).
+2. Select your **LARP or VODKA** folder and click **Install** (this installs the universal DLL loader, VISF, and both `.panim` animation packs automatically).
 3. Open the **Mods** tab → **VISF (VI Sex Framework — WIP)** → turn on **Intimacy Framework** (and apply the **1-click Mandy Areola Patch** right on the same tab).
 4. Click **Play**. *(If you have other mods enabled and hit any glitches, try disabling other mods while using VISF.)*
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.3-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.3-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
+1. Download **`VISF-v0.1.4-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.4-wip.zip`** into your compatibility layer folder:
+   - **LARP:** extract directly into your LARP root folder (`bin\xinput1_4.dll`, `bin\bbc_mods.dll`, `mods\intimacy\packs\...` — never replaces `bin\larp.exe`).
+   - **VODKA (flat layout):** place `xinput1_4.dll` and `bbc_mods.dll` next to `vodka.exe` in your VODKA root folder, and keep `mods\intimacy\packs\...` in the VODKA root folder (or use **BBC Mod Manager** to install automatically).
 3. Run **`Mandy-Areola-Patcher.exe`** once to add Mandy's matching chest areolas (see above).
 4. Launch GTA 6, open **Pause Menu → Mod Settings → Intimacy**, and toggle **Intimacy Framework** ON (or set `intimacy.enabled=1` in `mods.ini`).
 

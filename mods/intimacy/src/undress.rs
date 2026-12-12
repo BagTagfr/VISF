@@ -195,19 +195,18 @@ const FULL_EXTRA_SLOTS: &[u32] = &[
 
 /// Verified body-nude slots, item hashes, and default variant (`wardrobe.rs`, `undress.rs`, `helper-B.md`).
 /// Passing variant `0` causes `0x143E47940` inside `RVA_PUT_PIECE` to silently fail — must be `joaat("Base")`.
-/// Mandy uses Vicki's proven 3-piece topless chest (`VICKI_NIPPLES` + `VICKI_AREOLAS` + `VICKI_STAGE_SKIN`)
-/// so breasts & nipples render cleanly with intact areolas instead of Mandy's bare nipple-only piece.
+/// Mandy uses her own tone-matched nipple mesh (`ITEM_MANDY_NIPPLES = 0x768F_20FB`, from `packs.rpf@3a60010`,
+/// diffuse `27d85c83d55837f1`) so the 3D nipple tip matches Mandy's `bodyuppers` skin and the patched
+/// areola texture seamlessly (avoiding Vicki's pale `0xC4F3_ABEA` nipple cap mismatch).
 const BASE_VARIANT: u32 = 0x44E2_1C90;
 const SLOT_BODYNIPPLES: u32 = 0x560B_FB65;
-const SLOT_AREOLAS: u32 = 0x0458_B227;
-const SLOT_VICKI_STAGE_SKIN: u32 = 0x8F42_DC14;
 const SLOT_FEMALE_GENITALS: u32 = 0xC8BC_4E01;
 const SLOT_BODYHAIR_GENITALS: u32 = 0xA228_CC57;
 const SLOT_MALE_GENITALS: u32 = 0x2A7A_13A4;
 
-const ITEM_VICKI_NIPPLES: u32 = 0xC4F3_ABEA;
-const ITEM_VICKI_AREOLAS: u32 = 0xB6EB_5CA8;
-const ITEM_VICKI_STAGE_SKIN: u32 = 0xCE4D_EE0E;
+/// Mandy-tone-group `fr1` nipples (`packs.rpf@3a60010`, parent = shared fr1 nipples `0x74e793f4`,
+/// diffuse `27d85c83d55837f1`, exact match to Mandy's own `bodyuppers` & `Mandy-Areola-Patcher`).
+const ITEM_MANDY_NIPPLES: u32 = 0x768F_20FB;
 const ITEM_FR1_NIPPLES: u32 = 0xC4A5_0FF5;
 /// Lucia's `fr1` female genitals (`packs.rpf@63b7010`, lower diffuse `0x684784bdaaf9dd3c`, exact match to Lucia's `bodylowers`).
 const ITEM_FR1_GENITALS: u32 = 0x5BA5_864B;
@@ -348,9 +347,7 @@ fn required_female_pieces(is_mandy: bool, level: StripLevel) -> Vec<Piece> {
     let mut need = Vec::new();
     let add_chest = |out: &mut Vec<Piece>| {
         if is_mandy {
-            out.push(Piece { item: ITEM_VICKI_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
-            out.push(Piece { item: ITEM_VICKI_AREOLAS, variant: BASE_VARIANT, slot: SLOT_AREOLAS });
-            out.push(Piece { item: ITEM_VICKI_STAGE_SKIN, variant: BASE_VARIANT, slot: SLOT_VICKI_STAGE_SKIN });
+            out.push(Piece { item: ITEM_MANDY_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
         } else {
             out.push(Piece { item: ITEM_FR1_NIPPLES, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES });
         }
@@ -892,25 +889,24 @@ unsafe fn whitelist_nude_token_locked(b: usize, item: u32, variant: u32) {
 pub fn log_worn_summary(label: &str, ped: usize) {
     let list = worn_pieces(ped);
     let has_nip = list.iter().any(|p| p.slot == SLOT_BODYNIPPLES);
-    let has_areola = list.iter().any(|p| p.slot == SLOT_AREOLAS);
+    let nip_item = list.iter().find(|p| p.slot == SLOT_BODYNIPPLES).map(|p| p.item).unwrap_or(0);
     let has_fgen = list.iter().any(|p| p.slot == SLOT_FEMALE_GENITALS);
     let fgen_item = list.iter().find(|p| p.slot == SLOT_FEMALE_GENITALS).map(|p| p.item).unwrap_or(0);
     let has_mgen = list.iter().any(|p| p.slot == SLOT_MALE_GENITALS);
     let fgen_def = item_def_exists(ITEM_FR1_GENITALS);
     let mgen_f_def = item_def_exists(ITEM_MANDY_GENITALS);
-    let vnip_def = item_def_exists(ITEM_VICKI_NIPPLES);
-    let vare_def = item_def_exists(ITEM_VICKI_AREOLAS);
+    let mnip_def = item_def_exists(ITEM_MANDY_NIPPLES);
     let (layers, req_mode) = ped_comp_diag(ped).unwrap_or((u32::MAX, u8::MAX));
     let cloth: Vec<Piece> = list.iter().copied().filter(|&p| piece_should_strip(p, StripLevel::Full)).collect();
     if cloth.is_empty() {
         tracing::info!(
-            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces=0 male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(def={vnip_def}) areolas={has_areola}(def={vare_def})",
+            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces=0 male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(item={nip_item:#x},mandy_def={mnip_def})",
             list.len()
         );
     } else {
         let slots: Vec<String> = cloth.iter().map(|p| format!("{:#x}:{:#x}", p.slot, p.item)).collect();
         tracing::info!(
-            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces={} [{}] male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(def={vnip_def}) areolas={has_areola}(def={vare_def})",
+            "intimacy[diag] {label}: ped={ped:#x} worn={} layers={layers} req_mode={req_mode} clothing_pieces={} [{}] male_gen={has_mgen} fem_gen={has_fgen}(item={fgen_item:#x},lucia_def={fgen_def},mandy_def={mgen_f_def}) nipples={has_nip}(item={nip_item:#x},mandy_def={mnip_def})",
             list.len(),
             cloth.len(),
             slots.join(", ")

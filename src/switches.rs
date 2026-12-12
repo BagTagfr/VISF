@@ -293,12 +293,21 @@ pub fn set(key: &str, on: bool) -> bool {
     true
 }
 
+fn launcher_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+        dir.parent().map(PathBuf::from).or_else(|| Some(dir.to_path_buf()))
+    } else {
+        Some(dir.to_path_buf())
+    }
+}
+
 fn ini_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BBC_MODS_INI").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.parent()?.join("mods.ini"))
+    Some(launcher_root()?.join("mods.ini"))
 }
 
 fn saved_value(key: &str) -> Option<bool> {

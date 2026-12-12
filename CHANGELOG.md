@@ -1,5 +1,14 @@
 # VISF Changelog
 
+## v0.1.4-wip (2026-12-12)
+- **Fixed Mandy's broken / mismatched nipple texture during scenes (fixes [bbc-mods#10](https://github.com/fxceless/bbc-mods/issues/10)):**
+  - Root cause: `mods/intimacy/src/undress.rs` was still equipping Vicki's pale 3-piece chest (`0xC4F3_ABEA` nipples + `0xB6EB_5CA8` areolas + `0xCE4D_EE0E` stage skin) on Mandy instead of Mandy's own tone-matched nipple mesh, causing a pale polygonal cap on top of Mandy's patched areolas.
+  - Fix: VISF now equips Mandy's exact tone-matched `fr1` nipple piece (`0x768F_20FB` in `SLOT_BODYNIPPLES`, sharing diffuse `27d85c83d55837f1` with Mandy's `bodyuppers` and `Mandy-Areola-Patcher`), blending seamlessly on both LARP and VODKA without needing to re-run the patcher.
+- **Full VODKA Compatibility Layer Support (v0.6.3+):**
+  - Added non-invasive `GetRawInputData` host IAT tap in `mods/intimacy/src/mouse.rs` when the host runner (`vodka.exe`) already owns raw mouse input, so VISF orbit camera mouse look works cleanly without stealing raw mouse aiming from VODKA's aiming thread.
+  - Added flat-layout `mods.ini` support (`src/switches.rs`) and `bbc_loader_active` / GUI-launcher guard in `xinput1_4.dll` (skips IAT patching inside `vodka-launcher.exe`) plus self-bootstrapping fallback in `bbc_mods.dll`.
+- **Live-verified in-game:** Verified on VODKA v0.6.3 (`fem_gen=true(item=0x1ee1efb2,mandy_def=true)`, `nipples=true(item=0x768f20fb,mandy_def=true)`, `sharing host raw mouse input via GetRawInputData IAT tap`, clean post-exit restore).
+
 ## v0.1.3-wip (2026-12-12)
 - **Gamepad & Keyboard Whole-Scene Positioning (fixes [bbc-mods#8](https://github.com/fxceless/bbc-mods/issues/8)):**
   - Added smooth camera-relative whole-scene positioning on controller so you can move/lift/rotate both actors together out of furniture/walls: **Hold `RB` + Left Stick** (move Left/Right/Forward/Back), **Hold `RB` + Right Stick Up/Down** or **D-Pad Up/Down** (move Up/Down), **Hold `RB` + Right Stick Left/Right** or **D-Pad Left/Right** (rotate scene), **Hold `RB` + `L3`/`R3`** (reset).
