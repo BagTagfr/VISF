@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_NEXT, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2,
-    VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_4, VK_OEM_6,
-    VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_SHIFT,
+    GetAsyncKeyState, VK_BACK, VK_DIVIDE, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_MULTIPLY, VK_NEXT, VK_NUMPAD0,
+    VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9,
+    VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -71,6 +71,7 @@ use crate::rva::{
 static START_INSTANT: OnceLock<Instant> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static AUTO_UNDRESS: AtomicBool = AtomicBool::new(true);
+static SCENE_TOASTS: AtomicBool = AtomicBool::new(true);
 static PACKS: OnceLock<Mutex<Vec<AnimPack>>> = OnceLock::new();
 static SELECTED_PACK: AtomicUsize = AtomicUsize::new(0);
 static SELECTED_STAGE: AtomicUsize = AtomicUsize::new(0);
@@ -79,7 +80,48 @@ static LAST_REFRESH_MS: AtomicU64 = AtomicU64::new(0);
 static DIAG_FOLLOWUP_AT_MS: AtomicU64 = AtomicU64::new(0);
 static POST_EXIT_DIAG_AT_MS: AtomicU64 = AtomicU64::new(0);
 static POST_EXIT_PEDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-static NUDGE_ACTOR: AtomicU8 = AtomicU8::new(1);
+/// Keyboard Numpad nudge target: `0` = Actor 0 (Jason), `1` = Actor 1 (Mandy), `2` = Whole Scene (Both).
+static NUDGE_MODE: AtomicU8 = AtomicU8::new(2);
+
+fn scene_toast(title: &str, body: &str, duration_secs: f32) {
+    if SCENE_TOASTS.load(Ordering::Relaxed) {
+        undress::request_toast(title, body, duration_secs);
+    }
+}
+
+fn apply_scene_nudge(dxyz_world: Vec3, dyaw: f32, reset: bool, immediate_move: bool) -> bool {
+    let Some((new_anchor, new_yaw, off, yaw_off)) = skeleton::nudge_scene(dxyz_world, dyaw, reset) else {
+        return false;
+    };
+    camera::update_anchor(new_anchor, new_yaw);
+    if let Ok(mut s) = SESSION.lock() {
+        if s.active {
+            s.anchor = new_anchor;
+            s.anchor_yaw = new_yaw;
+        }
+    }
+    for i in 0..2 {
+        if let Some((ped, pos, wyaw)) = skeleton::actor_world_transform(i) {
+            if immediate_move {
+                undress::request_move_actor(ped, pos, wyaw);
+            } else {
+                undress::update_locked_target(ped, pos, wyaw);
+            }
+        }
+    }
+    if reset {
+        tracing::info!("intimacy: scene position reset to ({:.2}, {:.2}, {:.2}), yaw={:.2}", new_anchor.x, new_anchor.y, new_anchor.z, new_yaw);
+    } else if immediate_move {
+        tracing::info!(
+            "intimacy: scene offset = ({:+.2}, {:+.2}, {:+.2}), yaw={:+.1}deg",
+            off.x,
+            off.y,
+            off.z,
+            yaw_off.to_degrees()
+        );
+    }
+    true
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutfitChoice {
@@ -180,7 +222,21 @@ fn start_scene(
     let pack_idx = SELECTED_PACK.load(Ordering::Relaxed);
     let (pack_name, stage_id, stage_label, stage_total, fps, fc, looping, speed, strip, penis_bend_deg, oral_mouth_open, clips) = {
         let Ok(guard) = packs().lock() else { return false };
-        let Some(p) = guard.get(pack_idx).or_else(|| guard.first()) else { return false };
+        let Some(p) = guard.get(pack_idx).or_else(|| guard.first()) else {
+            let hint = pack::expected_packs_dir_hint();
+            tracing::error!(
+                "intimacy: cannot start scene — 0 .panim animation packs loaded! Expected packs in '{}'",
+                hint.display()
+            );
+            native_ui::dismiss_kitchen_choice_modal();
+            mandy_sink::release_modal_pause_token();
+            undress::request_toast(
+                "VISF - MISSING PACKS",
+                "Animation packs not found! Extract mods\\intimacy\\packs\\ into your LARP folder or reinstall via BBC Mod Manager.",
+                8.0,
+            );
+            return false;
+        };
         let stage = &p.stages[0];
         (
             p.name.clone(),
@@ -282,9 +338,9 @@ fn start_scene(
     face::start_scene(&stage_id, &stage_label, oral_mouth_open, speed, now);
     DIAG_FOLLOWUP_AT_MS.store(now + 4500, Ordering::Relaxed);
     let outfit_tag = if bikini_mode { " [Bikini]" } else if applied_strip == StripLevel::Full { " [Nude]" } else { "" };
-    undress::request_toast(
+    scene_toast(
         "INTIMACY",
-        &format!("{stage_label}{outfit_tag} [1/{stage_total}] | LB+D-Pad L/R: stage | LB+Y: outfit | LB+B: exit"),
+        &format!("{stage_label}{outfit_tag} [1/{stage_total}] | LB+D-Pad: stage | RB+Stick: move | LB+B: exit"),
         6.0,
     );
     tracing::info!(
@@ -315,8 +371,9 @@ fn switch_pack() {
     }
     let next = (cur_pack + 1) % count;
     SELECTED_PACK.store(next, Ordering::Relaxed);
+    let (live_anchor, live_yaw) = skeleton::current_scene_anchor().unwrap_or((anchor, anchor_yaw));
     let choice = if bikini_mode { OutfitChoice::MandyBikini } else { OutfitChoice::Auto };
-    start_scene(actor0, actor1, anchor, anchor_yaw, from_mandy_sink, choice);
+    start_scene(actor0, actor1, live_anchor, live_yaw, from_mandy_sink, choice);
 }
 
 fn switch_stage(delta: isize) {
@@ -383,7 +440,7 @@ fn switch_stage(delta: isize) {
                 s.strip_level = strip;
             }
         }
-        undress::request_toast("INTIMACY", &format!("{label} [{}/{stage_total}]", new_idx + 1), 3.5);
+        scene_toast("INTIMACY", &format!("{label} [{}/{stage_total}]", new_idx + 1), 3.5);
         let now = now_ms();
         audio::update_stage(&stage_id, &label, oral_mouth_open, speed, now);
         face::update_stage(&stage_id, &label, oral_mouth_open, speed, now);
@@ -426,7 +483,7 @@ fn stop_scene(reason: &str) {
     mandy_sink::set_suppress_reject(false);
     mandy_sink::set_mission_paused(false);
     bootycall::on_scene_stopped(reason == "user exit");
-    undress::request_toast("INTIMACY", "Scene ended - outfits & controls restored", 3.0);
+    scene_toast("INTIMACY", "Scene ended - outfits & controls restored", 3.0);
     tracing::info!("intimacy: scene STOPPED ({reason}); outfits & camera restored");
 }
 
@@ -644,7 +701,7 @@ fn tick_frame() {
             s.speed = (s.speed + 0.2).clamp(0.4, 2.5);
             audio::update_speed(s.speed);
             face::update_speed(s.speed);
-            undress::request_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);
+            scene_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);
             tracing::info!("intimacy: speed -> {:.2}x", s.speed);
         }
     } else if keys.pressed(VK_OEM_MINUS as i32) || pad.combo_pressed(gamepad::BTN_LB, gamepad::BTN_DPAD_DOWN) {
@@ -652,13 +709,13 @@ fn tick_frame() {
             s.speed = (s.speed - 0.2).clamp(0.4, 2.5);
             audio::update_speed(s.speed);
             face::update_speed(s.speed);
-            undress::request_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);
+            scene_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);
             tracing::info!("intimacy: speed -> {:.2}x", s.speed);
         }
     }
     if keys.pressed(VK_F6 as i32) || pad.combo_pressed(gamepad::BTN_LB, gamepad::BTN_RB) {
         let m = camera::cycle_mode();
-        undress::request_toast("CAMERA", m.label(), 2.5);
+        scene_toast("CAMERA", m.label(), 2.5);
         tracing::info!("intimacy: camera -> {}", m.label());
     }
     if keys.pressed(VK_F9 as i32) || pad.combo_pressed(gamepad::BTN_LB, gamepad::BTN_Y) {
@@ -690,7 +747,7 @@ fn tick_frame() {
             undress::request_strip(actor1, StripLevel::Full, true);
             "Completely Nude"
         };
-        undress::request_toast("OUTFIT", toast_label, 2.5);
+        scene_toast("OUTFIT", toast_label, 2.5);
         tracing::info!("intimacy: outfit mode -> {toast_label} (level={next:?}, bikini_mode={bikini_mode})");
     }
 
@@ -717,7 +774,11 @@ fn tick_frame() {
     if keys.held(b'K' as i32) { dpitch -= 1.2 * dt; }
     if keys.held(b'O' as i32) { ddist -= 1.5 * dt; }
     if keys.held(b'P' as i32) { ddist += 1.5 * dt; }
-    if pad.connected() && !pad.held(gamepad::BTN_LB) && camera::mode() == camera::CamMode::Orbit {
+    if pad.connected()
+        && !pad.held(gamepad::BTN_LB)
+        && !pad.held(gamepad::BTN_RB)
+        && camera::mode() == camera::CamMode::Orbit
+    {
         let (rx, ry) = pad.right_stick();
         let (lt, rt) = pad.triggers();
         dyaw += rx * 2.0 * dt;
@@ -726,6 +787,42 @@ fn tick_frame() {
     }
     if dyaw != 0.0 || dpitch != 0.0 || ddist != 0.0 {
         camera::adjust_orbit(dyaw, dpitch, ddist);
+    }
+
+    // Whole-scene positioning on Controller: Hold RB (without LB)
+    // - Left Stick: move Left / Right / Forward / Back (camera-relative)
+    // - Right Stick Up/Down or D-Pad Up/Down: move Up / Down (raise onto beds/couches/tables)
+    // - Right Stick Left/Right or D-Pad Left/Right: rotate whole scene
+    // - L3 or R3: reset scene position & rotation back to starting spot
+    if pad.connected() && pad.held(gamepad::BTN_RB) && !pad.held(gamepad::BTN_LB) {
+        let reset_scene = pad.combo_pressed(gamepad::BTN_RB, gamepad::BTN_LTHUMB)
+            || pad.combo_pressed(gamepad::BTN_RB, gamepad::BTN_RTHUMB);
+        if reset_scene {
+            if apply_scene_nudge(Vec3::ZERO, 0.0, true, true) {
+                scene_toast("POSITION", "Scene position reset", 2.0);
+            }
+        } else {
+            let (lx, ly) = pad.left_stick();
+            let (rx, ry) = pad.right_stick();
+            let dpad_z = (if pad.held(gamepad::BTN_DPAD_UP) { 1.0f32 } else { 0.0 })
+                - (if pad.held(gamepad::BTN_DPAD_DOWN) { 1.0f32 } else { 0.0 });
+            let dpad_yaw = (if pad.held(gamepad::BTN_DPAD_LEFT) { 1.0f32 } else { 0.0 })
+                - (if pad.held(gamepad::BTN_DPAD_RIGHT) { 1.0f32 } else { 0.0 });
+            let dz_in = if ry.abs() > 0.0 { ry } else { dpad_z };
+            let yaw_in = if rx.abs() > 0.0 { -rx } else { dpad_yaw };
+            if lx != 0.0 || ly != 0.0 || dz_in != 0.0 || yaw_in != 0.0 {
+                let (cam_right, cam_fwd) = camera::horizontal_basis();
+                let move_speed = 1.10 * dt;
+                let z_speed = 0.85 * dt;
+                let yaw_speed = 1.65 * dt;
+                let dxyz = cam_right
+                    .scale(lx * move_speed)
+                    .add(cam_fwd.scale(ly * move_speed))
+                    .add(Vec3::new(0.0, 0.0, dz_in * z_speed));
+                let dyaw = yaw_in * yaw_speed;
+                apply_scene_nudge(dxyz, dyaw, false, false);
+            }
+        }
     }
 
     // Live erection angle adjustment (Numpad 1 down, Numpad 3 up)
@@ -737,12 +834,26 @@ fn tick_frame() {
         tracing::info!("intimacy: penis bend -> {deg:+.0} deg");
     }
 
-    // Live actor alignment nudge (Numpad 4/6 X, 8/2 Y, 7/9 Z, 0 toggle actor, 5 reset)
+    // Live scene & actor alignment nudge (Numpad 4/6 X, 8/2 Y, 7/9 Z, / * rotate, 0 cycle target, 5 reset)
     if keys.pressed(VK_NUMPAD0 as i32) {
-        let cur = NUDGE_ACTOR.fetch_xor(1, Ordering::Relaxed) ^ 1;
-        tracing::info!("intimacy: alignment nudge target -> actor {cur}");
+        let prev = NUDGE_MODE.load(Ordering::Relaxed);
+        let next = match prev {
+            2 => 1,
+            1 => 0,
+            _ => 2,
+        };
+        NUDGE_MODE.store(next, Ordering::Relaxed);
+        let lbl = match next {
+            2 => "Whole Scene (Both)",
+            1 => "Partner (Mandy)",
+            _ => "Player (Jason)",
+        };
+        scene_toast("POSITION", &format!("Nudge target: {lbl}"), 2.0);
+        tracing::info!("intimacy: alignment nudge target -> {lbl} ({next})");
     }
-    let step = 0.02f32;
+    let shift_scene = keys.held(VK_SHIFT as i32);
+    let mode = if shift_scene { 2 } else { NUDGE_MODE.load(Ordering::Relaxed) };
+    let step = if mode == 2 { 0.05f32 } else { 0.02f32 };
     let mut n = Vec3::ZERO;
     if keys.pressed(VK_NUMPAD4 as i32) { n.x -= step; }
     if keys.pressed(VK_NUMPAD6 as i32) { n.x += step; }
@@ -750,20 +861,34 @@ fn tick_frame() {
     if keys.pressed(VK_NUMPAD2 as i32) { n.y -= step; }
     if keys.pressed(VK_NUMPAD7 as i32) { n.z -= step; }
     if keys.pressed(VK_NUMPAD9 as i32) { n.z += step; }
+    let mut rot_step = 0.0f32;
+    if keys.pressed(VK_DIVIDE as i32) { rot_step += 15.0f32.to_radians(); }
+    if keys.pressed(VK_MULTIPLY as i32) { rot_step -= 15.0f32.to_radians(); }
     let reset = keys.pressed(VK_NUMPAD5 as i32);
-    if reset || n != Vec3::ZERO {
-        let target = NUDGE_ACTOR.load(Ordering::Relaxed) as usize;
-        let (off, yaw) = skeleton::nudge_actor(target, n, 0.0, reset);
-        if let Some((ped, pos, wyaw)) = skeleton::actor_world_transform(target) {
-            undress::request_move_actor(ped, pos, wyaw);
+    if reset || n != Vec3::ZERO || rot_step != 0.0 {
+        if mode == 2 {
+            let (cam_right, cam_fwd) = camera::horizontal_basis();
+            let dxyz = cam_right
+                .scale(n.x)
+                .add(cam_fwd.scale(n.y))
+                .add(Vec3::new(0.0, 0.0, n.z));
+            if apply_scene_nudge(dxyz, rot_step, reset, true) && reset {
+                scene_toast("POSITION", "Scene position reset", 2.0);
+            }
+        } else {
+            let target = mode as usize;
+            let (off, yaw) = skeleton::nudge_actor(target, n, rot_step, reset);
+            if let Some((ped, pos, wyaw)) = skeleton::actor_world_transform(target) {
+                undress::request_move_actor(ped, pos, wyaw);
+            }
+            tracing::info!(
+                "intimacy: actor {target} alignment offset = ({:.3}, {:.3}, {:.3}), yaw={:.2}",
+                off.x,
+                off.y,
+                off.z,
+                yaw
+            );
         }
-        tracing::info!(
-            "intimacy: actor {target} alignment offset = ({:.3}, {:.3}, {:.3}), yaw={:.2}",
-            off.x,
-            off.y,
-            off.z,
-            yaw
-        );
     }
 }
 
@@ -848,9 +973,17 @@ fn register_switches() {
         group: "Intimacy",
         key: "intimacy.scene_camera",
         label: "Scene Orbit & POV Camera",
-        help: "Allow F6 to cycle Free Orbit, Jason POV, Mandy POV, and Close-Up camera angles during scenes.",
+        help: "Allow F6 / LB+RB to cycle Free Orbit, Jason POV, Mandy POV, and Close-Up camera angles during scenes.",
         get: camera::enabled,
         set: camera::set_enabled,
+    });
+    register(Switch {
+        group: "Intimacy",
+        key: "intimacy.scene_toasts",
+        label: "Scene Status Notifications",
+        help: "Show on-screen popups when starting a scene or switching stage, camera/POV, speed, or outfit (turn OFF for a clean HUD).",
+        get: || SCENE_TOASTS.load(Ordering::Relaxed),
+        set: |on| SCENE_TOASTS.store(on, Ordering::Relaxed),
     });
     register_choice(Choice {
         group: "Intimacy",
@@ -859,6 +992,9 @@ fn register_switches() {
         help: "Choose which drop-in animation pack from mods/intimacy/packs/ plays when a scene starts.",
         values: || {
             let Ok(g) = packs().lock() else { return vec!["default".into()] };
+            if g.is_empty() {
+                return vec!["MISSING! Extract mods/intimacy/packs/".into()];
+            }
             g.iter().map(|p| format!("{} ({} stages)", p.name, p.stages.len())).collect()
         },
         get: || SELECTED_PACK.load(Ordering::Relaxed),

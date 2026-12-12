@@ -71,6 +71,47 @@ static ORBIT_YAW: AtomicU32 = AtomicU32::new(0x3F49_0FDB); // ~0.785 rad (45 deg
 static ORBIT_PITCH: AtomicU32 = AtomicU32::new(0x3E4C_CCCD); // ~0.20 rad
 static ORBIT_DIST: AtomicU32 = AtomicU32::new(0x3F93_3333); // 1.15 m default
 static INDOORS: AtomicBool = AtomicBool::new(false);
+static CAM_FWD_X: AtomicU32 = AtomicU32::new(0);
+static CAM_FWD_Y: AtomicU32 = AtomicU32::new(0x3F80_0000); // (0, 1) default
+
+/// Updates the live camera anchor when the player repositions/rotates the whole scene.
+/// Compensates `ORBIT_YAW` by `-delta_yaw` so the Free Orbit camera stays steady in world space
+/// while the player watches the couple rotate to line up with beds/furniture.
+pub fn update_anchor(anchor: Vec3, anchor_yaw: f32) {
+    let old_yaw = f32::from_bits(ANCHOR_YAW.swap(anchor_yaw.to_bits(), Ordering::Relaxed));
+    let dyaw = anchor_yaw - old_yaw;
+    if dyaw.is_finite() && dyaw.abs() > 1e-6 {
+        let cur_orbit = f32::from_bits(ORBIT_YAW.load(Ordering::Relaxed));
+        ORBIT_YAW.store((cur_orbit - dyaw).to_bits(), Ordering::Relaxed);
+    }
+    ANCHOR_X.store(anchor.x.to_bits(), Ordering::Relaxed);
+    ANCHOR_Y.store(anchor.y.to_bits(), Ordering::Relaxed);
+    ANCHOR_Z.store(anchor.z.to_bits(), Ordering::Relaxed);
+}
+
+/// Returns the current camera's horizontal `(right, forward)` unit vectors in world XY space
+/// so scene positioning moves intuitively left/right/forward/back relative to the player's view.
+pub fn horizontal_basis() -> (Vec3, Vec3) {
+    let fx = f32::from_bits(CAM_FWD_X.load(Ordering::Relaxed));
+    let fy = f32::from_bits(CAM_FWD_Y.load(Ordering::Relaxed));
+    let len = (fx * fx + fy * fy).sqrt();
+    let fwd = if len > 1e-4 && fx.is_finite() && fy.is_finite() {
+        Vec3::new(fx / len, fy / len, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    // Right-handed Z-up: right = fwd x (0, 0, 1) = (fwd.y, -fwd.x, 0)
+    let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+    (right, fwd)
+}
+
+fn record_cam_fwd(fwd: Vec3) {
+    let len = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+    if len > 1e-4 && fwd.x.is_finite() && fwd.y.is_finite() {
+        CAM_FWD_X.store((fwd.x / len).to_bits(), Ordering::Relaxed);
+        CAM_FWD_Y.store((fwd.y / len).to_bits(), Ordering::Relaxed);
+    }
+}
 
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
@@ -119,6 +160,7 @@ pub fn set_scene(active: bool, anchor: Vec3, anchor_yaw: f32, actor0: usize, act
 
 unsafe fn write_cam_frame(frame: usize, pos: Vec3, target: Vec3, fov: f32, near: f32) {
     let fwd = target.sub(pos).normalize();
+    record_cam_fwd(fwd);
     let world_up = Vec3::new(0.0, 0.0, 1.0);
     let mut right = fwd.cross(world_up);
     if right.len_sq() < 1e-4 {
@@ -141,6 +183,14 @@ unsafe fn write_cam_frame(frame: usize, pos: Vec3, target: Vec3, fov: f32, near:
 
 /// Detour of `camManager::PropagateFrame(camFrame*)`.
 pub extern "C" fn hook_propagate_frame(frame: usize) {
+    if ACTIVE.load(Ordering::Acquire) && is_valid_ptr(frame) {
+        let m = mode();
+        if !ENABLED.load(Ordering::Relaxed) || m == CamMode::Game {
+            if let Some(f) = unsafe { crate::rva::rd::<[f32; 3]>(frame + F_FORWARD) } {
+                record_cam_fwd(Vec3::new(f[0], f[1], f[2]));
+            }
+        }
+    }
     if ACTIVE.load(Ordering::Acquire) && ENABLED.load(Ordering::Relaxed) && is_valid_ptr(frame) {
         let m = mode();
         if m != CamMode::Game {

@@ -430,6 +430,10 @@ struct ActorPoseSlot {
 }
 
 struct DriverState {
+    base_anchor: Vec3,
+    base_anchor_yaw: f32,
+    scene_offset: Vec3,
+    scene_yaw_offset: f32,
     anchor: Vec3,
     anchor_yaw: f32,
     fps: f32,
@@ -451,6 +455,10 @@ struct DriverState {
 }
 
 static DRIVER: Mutex<DriverState> = Mutex::new(DriverState {
+    base_anchor: Vec3::ZERO,
+    base_anchor_yaw: 0.0,
+    scene_offset: Vec3::ZERO,
+    scene_yaw_offset: 0.0,
     anchor: Vec3::ZERO,
     anchor_yaw: 0.0,
     fps: 30.0,
@@ -894,8 +902,14 @@ pub fn set_stage(
     let prev_t = st.time_secs;
     let prev_blend = smoothstep(st.blend);
     let cur_oral = st.prev_oral_mouth_open + (st.oral_mouth_open - st.prev_oral_mouth_open) * prev_blend;
-    st.anchor = anchor;
-    st.anchor_yaw = anchor_yaw;
+    if !crossfade {
+        st.base_anchor = anchor;
+        st.base_anchor_yaw = anchor_yaw;
+        st.scene_offset = Vec3::ZERO;
+        st.scene_yaw_offset = 0.0;
+    }
+    st.anchor = st.base_anchor.add(st.scene_offset);
+    st.anchor_yaw = st.base_anchor_yaw + st.scene_yaw_offset;
     st.fps = fps;
     st.frame_count = frame_count.max(1);
     st.looping = looping;
@@ -1060,6 +1074,41 @@ pub fn nudge_actor(actor_idx: usize, dxyz: Vec3, dyaw: f32, reset: bool) -> (Vec
         return (slot.nudge_xyz, slot.nudge_yaw);
     }
     (Vec3::ZERO, 0.0)
+}
+
+/// Moves and/or rotates the entire paired scene (both actors together) in world space so players
+/// can position the couple cleanly onto beds, couches, tables, or away from walls.
+/// Returns `(new_anchor, new_anchor_yaw, scene_offset, scene_yaw_offset)`.
+pub fn nudge_scene(dxyz_world: Vec3, dyaw: f32, reset: bool) -> Option<(Vec3, f32, Vec3, f32)> {
+    let Ok(mut st) = DRIVER.lock() else { return None };
+    if st.actors[0].is_none() && st.actors[1].is_none() {
+        return None;
+    }
+    if reset {
+        st.scene_offset = Vec3::ZERO;
+        st.scene_yaw_offset = 0.0;
+    } else {
+        let next = st.scene_offset.add(dxyz_world);
+        st.scene_offset = Vec3::new(
+            next.x.clamp(-4.0, 4.0),
+            next.y.clamp(-4.0, 4.0),
+            next.z.clamp(-1.5, 2.5),
+        );
+        let pi = std::f32::consts::PI;
+        st.scene_yaw_offset = (st.scene_yaw_offset + dyaw + pi).rem_euclid(2.0 * pi) - pi;
+    }
+    st.anchor = st.base_anchor.add(st.scene_offset);
+    st.anchor_yaw = st.base_anchor_yaw + st.scene_yaw_offset;
+    Some((st.anchor, st.anchor_yaw, st.scene_offset, st.scene_yaw_offset))
+}
+
+/// Returns the current live scene anchor `(world_pos, yaw_rad)` including any user positioning offset.
+pub fn current_scene_anchor() -> Option<(Vec3, f32)> {
+    let Ok(st) = DRIVER.lock() else { return None };
+    if st.actors[0].is_none() && st.actors[1].is_none() {
+        return None;
+    }
+    Some((st.anchor, st.anchor_yaw))
 }
 
 static ACTOR_PELVIS_VALID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];

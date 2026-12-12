@@ -1,5 +1,16 @@
 # VISF Changelog
 
+## v0.1.3-wip (2026-12-12)
+- **Gamepad & Keyboard Whole-Scene Positioning (fixes [bbc-mods#8](https://github.com/fxceless/bbc-mods/issues/8)):**
+  - Added smooth camera-relative whole-scene positioning on controller so you can move/lift/rotate both actors together out of furniture/walls: **Hold `RB` + Left Stick** (move Left/Right/Forward/Back), **Hold `RB` + Right Stick Up/Down** or **D-Pad Up/Down** (move Up/Down), **Hold `RB` + Right Stick Left/Right** or **D-Pad Left/Right** (rotate scene), **Hold `RB` + `L3`/`R3`** (reset).
+  - Keyboard parity: `Numpad 0` now cycles `Whole Scene (Both)` / `Partner (Mandy)` / `Player (Jason)` (`Shift + Numpad` always moves whole scene), plus `Numpad /` & `*` to rotate.
+  - Preserves scene position across stage/pack switches and keeps Orbit camera steady in world space while rotating.
+- **Hide In-Scene UI / Status Notifications toggle (fixes [bbc-mods#9](https://github.com/fxceless/bbc-mods/issues/9)):**
+  - Added **`Scene Status Notifications`** (`intimacy.scene_toasts`, default ON) in **Pause Menu → Mod Settings → Intimacy** so you can turn off all camera/POV/stage/speed/outfit popups for a clean HUD.
+- **Pack Discovery & T-Pose Safeguard:**
+  - Expanded `packs_dir()` to search both standard (`bin\larp.exe`) and flat (`larp.exe` in root) layouts as well as DLL-relative `mods\intimacy\packs\` paths, skipping empty folders.
+  - Removed the broken 5-bone T-pose placeholder fallback — if `.panim` packs are missing, VISF now logs the exact expected path and shows a clear notification instead of running a broken pose.
+
 ## v0.1.2-wip (2026-12-11)
 - **Fixed keyboard/mouse & custom `controls.ini` activation on Mandy's native safehouse prompts (*Spend Time With Mandy* / *Send Mandy Home*):**
   - Replaced hardcoded `E` / `G` and raw XInput polling with native reading of each registered `CUiPrompt`'s own `CStandardPromptMode` (`[prompt + 0xC40]`, pressed bit `+0x10` bit 0 & progress `+0x14`) updated directly by GTA 6's `CControl`.

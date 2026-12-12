@@ -1,10 +1,11 @@
 //! Drop-in `.panim` binary animation pack loader, zero-dependency `pack.json` parser,
-//! frame sampler (with cross-fade blending), and built-in 4-stage fallback pack.
+//! and frame sampler (with cross-fade blending).
 
+use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::math::{Quat, Vec3, joaat32};
+use crate::math::{Quat, Vec3};
 
 const PANIM_MAGIC: &[u8; 4] = b"PANM";
 const PANIM_VERSION: u16 = 1;
@@ -214,21 +215,113 @@ pub fn parse_panim(data: &[u8]) -> Result<PanimClip, String> {
     })
 }
 
-/// Resolves the packs directory: `BBC_INTIMACY_PACKS` env var, or `<exe_dir>/../mods/intimacy/packs`.
-pub fn packs_dir() -> Option<PathBuf> {
-    if let Ok(v) = std::env::var("BBC_INTIMACY_PACKS") {
-        let p = PathBuf::from(v.trim());
-        if p.is_dir() {
-            return Some(p);
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleExW(flags: u32, module_name: *const c_void, out_module: *mut *mut c_void) -> i32;
+    fn GetModuleFileNameW(module: *mut c_void, buf: *mut u16, size: u32) -> u32;
+}
+
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+
+/// Returns the directory holding the binary (`bbc_mods.dll` or `larp.exe`) containing this module.
+fn self_module_dir() -> Option<PathBuf> {
+    let mut hmod: *mut c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            self_module_dir as *const () as *const c_void,
+            &mut hmod,
+        )
+    };
+    if ok == 0 || hmod.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..n])).parent().map(PathBuf::from)
+}
+
+/// Returns true if `dir` is a directory containing at least one `<pack>/pack.json`.
+fn has_any_pack(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .any(|p| p.is_dir() && p.join("pack.json").is_file())
+}
+
+fn push_pack_candidates_for_dir(out: &mut Vec<PathBuf>, base_dir: &Path) {
+    if let Some(parent) = base_dir.parent() {
+        let p = parent.join("mods").join("intimacy").join("packs");
+        if !out.contains(&p) {
+            out.push(p);
         }
     }
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?.parent()?;
-    let p = parent.join("mods").join("intimacy").join("packs");
-    if p.is_dir() {
-        return Some(p);
+    let p_direct = base_dir.join("mods").join("intimacy").join("packs");
+    if !out.contains(&p_direct) {
+        out.push(p_direct);
     }
-    None
+    if let Some(parent) = base_dir.parent() {
+        let p_packs = parent.join("packs");
+        if !out.contains(&p_packs) {
+            out.push(p_packs);
+        }
+    }
+    let p_local_packs = base_dir.join("packs");
+    if !out.contains(&p_local_packs) {
+        out.push(p_local_packs);
+    }
+}
+
+/// Ordered candidate directories where drop-in `.panim` packs may live across standard (`bin\larp.exe`),
+/// flat (`larp.exe` in LARP root), and DLL-relative installs.
+pub fn packs_dir_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(v) = std::env::var("BBC_INTIMACY_PACKS") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            out.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            push_pack_candidates_for_dir(&mut out, exe_dir);
+        }
+    }
+    if let Some(dll_dir) = self_module_dir() {
+        push_pack_candidates_for_dir(&mut out, &dll_dir);
+    }
+    out
+}
+
+fn first_populated_packs_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.is_dir() && has_any_pack(p)).cloned()
+}
+
+/// Resolves the active packs directory (checking `BBC_INTIMACY_PACKS`, standard `..\mods\intimacy\packs`,
+/// flat `mods\intimacy\packs`, DLL-relative paths, and `packs\`) — requiring at least one valid `pack.json`.
+#[allow(dead_code)]
+pub fn packs_dir() -> Option<PathBuf> {
+    let cands = packs_dir_candidates();
+    first_populated_packs_dir(&cands)
+}
+
+/// Canonical expected packs path (`<larp_root>\mods\intimacy\packs`) for error messages.
+pub fn expected_packs_dir_hint() -> PathBuf {
+    let base = self_module_dir()
+        .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)))
+        .map(|d| {
+            if d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+                d.parent().map(PathBuf::from).unwrap_or(d)
+            } else {
+                d
+            }
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("mods").join("intimacy").join("packs")
 }
 
 /// Minimal zero-dependency extractor for string fields inside a flat JSON object slice.
@@ -401,11 +494,13 @@ pub fn load_pack_dir(dir: &Path) -> Result<AnimPack, String> {
     Ok(AnimPack { id, name, anchor_type, stages })
 }
 
-/// Loads all external packs from `packs_dir()`, falling back to the built-in 4-stage test pack
-/// if no external packs exist on disk yet.
+/// Loads all external `.panim` animation packs from `packs_dir()`.
+/// Never falls back to a broken partial-skeleton placeholder — if zero packs are found, logs the
+/// exact expected path and searched candidates so the user can fix their install cleanly.
 pub fn load_all_packs() -> Vec<AnimPack> {
     let mut packs = Vec::new();
-    if let Some(dir) = packs_dir() {
+    let candidates = packs_dir_candidates();
+    if let Some(dir) = first_populated_packs_dir(&candidates) {
         if let Ok(entries) = fs::read_dir(&dir) {
             let mut dirs: Vec<PathBuf> = entries
                 .filter_map(|e| e.ok().map(|e| e.path()))
@@ -429,174 +524,21 @@ pub fn load_all_packs() -> Vec<AnimPack> {
         }
     }
     if packs.is_empty() {
-        packs.push(builtin_sample_pack());
+        let searched = candidates
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        tracing::error!(
+            "intimacy: NO .panim animation packs found! Expected packs in '{}' (searched: {}). Extract the full VISF zip (including mods\\intimacy\\packs\\) into your LARP folder or reinstall with BBC Mod Manager.",
+            expected_packs_dir_hint().display(),
+            searched,
+        );
     } else {
         // Put `mandy_bedroom_core` first so Billyy's 11-position bedroom pack is default Pack 0.
         packs.sort_by_key(|p| if p.id == "mandy_bedroom_core" { 0u8 } else { 1u8 });
     }
     packs
-}
-
-/// Built-in 4-stage procedural verification pack so the Runtime Skeleton Pose Driver,
-/// stage switcher, speed control, undressing, camera, and Mandy sink trigger work out of the box
-/// and can be replaced immediately by dropping Blender `.panim` packs into `mods/intimacy/packs/`.
-pub fn builtin_sample_pack() -> AnimPack {
-    let fps = 30.0f32;
-    let frames = 60usize;
-    let pi = std::f32::consts::PI;
-
-    let make_stage = |id: &str,
-                      label: &str,
-                      amp: f32,
-                      p0: f32,
-                      p1: f32,
-                      arm: f32,
-                      o0: Vec3,
-                      y0: f32,
-                      o1: Vec3,
-                      y1: f32,
-                      strip: StripLevel|
-     -> Stage {
-        let mut a0_pelv_r = Vec::with_capacity(frames);
-        let mut a0_pelv_t = Vec::with_capacity(frames);
-        let mut a0_spine = Vec::with_capacity(frames);
-        let mut a0_head = Vec::with_capacity(frames);
-        let mut a0_la = Vec::with_capacity(frames);
-        let mut a0_ra = Vec::with_capacity(frames);
-
-        let mut a1_pelv_r = Vec::with_capacity(frames);
-        let mut a1_pelv_t = Vec::with_capacity(frames);
-        let mut a1_spine = Vec::with_capacity(frames);
-        let mut a1_head = Vec::with_capacity(frames);
-        let mut a1_la = Vec::with_capacity(frames);
-        let mut a1_ra = Vec::with_capacity(frames);
-
-        let ax = Vec3::new(1.0, 0.0, 0.0);
-        for f in 0..frames {
-            let ph = 2.0 * pi * (f as f32) / (frames as f32);
-            let (s, c) = ph.sin_cos();
-            a0_pelv_r.push(Quat::from_axis_angle(ax, p0 + 0.08 * s));
-            a0_pelv_t.push(Vec3::new(0.0, amp * s, 0.03 * c));
-            a0_spine.push(Quat::from_axis_angle(ax, 0.12 + 0.06 * s));
-            a0_head.push(Quat::from_axis_angle(ax, -0.15 + 0.05 * c));
-            a0_la.push(Quat::from_axis_angle(ax, arm + 0.05 * s));
-            a0_ra.push(Quat::from_axis_angle(ax, arm - 0.05 * s));
-
-            a1_pelv_r.push(Quat::from_axis_angle(ax, p1 - 0.10 * s));
-            a1_pelv_t.push(Vec3::new(0.0, -amp * s, 0.04 * c));
-            a1_spine.push(Quat::from_axis_angle(ax, -0.10 - 0.06 * s));
-            a1_head.push(Quat::from_axis_angle(ax, 0.18 + 0.07 * s));
-            a1_la.push(Quat::from_axis_angle(ax, arm * 0.8 + 0.06 * c));
-            a1_ra.push(Quat::from_axis_angle(ax, arm * 0.8 - 0.06 * c));
-        }
-
-        let h_pelv = joaat32("SKEL_Pelvis");
-        let h_sp2 = joaat32("SKEL_Spine2");
-        let h_head = joaat32("SKEL_Head");
-        let h_la = joaat32("SKEL_L_UpperArm");
-        let h_ra = joaat32("SKEL_R_UpperArm");
-
-        Stage {
-            id: id.to_owned(),
-            label: label.to_owned(),
-            default_speed: 1.0,
-            strip,
-            penis_bend_deg: 0.0,
-            oral_mouth_open: 0.0,
-            clip: PanimClip {
-                fps,
-                frame_count: frames as u32,
-                looping: true,
-                duration: (frames as f32) / fps,
-                actors: vec![
-                    ActorClip {
-                        root_offset: o0,
-                        root_yaw: y0,
-                        rig_kind: 0,
-                        tracks: vec![
-                            BoneTrack { bone_hash: h_pelv, rot: Some(a0_pelv_r), trans: Some(a0_pelv_t) },
-                            BoneTrack { bone_hash: h_sp2, rot: Some(a0_spine), trans: None },
-                            BoneTrack { bone_hash: h_head, rot: Some(a0_head), trans: None },
-                            BoneTrack { bone_hash: h_la, rot: Some(a0_la), trans: None },
-                            BoneTrack { bone_hash: h_ra, rot: Some(a0_ra), trans: None },
-                        ],
-                    },
-                    ActorClip {
-                        root_offset: o1,
-                        root_yaw: y1,
-                        rig_kind: 1,
-                        tracks: vec![
-                            BoneTrack { bone_hash: h_pelv, rot: Some(a1_pelv_r), trans: Some(a1_pelv_t) },
-                            BoneTrack { bone_hash: h_sp2, rot: Some(a1_spine), trans: None },
-                            BoneTrack { bone_hash: h_head, rot: Some(a1_head), trans: None },
-                            BoneTrack { bone_hash: h_la, rot: Some(a1_la), trans: None },
-                            BoneTrack { bone_hash: h_ra, rot: Some(a1_ra), trans: None },
-                        ],
-                    },
-                ],
-            },
-        }
-    };
-
-    AnimPack {
-        id: "mandy_bedroom_core".to_owned(),
-        name: "Mandy Bedroom Core (Built-in Test Pack)".to_owned(),
-        anchor_type: "bed".to_owned(),
-        stages: vec![
-            make_stage(
-                "stage0_foreplay",
-                "Foreplay Embrace",
-                0.02,
-                0.05,
-                -0.05,
-                0.45,
-                Vec3::new(0.0, -0.28, 0.0),
-                0.0,
-                Vec3::new(0.0, 0.28, 0.0),
-                pi,
-                StripLevel::Top,
-            ),
-            make_stage(
-                "stage1_position_a",
-                "Position A (Missionary Slot)",
-                0.06,
-                0.25,
-                -0.20,
-                0.55,
-                Vec3::new(0.0, -0.18, 0.0),
-                0.0,
-                Vec3::new(0.0, 0.18, 0.0),
-                pi,
-                StripLevel::Full,
-            ),
-            make_stage(
-                "stage2_position_b",
-                "Position B (Rear Slot)",
-                0.07,
-                0.18,
-                0.30,
-                0.40,
-                Vec3::new(0.0, -0.32, 0.0),
-                0.0,
-                Vec3::new(0.0, 0.08, 0.0),
-                0.0,
-                StripLevel::Full,
-            ),
-            make_stage(
-                "stage3_position_c",
-                "Position C (Top Slot)",
-                0.06,
-                -0.22,
-                0.20,
-                0.35,
-                Vec3::new(0.0, 0.0, 0.0),
-                0.0,
-                Vec3::new(0.0, 0.05, 0.15),
-                pi,
-                StripLevel::Full,
-            ),
-        ],
-    }
 }
 
 #[cfg(test)]
@@ -665,5 +607,24 @@ mod tests {
         assert_eq!(json_vec3_field(objs[0], "actor1_offset"), Some(Vec3::new(0.05, -0.10, 0.04)));
         assert_eq!(json_vec3_field(objs[1], "actor1_offset"), None);
         assert_eq!(json_str_field(objs[1], "strip").as_deref(), Some("full"));
+    }
+
+    #[test]
+    fn packs_dir_finds_flat_and_skips_empty_candidate() {
+        let base = std::env::temp_dir().join(format!("visf-pack-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let empty = base.join("empty_packs");
+        let populated = base.join("flat_larp").join("mods").join("intimacy").join("packs");
+        let pack_sub = populated.join("mandy_bedroom_core");
+        fs::create_dir_all(&empty).unwrap();
+        fs::create_dir_all(&pack_sub).unwrap();
+        fs::write(pack_sub.join("pack.json"), "{}").unwrap();
+
+        let mut cands = Vec::new();
+        cands.push(empty.clone());
+        push_pack_candidates_for_dir(&mut cands, &base.join("flat_larp"));
+        let found = first_populated_packs_dir(&cands);
+        assert_eq!(found.as_deref(), Some(populated.as_path()));
+        let _ = fs::remove_dir_all(&base);
     }
 }

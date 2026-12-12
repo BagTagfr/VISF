@@ -8,7 +8,7 @@
 
 ---
 
-## Current Features (v0.1.2-wip)
+## Current Features (v0.1.3-wip)
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
@@ -58,8 +58,8 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.2-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.2-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
+1. Download **`VISF-v0.1.3-wip.zip`** and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.3-wip.zip`** directly into your **LARP** folder (so `bin\xinput1_4.dll`, `bin\bbc_mods.dll`, and `mods\intimacy\packs\...` land inside your LARP folder — never replaces `bin\larp.exe`).
 3. Run **`Mandy-Areola-Patcher.exe`** once to add Mandy's matching chest areolas (see above).
 4. Launch GTA 6, open **Pause Menu → Mod Settings → Intimacy**, and toggle **Intimacy Framework** ON (or set `intimacy.enabled=1` in `mods.ini`).
 
@@ -75,11 +75,13 @@ To get the exact complete Mandy body (matching rosy-tan areolas, nipples, and sk
 | Quick Replay Trigger (nearby Mandy/NPC) | `F8` | `LB + D-Pad Up` |
 | Next / Previous Animation Stage | `]` / `[` or `PgUp` / `PgDn` | `LB + D-Pad Right / Left` |
 | Speed Up / Slow Down | `+` / `-` | `LB + D-Pad Up / Down` |
-| Cycle Scene Camera (Orbit / POV / Close-Up) | `F6` | `F6` |
-| Orbit Camera Pitch / Yaw / Zoom | Mouse or `I/J/K/L` + `O/P` | Right Stick |
-| Cycle Undress Level | `F9` | — |
-| Nudge Actor Alignment / Erection Angle | `Numpad 4/6/8/2/7/9`, `Numpad 1/3` | — |
-| End Scene Cleanly | `F10` or `Backspace` | `B` / `Back` |
+| Cycle Scene Camera (Orbit / POV / Close-Up) | `F6` | `LB + RB` |
+| Orbit Camera Pitch / Yaw / Zoom | Mouse or `I/J/K/L` + `O/P` | Right Stick + `LT`/`RT` |
+| Move / Lift / Rotate Whole Scene | `Numpad 4/6/8/2/7/9`, `/`/`*` (`Numpad 0` target, `5` reset) | Hold `RB` + Left Stick (move), `RB` + Right Stick/D-Pad (height & rotate), `RB` + `L3`/`R3` (reset) |
+| Cycle Undress Level | `F9` | `LB + Y` |
+| Adjust Erection Angle | `Numpad 1/3` | — |
+| Hide Scene Status Notifications | **Mod Settings → Intimacy → Scene Status Notifications** | **Mod Settings → Intimacy → Scene Status Notifications** |
+| End Scene Cleanly | `F10` or `Backspace` | `LB + B` |
 
 ---
 

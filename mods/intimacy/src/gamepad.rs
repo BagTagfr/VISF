@@ -27,6 +27,8 @@ pub const BTN_DPAD_UP: u16 = 0x0001;
 pub const BTN_DPAD_DOWN: u16 = 0x0002;
 pub const BTN_DPAD_LEFT: u16 = 0x0004;
 pub const BTN_DPAD_RIGHT: u16 = 0x0008;
+pub const BTN_LTHUMB: u16 = 0x0040;
+pub const BTN_RTHUMB: u16 = 0x0080;
 pub const BTN_LB: u16 = 0x0100;
 pub const BTN_RB: u16 = 0x0200;
 #[allow(dead_code)]
@@ -133,6 +135,22 @@ impl PadState {
             && (self.cur.buttons & (BTN_LB | BTN_RB)) == 0
             && (self.cur.buttons & btn) == btn
             && (self.prev_buttons & btn) == 0
+    }
+
+    /// Normalized Left Stick `(x, y)` in `[-1, 1]` with radial deadzone `0.22`.
+    pub fn left_stick(&self) -> (f32, f32) {
+        if !self.connected {
+            return (0.0, 0.0);
+        }
+        let mut x = (self.cur.thumb_lx as f32 / 32767.0).clamp(-1.0, 1.0);
+        let mut y = (self.cur.thumb_ly as f32 / 32767.0).clamp(-1.0, 1.0);
+        if x.abs() < 0.22 {
+            x = 0.0;
+        }
+        if y.abs() < 0.22 {
+            y = 0.0;
+        }
+        (x, y)
     }
 
     /// Normalized Right Stick `(x, y)` in `[-1, 1]` with radial deadzone `0.22`.
