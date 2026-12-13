@@ -68,12 +68,12 @@ Both texture patches modify **only** specific unused/target chunks inside your o
   3. Backs up your original file to `data\ttdb\ui\ttdb_ui.ttpf.bbc-orig`, patches **only** 22 unused slots (20 unused collectible card-back slots + `APP_ICON_CRYPTO` + `APP_ICON_GROUP_MESSENGER`), and verifies the patched output. Click **Restore** anytime to go back to 100% stock.
 - *Without this patch, Pester and Fappages still function without crashing, but show stock placeholder card-backs and unused stock app icons.*
 
-### 2. Mandy Complete Body Setup (Areolas + Nipples + Skin-Tone-Matched Vagina)
-1. **Skin-Tone-Matched Vagina & Nipples (Automatic in VISF — No Extra Step Required):**
-   - VISF automatically streams and equips Mandy's exact **skin-tone-matched `fr1` vagina (`0x1EE1_EFB2`, lower diffuse `0x02c1b0930d8c1f3f`, byte-for-byte match to Mandy's `bodylowers`)** and **Mandy-tone nipples (`0x768F_20FB`)** at runtime whenever a scene starts, and removes them cleanly on exit.
-2. **Matching Rosy-Tan Chest Areolas (1-Click Patcher — Required Once):**
+### 2. Mandy Complete Body Setup (Areolas + Nipples + Skin-Tone-Matched Vagina — Required for BOTH VISF & VICBBE)
+1. **Skin-Tone-Matched Vagina & Nipples (Automatic in BOTH VISF & VICBBE — No Extra Step Required):**
+   - Both **VISF** and **VICBBE** standalone automatically stream, whitelist, and equip Mandy's exact **skin-tone-matched `fr1` vagina (`0x1EE1_EFB2`, lower diffuse `0x02c1b0930d8c1f3f`, byte-for-byte match to Mandy's `bodylowers`)** and **Mandy-tone nipples (`0x768F_20FB`)** at runtime.
+2. **Matching Rosy-Tan Chest Areolas (1-Click Patcher — Required Once for BOTH VISF & VICBBE):**
    - Stock GTA 6 ships Mandy's chest diffuse texture (`#988` inside `data\ttdb\peds\ttdb_peds_1_3.ttpf`) with smooth, unpainted skin over the chest area.
-   - Run **`Mandy-Areola-Patcher.exe`** (from **[Releases](../../releases)**) — **or** click **Apply Mandy Areola Patch** on the VISF tab inside **BBC Mod Manager** (backs up `ttdb_peds_1_3.ttpf.bbc-orig`, takes ~2 seconds, 1-click Restore anytime).
+   - Run **`Mandy-Areola-Patcher.exe`** (from **[Releases](../../releases)**) — **or** click **Apply Mandy Areola Patch** on the VISF tab inside **BBC Mod Manager** (backs up `ttdb_peds_1_3.ttpf.bbc-orig`, takes ~2 seconds, 1-click Restore anytime). Apply it once and **both** VISF and **[VICBBE](https://github.com/fxceless/VICBBE)** automatically use it.
 
 ---
 
