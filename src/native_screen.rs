@@ -153,60 +153,118 @@ fn screen_lock() -> std::sync::MutexGuard<'static, Option<Screen>> {
     SCREEN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn alloc_slot(next: &mut u32, text: &str) -> u32 {
+    let s = (*next).min(HASH_SLOT_MASK);
+    *next += 1;
+    set_text(s, text);
+    s
+}
+
+fn push_choice_row(
+    next: &mut u32,
+    c: switches::ChoiceEntry,
+    target_rows: &mut Vec<usize>,
+    screen: &mut Screen,
+) {
+    let values = c.values();
+    if values.is_empty() {
+        return;
+    }
+    let current = c.get().min(values.len() - 1);
+    // The value now is shown in the label ("Lucia plays as: Vicki").
+    let label_slot = alloc_slot(next, &format!("{}: {}", c.label, values[current]));
+    let desc_slot = alloc_slot(next, c.help);
+    target_rows.push(screen.rows.len());
+    screen.rows.push(Row {
+        source: Source::ModChoice(c.key),
+        on_index: 0,
+        current,
+        values,
+        switch: false,
+        enabled: true,
+        label_slot,
+        desc_slot,
+    });
+}
+
+fn push_switch_row(
+    next: &mut u32,
+    t: switches::SwitchEntry,
+    target_rows: &mut Vec<usize>,
+    screen: &mut Screen,
+) {
+    let on = t.get();
+    let label_slot = alloc_slot(next, t.label);
+    let desc_slot = alloc_slot(next, t.help);
+    target_rows.push(screen.rows.len());
+    screen.rows.push(Row {
+        source: Source::Mod(t.key),
+        on_index: 1,
+        values: vec!["Off".to_owned(), "On".to_owned()],
+        current: usize::from(on),
+        switch: true,
+        enabled: true,
+        label_slot,
+        desc_slot,
+    });
+}
+
 /// Builds the screen's tabs and rows and writes every text into the text table. Slots are given
 /// in order, so a rebuild of the same screen keeps them.
 fn build(kind: u32) -> Screen {
     let mut next = FIRST_DYNAMIC_SLOT;
-    let mut slot = |text: &str| {
-        let s = next.min(HASH_SLOT_MASK);
-        next += 1;
-        set_text(s, text);
-        s
-    };
     let mut screen = Screen { kind, ..Default::default() };
     if kind == SCREEN_MODS {
         for (group, list, choices) in switches::tabs() {
-            let title = slot(group);
-            let title_slot = slot(&group.to_uppercase());
-            let mut rows = Vec::new();
-            for c in choices {
-                let values = c.values();
-                if values.is_empty() {
-                    continue;
+            let title = alloc_slot(&mut next, group);
+            let is_pad_key = |k: &str| k.contains(".pad_") || k.ends_with(".controller_swap");
+            let is_kbm_key = |k: &str| k.contains(".key_");
+            let has_keybind_sections = choices.iter().any(|c| is_pad_key(c.key) || is_kbm_key(c.key));
+
+            if has_keybind_sections {
+                let mut sections = Vec::new();
+                let mut main_rows = Vec::new();
+                for c in choices.iter().copied().filter(|c| !is_pad_key(c.key) && !is_kbm_key(c.key)) {
+                    push_choice_row(&mut next, c, &mut main_rows, &mut screen);
                 }
-                let current = c.get().min(values.len() - 1);
-                // The value now is shown in the label ("Lucia plays as: Vicki").
-                let label_slot = slot(&format!("{}: {}", c.label, values[current]));
-                let desc_slot = slot(c.help);
-                rows.push(screen.rows.len());
-                screen.rows.push(Row {
-                    source: Source::ModChoice(c.key),
-                    on_index: 0,
-                    current,
-                    values,
-                    switch: false,
-                    enabled: true,
-                    label_slot,
-                    desc_slot,
-                });
+                for t in list {
+                    push_switch_row(&mut next, t, &mut main_rows, &mut screen);
+                }
+                if !main_rows.is_empty() {
+                    let title_slot = alloc_slot(&mut next, &group.to_uppercase());
+                    sections.push(ScreenSection { title_slot, rows: main_rows });
+                }
+
+                let mut pad_rows = Vec::new();
+                for c in choices.iter().copied().filter(|c| is_pad_key(c.key)) {
+                    push_choice_row(&mut next, c, &mut pad_rows, &mut screen);
+                }
+                if !pad_rows.is_empty() {
+                    let title_slot = alloc_slot(&mut next, "CONTROLLER KEYBINDS");
+                    sections.push(ScreenSection { title_slot, rows: pad_rows });
+                }
+
+                let mut kbm_rows = Vec::new();
+                for c in choices.iter().copied().filter(|c| is_kbm_key(c.key)) {
+                    push_choice_row(&mut next, c, &mut kbm_rows, &mut screen);
+                }
+                if !kbm_rows.is_empty() {
+                    let title_slot = alloc_slot(&mut next, "KEYBOARD & MOUSE KEYBINDS");
+                    sections.push(ScreenSection { title_slot, rows: kbm_rows });
+                }
+
+                screen.tabs.push(ScreenTab { cat_id: HASH_PREFIX | title, sections });
+            } else {
+                let title_slot = alloc_slot(&mut next, &group.to_uppercase());
+                let mut rows = Vec::new();
+                for c in choices {
+                    push_choice_row(&mut next, c, &mut rows, &mut screen);
+                }
+                for t in list {
+                    push_switch_row(&mut next, t, &mut rows, &mut screen);
+                }
+                screen.tabs.push(ScreenTab { cat_id: HASH_PREFIX | title, sections: vec![ScreenSection { title_slot, rows }] });
             }
-            for t in list {
-                let on = t.get();
-                let label_slot = slot(t.label);
-                let desc_slot = slot(t.help);
-                rows.push(screen.rows.len());
-                screen.rows.push(Row {
-                    source: Source::Mod(t.key),
-                    on_index: 1,
-                    values: vec!["Off".to_owned(), "On".to_owned()],
-                    current: usize::from(on),
-                    switch: true,
-                    enabled: true,
-                    label_slot,
-                    desc_slot,
-                });
-            }
-            screen.tabs.push(ScreenTab { cat_id: HASH_PREFIX | title, sections: vec![ScreenSection { title_slot, rows }] });
         }
     }
     screen

@@ -479,14 +479,16 @@ pub fn request_abort() {
 }
 
 /// Frame-tick entry (called from `lib.rs::tick_frame`).
-/// Consumes `phone::take_invite_accepted()` and handles keyboard/controller activation of the
-/// native bottom-right crib `CUiPrompt`s (`primary` = `E`/Controller `Y`, `secondary` = `G`/Controller `X`,
-/// and `furn_primary` / `furn_secondary` = context-specific Furniture / Public Wall / Car Sex prompts).
+/// Consumes `phone::take_companion_invite_accepted()` and handles keyboard/controller activation of
+/// the native bottom-right crib `CUiPrompt`s (`primary` = Spend Time, `secondary` = Send Home,
+/// `furn_primary` / `furn_secondary` = context-specific Furniture / Public Wall / Car Sex prompts)
+/// plus optional anytime `dismiss_hotkey` (for both Mandy and booked Fappages escorts).
 pub fn tick_frame(
     primary_pressed: bool,
     secondary_pressed: bool,
     furn_primary: bool,
     furn_secondary: bool,
+    dismiss_hotkey: bool,
 ) {
     if !crate::is_enabled() || !crate::phone::is_bootycall_enabled() {
         if HAS_SCRIPT_WORK.load(Ordering::Acquire) {
@@ -500,13 +502,12 @@ pub fn tick_frame(
         request_start_companion(spec);
     }
 
-    // 2a. Handle context-specific native furniture / public wall / car sex prompts
-    if FURNITURE_PROMPT_VISIBLE.load(Ordering::Acquire)
-        && !crate::is_scene_active()
+    let ui_free = !crate::is_scene_active()
         && !crate::native_ui::is_modal_open()
-        && !crate::rva::is_cellphone_active()
-        && (furn_primary || furn_secondary)
-    {
+        && !crate::rva::is_cellphone_active();
+
+    // 2a. Handle context-specific native furniture / public wall / car sex prompts
+    if ui_free && FURNITURE_PROMPT_VISIBLE.load(Ordering::Acquire) && (furn_primary || furn_secondary) {
         if let Some((prim, sec)) = crate::furniture::active_targets() {
             let chosen = if furn_primary { Some(prim) } else { sec };
             if let Some(target) = chosen {
@@ -533,12 +534,8 @@ pub fn tick_frame(
         }
     }
 
-    // 2b. Handle base native bottom-right crib prompts (`[Y / E]` Spend Time, `[X / G]` Send Home)
-    if CRIB_PROMPTS_VISIBLE.load(Ordering::Acquire)
-        && !crate::is_scene_active()
-        && !crate::native_ui::is_modal_open()
-        && !crate::rva::is_cellphone_active()
-    {
+    // 2b. Handle base native bottom-right crib prompts (or custom spend_time / send_home hotkeys)
+    if ui_free && CRIB_PROMPTS_VISIBLE.load(Ordering::Acquire) {
         if primary_pressed {
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
             crate::furniture::clear_pending_scene();
@@ -556,6 +553,18 @@ pub fn tick_frame(
                 HAS_SCRIPT_WORK.store(true, Ordering::Release);
                 tracing::info!(
                     "intimacy/bootycall: player selected 'Send {} Home'",
+                    st.active_spec.display_name
+                );
+            }
+        }
+    } else if ui_free && dismiss_hotkey && ACTIVE_MANDY_PED.load(Ordering::Acquire) != 0 {
+        if let Ok(mut st) = STATE.lock() {
+            if matches!(st.phase, Phase::Following { .. } | Phase::PickupWait { .. }) {
+                CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+                st.pending_dismiss = true;
+                HAS_SCRIPT_WORK.store(true, Ordering::Release);
+                tracing::info!(
+                    "intimacy/bootycall: player pressed custom dismiss hotkey -> 'Send {} Home'",
                     st.active_spec.display_name
                 );
             }
@@ -1390,9 +1399,23 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 } else if show_base_crib_prompts {
                     FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
                     CRIB_PROMPTS_VISIBLE.store(true, Ordering::Release);
+                    let kb = crate::keybinds::current();
+                    let (primary_bind, secondary_bind) = if crate::is_kbm_input_active() {
+                        (
+                            crate::keybinds::crib_kb_to_icon_pad(kb.get(crate::keybinds::Action::SpendTime))
+                                .unwrap_or(crate::keybinds::PadBind::NONE),
+                            crate::keybinds::crib_kb_to_icon_pad(kb.get(crate::keybinds::Action::SendHome))
+                                .unwrap_or(crate::keybinds::PadBind::NONE),
+                        )
+                    } else {
+                        (
+                            kb.get_pad(crate::keybinds::PadAction::SpendTime),
+                            kb.get_pad(crate::keybinds::PadAction::SendHome),
+                        )
+                    };
                     let p_lbl = format!("Spend Time With {}", spec.display_name);
                     let s_lbl = format!("Send {} Home", spec.display_name);
-                    crate::prompt::set_prompts(Some(&p_lbl), Some(&s_lbl));
+                    crate::prompt::set_prompts_with_binds(Some(&p_lbl), primary_bind, Some(&s_lbl), secondary_bind);
                 } else {
                     CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
                     FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);

@@ -1,6 +1,6 @@
 [package]
 name = "visf-payload"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Standalone universal DLL bundle for VISF (VI Sex Framework - WIP) + Mod Settings"

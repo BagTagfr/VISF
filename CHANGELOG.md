@@ -1,5 +1,15 @@
 # VISF Changelog
 
+## v0.1.8-wip (2026-12-13)
+- **NEW — Customizable KB+M & Controller Keybinds (`intimacy-keys.ini` + Pause Menu Sections):**
+  - Full hot-reloading keybind system (`intimacy-keys.ini`, ~1.5s live reload) with 4 keyboard presets (`Default`, `TKL / 60%`, `VODKA-Safe`, `VODKA + TKL`), standard/swapped controller modifier presets (`LB Actions / RB Move` vs `RB Actions / LB Move`), and per-action rebinding directly inside **Pause Menu → Mod Settings → Intimacy** (now organized into dedicated **`INTIMACY`**, **`CONTROLLER KEYBINDS`**, and **`KEYBOARD & MOUSE KEYBINDS`** sections).
+  - Supports single keys, 2-input KB+M combos (`Ctrl+E`, `Alt+WheelUp`, etc.), mouse buttons (`LMB`, `RMB`, `MMB`, `Mouse4`, `Mouse5`), scroll wheel (`WheelUp`, `WheelDown`), optional `kb_move_mod` hold-to-move/rotate, and arbitrary 2-button controller combos (`LB+Y`, `LT+X`, `L3+Y`, etc.; PlayStation aliases `L1`/`R1`/`Cross`/`Triangle` also parse).
+- **NEW — Native `CUiPrompt` Device-Aware Keycaps & Flag 13 Coexistence:**
+  - Parses your active `bindings.ini` (VODKA) / `controls.ini` (LARP) at runtime so crib prompts (**`Spend Time With <Name>`** / **`Send <Name> Home`**) render genuine native GTA 6 keycap icons (e.g. **`(Ctrl) (E)`**, **`(Ctrl) (R)`**, or **`(F)`** / **`(Space)`**) with zero fake bracket text, automatically switching live between KB+M keycaps and controller button icons as you switch devices.
+  - Uses GTA 6's native `FLAG_ALLOW_CONCURRENT_MODES` (bit 13) + `CUiPrompt+0xC7A` slot masks (`1`/`2`) so simultaneous crib prompts sharing a modifier (e.g. `LB+Y` + `LB+X` or `Ctrl+E` + `Ctrl+R`) coexist cleanly while evicting conflicting vanilla prompts.
+- **NEW — In-Scene Gameplay Control Lock & Active-Device Crib Modifier Guard:**
+  - Hooks `CControlMgr::UpdateIdleCheck()` to cleanly suppress conflicting gameplay inputs during active scenes (keeping Start/Esc pause always reachable) and selectively suppresses only the active device's crib combo modifiers while near a partner so holding `LB` or `Ctrl` never opens the Weapon Wheel or crouches.
+
 ## v0.1.7-wip (2026-12-13)
 - **NEW — Real Crib Furniture Interactions (Beds, Couches, Chairs, Tables & Kitchen Counters):**
   - Scans GTA 6's live visible `CObjectPool` (`0x0ABB_E2E8`) and `CBuildingPool` (`0x0A9E_C938`) against a verified 506-model GTA 6 furniture catalog extracted from `levels.rpf` (`am_*` furniture libraries + `ky_interiors` safehouse MLOs including Jason's Key Lento Safehouse and Mandy's house).

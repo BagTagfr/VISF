@@ -85,14 +85,32 @@ static CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ACCUM_DX: AtomicI32 = AtomicI32::new(0);
 static ACCUM_DY: AtomicI32 = AtomicI32::new(0);
 static ACCUM_WHEEL: AtomicI32 = AtomicI32::new(0);
+/// Always-on scroll wheel accumulator for KB+M `WheelUp` / `WheelDown` keybinds (even outside scenes).
+static ACCUM_BIND_WHEEL: AtomicI32 = AtomicI32::new(0);
+/// Always-on mouse movement/button activity latch for live KB+M vs Controller prompt icon switching.
+static MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ORIG_GET_RAW_INPUT_DATA: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
-fn record_mouse_packet(pkt: &RawInputMousePacket) {
+fn record_mouse_packet(pkt: &RawInputMousePacket, orbit_capture: bool) {
     if pkt.header.dw_type != RIM_TYPEMOUSE {
         return;
     }
     let m = &pkt.mouse;
+    let wheel = if (m.us_button_flags & RI_MOUSE_WHEEL) != 0 && m.us_button_data != 0 {
+        i32::from(m.us_button_data)
+    } else {
+        0
+    };
+    if m.l_last_x != 0 || m.l_last_y != 0 || m.us_button_flags != 0 || wheel != 0 {
+        MOUSE_ACTIVE.store(true, Ordering::Relaxed);
+    }
+    if wheel != 0 {
+        ACCUM_BIND_WHEEL.fetch_add(wheel, Ordering::Relaxed);
+    }
+    if !orbit_capture {
+        return;
+    }
     if (m.us_flags & MOUSE_MOVE_ABSOLUTE) == 0 {
         if m.l_last_x != 0 {
             ACCUM_DX.fetch_add(m.l_last_x, Ordering::Relaxed);
@@ -101,8 +119,8 @@ fn record_mouse_packet(pkt: &RawInputMousePacket) {
             ACCUM_DY.fetch_add(m.l_last_y, Ordering::Relaxed);
         }
     }
-    if (m.us_button_flags & RI_MOUSE_WHEEL) != 0 && m.us_button_data != 0 {
-        ACCUM_WHEEL.fetch_add(i32::from(m.us_button_data), Ordering::Relaxed);
+    if wheel != 0 {
+        ACCUM_WHEEL.fetch_add(wheel, Ordering::Relaxed);
     }
 }
 
@@ -222,10 +240,9 @@ unsafe extern "system" fn hook_get_raw_input_data(
         && ui_command == RID_INPUT
         && !p_data.is_null()
         && (ret as usize) >= std::mem::size_of::<RawInputMousePacket>()
-        && CAPTURE_ACTIVE.load(Ordering::Relaxed)
     {
         let pkt = unsafe { (p_data as *const RawInputMousePacket).read_unaligned() };
-        record_mouse_packet(&pkt);
+        record_mouse_packet(&pkt, CAPTURE_ACTIVE.load(Ordering::Relaxed));
     }
     ret
 }
@@ -248,8 +265,18 @@ pub fn take_deltas() -> (i32, i32, i32) {
     (dx, dy, wh)
 }
 
+/// Drains raw scroll-wheel detents for `WheelUp` / `WheelDown` keybinds (call once per frame).
+pub fn take_bind_wheel() -> i32 {
+    ACCUM_BIND_WHEEL.swap(0, Ordering::Relaxed)
+}
+
+/// Returns true once if any raw mouse movement, click, or scroll occurred since last poll.
+pub fn take_mouse_activity() -> bool {
+    MOUSE_ACTIVE.swap(false, Ordering::Relaxed)
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_INPUT && CAPTURE_ACTIVE.load(Ordering::Relaxed) {
+    if msg == WM_INPUT {
         let mut pkt: RawInputMousePacket = unsafe { std::mem::zeroed() };
         let mut sz = std::mem::size_of::<RawInputMousePacket>() as u32;
         let hdr_sz = std::mem::size_of::<RawInputHeader>() as u32;
@@ -263,7 +290,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             )
         };
         if ret != u32::MAX {
-            record_mouse_packet(&pkt);
+            record_mouse_packet(&pkt, CAPTURE_ACTIVE.load(Ordering::Relaxed));
         }
         return 0;
     }

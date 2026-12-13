@@ -23,19 +23,23 @@ struct XInputState {
     gamepad: XInputGamepad,
 }
 
-pub const BTN_DPAD_UP: u16 = 0x0001;
-pub const BTN_DPAD_DOWN: u16 = 0x0002;
-pub const BTN_DPAD_LEFT: u16 = 0x0004;
-pub const BTN_DPAD_RIGHT: u16 = 0x0008;
-pub const BTN_LTHUMB: u16 = 0x0040;
-pub const BTN_RTHUMB: u16 = 0x0080;
-pub const BTN_LB: u16 = 0x0100;
-pub const BTN_RB: u16 = 0x0200;
-#[allow(dead_code)]
-pub const BTN_A: u16 = 0x1000;
-pub const BTN_B: u16 = 0x2000;
-pub const BTN_X: u16 = 0x4000;
-pub const BTN_Y: u16 = 0x8000;
+pub const BTN_DPAD_UP: u32 = 0x0001;
+pub const BTN_DPAD_DOWN: u32 = 0x0002;
+pub const BTN_DPAD_LEFT: u32 = 0x0004;
+pub const BTN_DPAD_RIGHT: u32 = 0x0008;
+pub const BTN_START: u32 = 0x0010;
+pub const BTN_BACK: u32 = 0x0020;
+pub const BTN_LTHUMB: u32 = 0x0040;
+pub const BTN_RTHUMB: u32 = 0x0080;
+pub const BTN_LB: u32 = 0x0100;
+pub const BTN_RB: u32 = 0x0200;
+pub const BTN_A: u32 = 0x1000;
+pub const BTN_B: u32 = 0x2000;
+pub const BTN_X: u32 = 0x4000;
+pub const BTN_Y: u32 = 0x8000;
+/// Virtual digital bits for analog triggers (above XInput's 16-bit `wButtons` range).
+pub const BTN_LT: u32 = 0x0001_0000;
+pub const BTN_RT: u32 = 0x0002_0000;
 
 type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
 
@@ -65,7 +69,8 @@ fn get_fn() -> Option<XInputGetStateFn> {
 }
 
 pub struct PadState {
-    prev_buttons: u16,
+    prev_mask: u32,
+    cur_mask: u32,
     cur: XInputGamepad,
     connected: bool,
 }
@@ -73,7 +78,8 @@ pub struct PadState {
 impl PadState {
     pub const fn new() -> Self {
         Self {
-            prev_buttons: 0,
+            prev_mask: 0,
+            cur_mask: 0,
             cur: XInputGamepad {
                 buttons: 0,
                 left_trigger: 0,
@@ -87,12 +93,25 @@ impl PadState {
         }
     }
 
+    #[inline]
+    fn compute_mask(gp: &XInputGamepad) -> u32 {
+        let mut m = gp.buttons as u32;
+        if gp.left_trigger > 90 {
+            m |= BTN_LT;
+        }
+        if gp.right_trigger > 90 {
+            m |= BTN_RT;
+        }
+        m
+    }
+
     /// Polls controllers `0..4`, latches the first connected pad, and updates button edge state.
     pub fn poll(&mut self) {
-        self.prev_buttons = self.cur.buttons;
+        self.prev_mask = self.cur_mask;
         let Some(f) = get_fn() else {
             self.connected = false;
             self.cur = XInputGamepad::default();
+            self.cur_mask = 0;
             return;
         };
         for idx in 0..4u32 {
@@ -100,12 +119,14 @@ impl PadState {
             let err = unsafe { f(idx, &mut st) };
             if err == 0 {
                 self.cur = st.gamepad;
+                self.cur_mask = Self::compute_mask(&st.gamepad);
                 self.connected = true;
                 return;
             }
         }
         self.connected = false;
         self.cur = XInputGamepad::default();
+        self.cur_mask = 0;
     }
 
     #[inline]
@@ -114,27 +135,86 @@ impl PadState {
     }
 
     #[inline]
-    pub fn held(&self, mask: u16) -> bool {
-        self.connected && (self.cur.buttons & mask) == mask
+    pub fn held(&self, mask: u32) -> bool {
+        self.connected && mask != 0 && (self.cur_mask & mask) == mask
     }
 
-    /// True on the frame `btn` transitions from up -> down while `modifier` is held.
     #[inline]
-    pub fn combo_pressed(&self, modifier: u16, btn: u16) -> bool {
-        self.connected
-            && (self.cur.buttons & modifier) == modifier
-            && (self.cur.buttons & btn) == btn
-            && (self.prev_buttons & btn) == 0
+    pub fn any_held(&self, mask: u32) -> bool {
+        self.connected && mask != 0 && (self.cur_mask & mask) != 0
     }
 
-    /// True on the frame `btn` transitions from up -> down with neither shoulder modifier (`LB`/`RB`) held.
+    #[inline]
+    pub fn prev_any_held(&self, mask: u32) -> bool {
+        self.connected && mask != 0 && (self.prev_mask & mask) != 0
+    }
+
+    #[inline]
+    pub fn any_button_held(&self) -> bool {
+        self.connected && self.cur_mask != 0
+    }
+
+    #[inline]
+    pub fn prev_any_button_held(&self) -> bool {
+        self.connected && self.prev_mask != 0
+    }
+
+    /// True if any controller button, trigger, or thumbstick (past deadzone) is actively driven.
+    #[inline]
+    pub fn any_input_active(&self) -> bool {
+        self.connected
+            && (self.cur_mask != 0
+                || self.cur.thumb_lx.unsigned_abs() > 7500
+                || self.cur.thumb_ly.unsigned_abs() > 7500
+                || self.cur.thumb_rx.unsigned_abs() > 7500
+                || self.cur.thumb_ry.unsigned_abs() > 7500
+                || self.cur.left_trigger > 30
+                || self.cur.right_trigger > 30)
+    }
+
+    /// True on the frame `btn` transitions up -> down with neither `LB` nor `RB` held.
+    #[inline]
+    pub fn pressed(&self, btn: u32) -> bool {
+        self.bind_pressed_ex(0, btn, BTN_LB | BTN_RB)
+    }
+
+    /// True on the frame the full `(modifier | btn)` combo transitions into the held state
+    /// (works whether `modifier` or `btn` lands first, and re-fires cleanly when tapping `btn`
+    /// while keeping `modifier` held). For singular binds (`modifier == 0`), excludes `LB | RB`.
     #[allow(dead_code)]
     #[inline]
-    pub fn pressed(&self, btn: u16) -> bool {
-        self.connected
-            && (self.cur.buttons & (BTN_LB | BTN_RB)) == 0
-            && (self.cur.buttons & btn) == btn
-            && (self.prev_buttons & btn) == 0
+    pub fn bind_pressed(&self, modifier: u32, btn: u32) -> bool {
+        self.bind_pressed_ex(modifier, btn, BTN_LB | BTN_RB)
+    }
+
+    /// Like `bind_pressed`, but uses a caller-supplied `exclude_mods` bitmask for singular binds
+    /// (`modifier == 0`) so ANY active combo modifier (`LB`, `RB`, `LT`, `RT`, `L3`, `R3`, etc.)
+    /// prevents a colliding singular bind from double-firing while keeping singular binds 100%
+    /// active whenever none of those modifiers are held.
+    #[inline]
+    pub fn bind_pressed_ex(&self, modifier: u32, btn: u32, exclude_mods: u32) -> bool {
+        if !self.connected || btn == 0 {
+            return false;
+        }
+        if modifier != 0 {
+            let both = modifier | btn;
+            (self.cur_mask & both) == both && (self.prev_mask & both) != both
+        } else {
+            let exclude = exclude_mods & !btn;
+            (self.cur_mask & exclude) == 0
+                && (self.cur_mask & btn) == btn
+                && (self.prev_mask & btn) == 0
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_masks(prev_mask: u32, cur_mask: u32) -> Self {
+        Self {
+            prev_mask,
+            cur_mask,
+            cur: XInputGamepad::default(),
+            connected: true,
+        }
     }
 
     /// Normalized Left Stick `(x, y)` in `[-1, 1]` with radial deadzone `0.22`.
@@ -185,5 +265,33 @@ impl PadState {
             0.0
         };
         (lt, rt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(prev_mask: u32, cur_mask: u32) -> PadState {
+        PadState {
+            prev_mask,
+            cur_mask,
+            cur: XInputGamepad::default(),
+            connected: true,
+        }
+    }
+
+    #[test]
+    fn combo_and_singular_binds_coexist_cleanly_for_any_modifier() {
+        // Combo LT+X: bare X or bare LT never fire; LT+X fires on rising edge.
+        assert!(!state(0, BTN_X).bind_pressed_ex(BTN_LT, BTN_X, BTN_LT));
+        assert!(!state(0, BTN_LT).bind_pressed_ex(BTN_LT, BTN_X, BTN_LT));
+        assert!(state(BTN_LT, BTN_LT | BTN_X).bind_pressed_ex(BTN_LT, BTN_X, BTN_LT));
+        assert!(!state(BTN_LT | BTN_X, BTN_LT | BTN_X).bind_pressed_ex(BTN_LT, BTN_X, BTN_LT));
+        // Singular Y with exclude_mods = BTN_LT: bare Y fires cleanly, LT+Y does NOT fire singular Y.
+        assert!(state(0, BTN_Y).bind_pressed_ex(0, BTN_Y, BTN_LT));
+        assert!(!state(BTN_LT, BTN_LT | BTN_Y).bind_pressed_ex(0, BTN_Y, BTN_LT));
+        // Singular LB still works even when BTN_LB is in exclude_mods.
+        assert!(state(0, BTN_LB).bind_pressed_ex(0, BTN_LB, BTN_LB | BTN_RB));
     }
 }
