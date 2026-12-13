@@ -8,7 +8,12 @@
 
 ---
 
-## Current Features (v0.1.7-wip)
+## Current Features (v0.1.8-wip)
+
+- **Customizable KB+M & Controller Keybinds (`intimacy-keys.ini`):**
+  - Full live hot-reloading keybinds (~1.5s) editable in **`intimacy-keys.ini`**, inside **Pause Menu → Mod Settings → Intimacy** (organized into **`INTIMACY`**, **`CONTROLLER KEYBINDS`**, and **`KEYBOARD & MOUSE KEYBINDS`** sections), or via **BBC Mod Manager v0.3.20+** (live key/combo/mouse/wheel/controller capture + 1-click presets: `Default`, `TKL / 60%`, `VODKA-Safe`, `VODKA + TKL`, and standard/swapped controller modifiers).
+  - Supports single keys, 2-input KB+M combos (`Ctrl+E`, `Alt+WheelUp`), mouse buttons (`LMB`/`RMB`/`MMB`/`Mouse4`/`Mouse5`), scroll wheel (`WheelUp`/`WheelDown`), optional `kb_move_mod` hold-to-move/rotate, and arbitrary 2-button controller combos (`LB+Y`, `LT+X`, `L3+Y`, plus PlayStation aliases).
+  - **Device-Aware Native `CUiPrompt` Keycap Icons & Flag 13 Coexistence:** Reads your active `bindings.ini` (VODKA) / `controls.ini` (LARP) so crib prompts render real native keycap icons (`(Ctrl) (E)`, `(Ctrl) (R)`, `(F)`, `(Space)`) with zero fake bracket text, live-switching between KB+M keycaps and controller icons as you switch devices, plus native in-scene gameplay control lock (`CControlMgr::UpdateIdleCheck`).
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
@@ -83,8 +88,8 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.7-wip.zip`**, **`Pester-UI-Patcher.exe`**, and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.7-wip.zip`** into your compatibility layer folder:
+1. Download **`VISF-v0.1.8-wip.zip`**, **`Pester-UI-Patcher.exe`**, and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.8-wip.zip`** into your compatibility layer folder:
    - **VODKA (flat layout):** place `xinput1_4.dll` and `bbc_mods.dll` next to `vodka.exe` in your VODKA root folder, and keep `mods\intimacy\packs\...` in the VODKA root folder (or use **BBC Mod Manager** to install automatically).
    - **LARP:** extract directly into your LARP root folder (`bin\xinput1_4.dll`, `bin\bbc_mods.dll`, `mods\intimacy\packs\...` — never replaces `bin\larp.exe`).
 3. Run **`Pester-UI-Patcher.exe`** once (for Pester's 20 AI portraits + custom Pester & Fappages phone icons) and **`Mandy-Areola-Patcher.exe`** once (for Mandy's matching chest areolas).
@@ -92,7 +97,7 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 ---
 
-## In-Game Controls
+## In-Game Controls (Fully Customizable via `intimacy-keys.ini`, Pause Menu & BBC Mod Manager)
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |
