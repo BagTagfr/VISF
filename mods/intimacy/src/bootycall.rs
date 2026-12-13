@@ -367,6 +367,7 @@ impl BootycallState {
 static STATE: Mutex<BootycallState> = Mutex::new(BootycallState::new());
 static HAS_SCRIPT_WORK: AtomicBool = AtomicBool::new(false);
 static CRIB_PROMPTS_VISIBLE: AtomicBool = AtomicBool::new(false);
+static FURNITURE_PROMPT_VISIBLE: AtomicBool = AtomicBool::new(false);
 static ACTIVE_MANDY_PED: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_MANDY_HANDLE: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_MODEL_KEY: AtomicU64 = AtomicU64::new(MANDY_MODEL_KEY);
@@ -391,6 +392,11 @@ pub fn has_script_work() -> bool {
 #[inline]
 pub fn crib_prompts_visible() -> bool {
     CRIB_PROMPTS_VISIBLE.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn furniture_prompt_visible() -> bool {
+    FURNITURE_PROMPT_VISIBLE.load(Ordering::Acquire)
 }
 
 #[inline]
@@ -427,6 +433,8 @@ pub fn request_start_companion(spec: CompanionSpec) {
 pub fn on_scene_started() {
     IN_BOOTYCALL_SCENE.store(true, Ordering::Release);
     CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+    FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+    crate::furniture::clear_active_target();
     if let Ok(mut st) = STATE.lock() {
         st.pending_enter_scene = true;
     }
@@ -457,6 +465,9 @@ pub fn on_scene_stopped(completed_normally: bool) {
 /// Called when the user disables the Intimacy mod or Mandy Bootycall toggle.
 pub fn request_abort() {
     CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+    FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+    crate::furniture::clear_active_target();
+    crate::furniture::clear_pending_scene();
     IN_BOOTYCALL_SCENE.store(false, Ordering::Release);
     if let Ok(mut st) = STATE.lock() {
         if !matches!(st.phase, Phase::Idle) || st.pending_start {
@@ -469,8 +480,14 @@ pub fn request_abort() {
 
 /// Frame-tick entry (called from `lib.rs::tick_frame`).
 /// Consumes `phone::take_invite_accepted()` and handles keyboard/controller activation of the
-/// native bottom-right crib `CUiPrompt`s (`primary` = `E`/Controller `Y`, `secondary` = `G`/Controller `X`).
-pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
+/// native bottom-right crib `CUiPrompt`s (`primary` = `E`/Controller `Y`, `secondary` = `G`/Controller `X`,
+/// and `furn_primary` / `furn_secondary` = context-specific Furniture / Public Wall / Car Sex prompts).
+pub fn tick_frame(
+    primary_pressed: bool,
+    secondary_pressed: bool,
+    furn_primary: bool,
+    furn_secondary: bool,
+) {
     if !crate::is_enabled() || !crate::phone::is_bootycall_enabled() {
         if HAS_SCRIPT_WORK.load(Ordering::Acquire) {
             request_abort();
@@ -483,7 +500,40 @@ pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
         request_start_companion(spec);
     }
 
-    // 2. Handle native bottom-right crib prompts (`[Y / E]` Spend Time, `[X / G]` Send Home)
+    // 2a. Handle context-specific native furniture / public wall / car sex prompts
+    if FURNITURE_PROMPT_VISIBLE.load(Ordering::Acquire)
+        && !crate::is_scene_active()
+        && !crate::native_ui::is_modal_open()
+        && !crate::rva::is_cellphone_active()
+        && (furn_primary || furn_secondary)
+    {
+        if let Some((prim, sec)) = crate::furniture::active_targets() {
+            let chosen = if furn_primary { Some(prim) } else { sec };
+            if let Some(target) = chosen {
+                FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+                CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+                crate::furniture::arm_pending_scene(target);
+                let (name, is_mandy) = STATE
+                    .lock()
+                    .map(|s| (s.active_spec.display_name, s.active_spec.is_mandy_bootycall))
+                    .unwrap_or(("Mandy", true));
+                crate::native_ui::open_companion_crib_choice_modal(name, is_mandy);
+                tracing::info!(
+                    "intimacy/bootycall: player selected 'Use {} with {name}' (anchor_type='{}', key={:#018x}, anchor=({:.2},{:.2},{:.2}), yaw={:.2}) -> opening native modal",
+                    target.kind.prompt_noun(),
+                    target.kind.anchor_type(),
+                    target.key64,
+                    target.anchor_pos.x,
+                    target.anchor_pos.y,
+                    target.anchor_pos.z,
+                    target.anchor_yaw,
+                );
+                return;
+            }
+        }
+    }
+
+    // 2b. Handle base native bottom-right crib prompts (`[Y / E]` Spend Time, `[X / G]` Send Home)
     if CRIB_PROMPTS_VISIBLE.load(Ordering::Acquire)
         && !crate::is_scene_active()
         && !crate::native_ui::is_modal_open()
@@ -491,6 +541,7 @@ pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
     {
         if primary_pressed {
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+            crate::furniture::clear_pending_scene();
             let (name, is_mandy) = STATE
                 .lock()
                 .map(|s| (s.active_spec.display_name, s.active_spec.is_mandy_bootycall))
@@ -499,6 +550,7 @@ pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
             tracing::info!("intimacy/bootycall: player selected 'Spend Time With {name}' -> opening native modal");
         } else if secondary_pressed {
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+            crate::furniture::clear_pending_scene();
             if let Ok(mut st) = STATE.lock() {
                 st.pending_dismiss = true;
                 HAS_SCRIPT_WORK.store(true, Ordering::Release);
@@ -591,6 +643,9 @@ unsafe fn cleanup_all_locked(st: &mut BootycallState, destroy_ped: bool, reason:
     }
     crate::prompt::hide_all();
     CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+    FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+    crate::furniture::clear_active_target();
+    crate::furniture::clear_pending_scene();
     IN_BOOTYCALL_SCENE.store(false, Ordering::Release);
     ACTIVE_MANDY_HANDLE.store(0, Ordering::Release);
 
@@ -668,6 +723,9 @@ unsafe fn reset_state_for_world_teardown_locked(st: &mut BootycallState, reason:
     }
     crate::prompt::hide_all();
     CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+    FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+    crate::furniture::clear_active_target();
+    crate::furniture::clear_pending_scene();
     IN_BOOTYCALL_SCENE.store(false, Ordering::Release);
     ACTIVE_MANDY_HANDLE.store(0, Ordering::Release);
     if let Some(ref mut req) = st.model_req {
@@ -883,22 +941,27 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         }
     }
     if st.pending_exit_scene {
-        st.pending_exit_scene = false;
-        if let Phase::InScene { mandy, mandy_handle, blip_id, crib_blip_id, .. } = st.phase {
-            if !is_tracked_companion(mandy, mandy_handle, spec.model_key) {
-                unsafe { reset_state_for_world_teardown_locked(&mut st, "companion gone on scene exit") };
-                return;
+        // Wait until `EntityCmd::Unlock` (which clears tasks, moves both peds to safe separated
+        // ground spots, unfreezes, and re-enables collision at `tid == 0`) has drained BEFORE
+        // re-joining `CPedGroup` so the follow AI never starts walking while locked/overlapping.
+        if !crate::undress::has_pending_entity_cmds() {
+            st.pending_exit_scene = false;
+            if let Phase::InScene { mandy, mandy_handle, blip_id, crib_blip_id, .. } = st.phase {
+                if !is_tracked_companion(mandy, mandy_handle, spec.model_key) {
+                    unsafe { reset_state_for_world_teardown_locked(&mut st, "companion gone on scene exit") };
+                    return;
+                }
+                let group = unsafe { join_player_group_locked(player, mandy, "exit_scene") };
+                st.phase = Phase::Following {
+                    mandy,
+                    mandy_handle,
+                    blip_id,
+                    crib_blip_id,
+                    group,
+                    last_blip_ms: now_ms,
+                    last_log_ms: now_ms,
+                };
             }
-            let group = unsafe { join_player_group_locked(player, mandy, "exit_scene") };
-            st.phase = Phase::Following {
-                mandy,
-                mandy_handle,
-                blip_id,
-                crib_blip_id,
-                group,
-                last_blip_ms: now_ms,
-                last_log_ms: now_ms,
-            };
         }
     }
 
@@ -1224,7 +1287,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             mandy_handle,
             blip_id,
             mut crib_blip_id,
-            group,
+            mut group,
             mut last_blip_ms,
             mut last_log_ms,
         } => {
@@ -1256,7 +1319,12 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
 
             if now_ms.saturating_sub(last_log_ms) >= 5000 {
                 last_log_ms = now_ms;
-                let in_group = group.is_some_and(|g| unsafe { is_ped_in_group_of_locked(mandy, &g, false) });
+                let mut in_group = group.is_some_and(|g| unsafe { is_ped_in_group_of_locked(mandy, &g, false) });
+                // Self-heal if GTA 6 ever dropped group membership after a vehicle/physics event.
+                if !in_group && !scene_active {
+                    group = unsafe { join_player_group_locked(player, mandy, "rejoin_follow") };
+                    in_group = group.is_some_and(|g| unsafe { is_ped_in_group_of_locked(mandy, &g, false) });
+                }
                 tracing::info!(
                     "intimacy/bootycall: Following '{}' pos=({:.1},{:.1},{:.1}) jason=({:.1},{:.1},{:.1}) dist={:.1}m in_safe={} in_group={in_group} jveh={} mveh={} phone_open={phone_open} modal_open={modal_open}",
                     spec.display_name,
@@ -1288,7 +1356,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 crib_blip_id = 0;
             }
 
-            let show_prompts = should_show_crib_prompts(
+            let show_base_crib_prompts = should_show_crib_prompts(
                 ppos,
                 mpos,
                 jason_veh.is_some(),
@@ -1297,13 +1365,48 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 modal_open,
                 scene_active,
             );
-            CRIB_PROMPTS_VISIBLE.store(show_prompts, Ordering::Release);
-            if show_prompts {
-                let p_lbl = format!("Spend Time With {}", spec.display_name);
-                let s_lbl = format!("Send {} Home", spec.display_name);
-                crate::prompt::set_prompts(Some(&p_lbl), Some(&s_lbl));
-            } else if !crate::fappages::wants_book_prompt() {
-                crate::prompt::hide_all();
+            let can_scan_context = !phone_open
+                && !modal_open
+                && !scene_active
+                && ((jason_veh.is_some() && jason_veh == mandy_veh)
+                    || (jason_veh.is_none() && mandy_veh.is_none() && dist <= CRIB_PROMPT_DIST_M));
+
+            if can_scan_context {
+                let player_yaw = crate::rva::entity_yaw(player);
+                if let Some((prim, sec)) = crate::furniture::scan_context_targets(
+                    ppos,
+                    player_yaw,
+                    mpos,
+                    at_safehouse,
+                    jason_veh,
+                    mandy_veh,
+                    now_ms,
+                ) {
+                    CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+                    FURNITURE_PROMPT_VISIBLE.store(true, Ordering::Release);
+                    let p_lbl = format!("Use {} with {}", prim.kind.prompt_noun(), spec.display_name);
+                    let s_lbl = sec.map(|t| format!("Use {} with {}", t.kind.prompt_noun(), spec.display_name));
+                    crate::prompt::set_furniture_prompts(Some(&p_lbl), s_lbl.as_deref(), prim.kind.is_car());
+                } else if show_base_crib_prompts {
+                    FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+                    CRIB_PROMPTS_VISIBLE.store(true, Ordering::Release);
+                    let p_lbl = format!("Spend Time With {}", spec.display_name);
+                    let s_lbl = format!("Send {} Home", spec.display_name);
+                    crate::prompt::set_prompts(Some(&p_lbl), Some(&s_lbl));
+                } else {
+                    CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+                    FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+                    if !crate::fappages::wants_book_prompt() {
+                        crate::prompt::hide_all();
+                    }
+                }
+            } else {
+                CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+                FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+                crate::furniture::clear_active_target();
+                if !crate::fappages::wants_book_prompt() {
+                    crate::prompt::hide_all();
+                }
             }
 
             st.phase = Phase::Following {
@@ -1320,6 +1423,8 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         Phase::InScene { mandy, mandy_handle, .. } => {
             crate::prompt::hide_all();
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+            FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
+            crate::furniture::clear_active_target();
             if !is_tracked_companion(mandy, mandy_handle, spec.model_key) {
                 unsafe { cleanup_all_locked(&mut st, false, "companion despawned during scene") };
             }

@@ -24,10 +24,10 @@ use crate::math::{Vec3, unpack_world_pos};
 use crate::pack::StripLevel;
 use crate::rva::{
     RVA_COMP_MUL, RVA_COMP_POOL, RVA_COMP_TABLE, RVA_LOCK, RVA_NATIVES_LOCK, RVA_PED_COMP_IS_REQ_MODE, RVA_PED_POOL,
-    RVA_UNLOCK, base, dismiss_modal_dialog_locked, entity_world_pos, for_each_live_object, freeze_entity_locked,
-    is_mandy_ped, is_object_live, is_ped_live, is_valid_ptr, item_def_exists, ped_model_number,
-    post_feed_toast_locked, post_modal_dialog_locked, preload_mandy_nude_files, rd, set_entity_collision_locked,
-    set_entity_coords_locked, set_object_visible_locked,
+    RVA_UNLOCK, base, clear_ped_tasks_immediately_locked, dismiss_modal_dialog_locked, entity_world_pos,
+    for_each_live_object, freeze_entity_locked, freeze_vehicle_locked, is_mandy_ped, is_object_live, is_ped_live,
+    is_valid_ptr, item_def_exists, ped_model_number, post_feed_toast_locked, post_modal_dialog_locked,
+    preload_mandy_nude_files, rd, set_entity_collision_locked, set_entity_coords_locked, set_object_visible_locked,
 };
 
 // Verified atomic clothing-request RVAs (1.0.2.1, exact sequence of `0x143850c10`:
@@ -372,9 +372,11 @@ enum ModalCmd {
 #[derive(Clone, Copy, Debug)]
 enum EntityCmd {
     FreezeInPlace { ped: usize },
-    Lock { ped: usize, pos: Vec3, yaw: f32 },
+    Lock { ped: usize, pos: Vec3, yaw: f32, clear_tasks: bool },
     Move { ped: usize, pos: Vec3, yaw: f32 },
-    Unlock { ped: usize, restore_pos: Option<(Vec3, f32)> },
+    Unlock { ped: usize, restore_pos: Option<(Vec3, f32)>, clear_tasks: bool },
+    LockVehicle { veh: usize },
+    UnlockVehicle { veh: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -391,6 +393,7 @@ struct LockedActor {
     teleport_on_drift: bool,
     needs_post_blend_sync: bool,
     pre_scene: Option<(Vec3, f32)>,
+    clear_tasks: bool,
 }
 
 struct ToastMsg {
@@ -406,6 +409,7 @@ struct DressState {
     targets: Vec<ActiveTarget>,
     entity_cmds: VecDeque<EntityCmd>,
     locked: Vec<LockedActor>,
+    locked_vehicle: Option<usize>,
     prop_cmds: VecDeque<PropCmd>,
     hidden_objects: Vec<usize>,
     toasts: VecDeque<ToastMsg>,
@@ -419,6 +423,7 @@ static STATE: Mutex<DressState> = Mutex::new(DressState {
     targets: Vec::new(),
     entity_cmds: VecDeque::new(),
     locked: Vec::new(),
+    locked_vehicle: None,
     prop_cmds: VecDeque::new(),
     hidden_objects: Vec::new(),
     toasts: VecDeque::new(),
@@ -685,6 +690,7 @@ pub fn request_freeze_for_modal(a0: usize, a1: usize) {
                 teleport_on_drift: false,
                 needs_post_blend_sync: false,
                 pre_scene: None,
+                clear_tasks: false,
             });
             st.entity_cmds.push_back(EntityCmd::FreezeInPlace { ped });
         }
@@ -694,9 +700,18 @@ pub fn request_freeze_for_modal(a0: usize, a1: usize) {
     }
 }
 
+/// Returns true while queued script-thread `EntityCmd`s (such as `Unlock` safe-exit teleports)
+/// are still waiting to run on `scrThread::UpdateAll` (`tid == 0`).
+pub fn has_pending_entity_cmds() -> bool {
+    STATE.lock().is_ok_and(|st| !st.entity_cmds.is_empty())
+}
+
 /// Queues locking both scene actors on the script thread: freezes their C++ `aiTaskTree`, disables
 /// collision, teleports both peds cleanly to their anchor transforms, and freezes physics solid.
-/// `pre_a1` optionally records Mandy's exact pre-scene counter transform to restore cleanly on exit.
+/// `pre_a0` / `pre_a1` optionally record safe separated exit transforms to restore cleanly on exit
+/// BEFORE collision is re-enabled (preventing wall/furniture/car capsule overlap & sky launches).
+/// `clear_tasks` clears stale climb/vault/follow AI tasks at `tid == 0` for free-roam scenes
+/// (`false` for Pipework's Mandy kitchen mission so her `CAnimScene` stays intact).
 pub fn request_lock_actors(
     a0: usize,
     pos0: Vec3,
@@ -704,7 +719,9 @@ pub fn request_lock_actors(
     a1: usize,
     pos1: Vec3,
     yaw1: f32,
+    pre_a0: Option<(Vec3, f32)>,
     pre_a1: Option<(Vec3, f32)>,
+    clear_tasks: bool,
 ) {
     crate::mandy_sink::set_frozen_task_peds(a0, a1);
     clear_all_locked_pos_peds();
@@ -716,7 +733,8 @@ pub fn request_lock_actors(
         yaw: yaw0,
         teleport_on_drift: true,
         needs_post_blend_sync: false,
-        pre_scene: None,
+        pre_scene: pre_a0,
+        clear_tasks,
     });
     st.locked.push(LockedActor {
         ped: a1,
@@ -725,9 +743,10 @@ pub fn request_lock_actors(
         teleport_on_drift: true,
         needs_post_blend_sync: false,
         pre_scene: pre_a1,
+        clear_tasks,
     });
-    st.entity_cmds.push_back(EntityCmd::Lock { ped: a0, pos: pos0, yaw: yaw0 });
-    st.entity_cmds.push_back(EntityCmd::Lock { ped: a1, pos: pos1, yaw: yaw1 });
+    st.entity_cmds.push_back(EntityCmd::Lock { ped: a0, pos: pos0, yaw: yaw0, clear_tasks });
+    st.entity_cmds.push_back(EntityCmd::Lock { ped: a1, pos: pos1, yaw: yaw1, clear_tasks });
     HAS_WORK.store(true, Ordering::Release);
 }
 
@@ -770,7 +789,25 @@ pub fn update_locked_target(ped: usize, pos: Vec3, yaw: f32) {
     }
 }
 
-/// Unfreezes all locked actors, restores Mandy's pre-scene counter mark if recorded, and re-enables collision.
+/// Freezes a parked `CVehicle*` for the duration of a car scene so it never rolls away on a slope
+/// or shifts when actors detach from the seats; automatically unfrozen by `request_unlock_all()`.
+pub fn request_lock_vehicle(veh: usize) {
+    if veh == 0 {
+        return;
+    }
+    let Ok(mut st) = STATE.lock() else { return };
+    if st.locked_vehicle == Some(veh) {
+        return;
+    }
+    if let Some(prev) = st.locked_vehicle.replace(veh) {
+        st.entity_cmds.push_back(EntityCmd::UnlockVehicle { veh: prev });
+    }
+    st.entity_cmds.push_back(EntityCmd::LockVehicle { veh });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Unfreezes all locked actors (and any locked car-scene vehicle), restores pre-scene/car-exit
+/// transforms if recorded, and re-enables collision.
 pub fn request_unlock_all() {
     let Ok(mut st) = STATE.lock() else { return };
     let prev = std::mem::take(&mut st.locked);
@@ -779,7 +816,14 @@ pub fn request_unlock_all() {
         clear_all_locked_pos_peds();
     }
     for la in prev {
-        st.entity_cmds.push_back(EntityCmd::Unlock { ped: la.ped, restore_pos: la.pre_scene });
+        st.entity_cmds.push_back(EntityCmd::Unlock {
+            ped: la.ped,
+            restore_pos: la.pre_scene,
+            clear_tasks: la.clear_tasks,
+        });
+    }
+    if let Some(veh) = st.locked_vehicle.take() {
+        st.entity_cmds.push_back(EntityCmd::UnlockVehicle { veh });
     }
     if !st.entity_cmds.is_empty() {
         HAS_WORK.store(true, Ordering::Release);
@@ -1370,20 +1414,22 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
                     tracing::info!("intimacy: froze ped={ped:#x} in place while native choice modal is open");
                 }
             }
-            EntityCmd::Lock { ped, pos, yaw } => {
+            EntityCmd::Lock { ped, pos, yaw, clear_tasks } => {
                 if is_ped_live(ped) {
                     unsafe {
-                        // Never call CLEAR_PED_TASKS_IMMEDIATELY here: RVA_UNLOCK fires while
-                        // parallel ped-task worker threads (CTaskMotionPed @ 0x140df5050) may be
-                        // running, so destroying tasks mid-update races and null-derefs +0xc3e17a.
-                        // Freezing + disabling collision + locking coords (with keepTasks=1) is thread-safe.
+                        // Safe ONLY here (`allow_entity_cmds == true` inside `scrThread::UpdateAll`, `tid == 0`,
+                        // zero parallel ped-task workers running): clear stale free-roam climb/vault/follow tasks
+                        // so physics velocity never keeps integrating during the scene. Pipework mission keeps tasks.
+                        if clear_tasks {
+                            clear_ped_tasks_immediately_locked(ped);
+                        }
                         set_entity_collision_locked(ped, false);
                         with_allowed_locked_move(|| set_entity_coords_locked(ped, pos, yaw));
                         freeze_entity_locked(ped, true);
                     }
                     add_locked_pos_ped(ped);
                     tracing::info!(
-                        "intimacy: locked ped={ped:#x} at ({:.2}, {:.2}, {:.2}) yaw={:.2} (collision off, frozen, pos_lock on)",
+                        "intimacy: locked ped={ped:#x} at ({:.2}, {:.2}, {:.2}) yaw={:.2} (collision off, frozen, pos_lock on, clear_tasks={clear_tasks})",
                         pos.x,
                         pos.y,
                         pos.z,
@@ -1399,11 +1445,14 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
                     }
                 }
             }
-            EntityCmd::Unlock { ped, restore_pos } => {
+            EntityCmd::Unlock { ped, restore_pos, clear_tasks } => {
                 clear_locked_pos_ped(ped);
                 crate::mandy_sink::clear_frozen_task_ped(ped);
                 if is_ped_live(ped) {
                     unsafe {
+                        if clear_tasks {
+                            clear_ped_tasks_immediately_locked(ped);
+                        }
                         if let Some((pos, yaw)) = restore_pos {
                             with_allowed_locked_move(|| set_entity_coords_locked(ped, pos, yaw));
                         }
@@ -1412,13 +1461,21 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
                     }
                     let after = entity_world_pos(ped).unwrap_or(Vec3::ZERO);
                     tracing::info!(
-                        "intimacy: unlocked ped={ped:#x} (unfrozen tid=0, collision on, restored_pos={}, pos=({:.2},{:.2},{:.2}))",
+                        "intimacy: unlocked ped={ped:#x} (unfrozen tid=0, collision on, clear_tasks={clear_tasks}, restored_pos={}, pos=({:.2},{:.2},{:.2}))",
                         restore_pos.is_some(),
                         after.x,
                         after.y,
                         after.z
                     );
                 }
+            }
+            EntityCmd::LockVehicle { veh } => {
+                unsafe { freeze_vehicle_locked(veh, true) };
+                tracing::info!("intimacy: froze parked car CVehicle={veh:#x} for car scene");
+            }
+            EntityCmd::UnlockVehicle { veh } => {
+                unsafe { freeze_vehicle_locked(veh, false) };
+                tracing::info!("intimacy: unfroze parked car CVehicle={veh:#x} on scene exit");
             }
         }
     }

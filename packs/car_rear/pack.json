@@ -1,0 +1,160 @@
+{
+  "id": "car_rear",
+  "name": "Car Backseat Pack (8 Seated Positions)",
+  "version": 1,
+  "anchor_type": "car_rear",
+  "stages": [
+    {
+      "id": "01_car_rear_oral",
+      "label": "Backseat Oral",
+      "file": "01_car_rear_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.0607,
+        0.0407
+      ],
+      "actor1_offset": [
+        -0.1398,
+        -0.1104,
+        0.1088
+      ],
+      "penis_bend_deg": -4.0
+    },
+    {
+      "id": "02_car_rear_kneel_oral",
+      "label": "Backseat Kneeling Oral",
+      "file": "02_car_rear_kneel_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0393,
+        0.1029
+      ],
+      "actor1_offset": [
+        0.0045,
+        0.0559,
+        0.0429
+      ],
+      "penis_bend_deg": 12.0
+    },
+    {
+      "id": "03_car_rear_cowgirl",
+      "label": "Backseat Cowgirl",
+      "file": "03_car_rear_cowgirl.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.0607,
+        0.0407
+      ],
+      "actor1_offset": [
+        -0.0108,
+        -0.1577,
+        0.0634
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "04_car_rear_low_ride",
+      "label": "Backseat Low Lap Ride",
+      "file": "04_car_rear_low_ride.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.1396,
+        0.0887
+      ],
+      "actor1_offset": [
+        -0.0006,
+        -0.025,
+        0.1197
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "05_car_rear_squat_lean",
+      "label": "Backseat Lean Back Ride",
+      "file": "05_car_rear_squat_lean.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0606,
+        0.0995
+      ],
+      "actor1_offset": [
+        -0.0022,
+        -0.0934,
+        0.0608
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "06_car_rear_sit_close",
+      "label": "Backseat Sitting Close",
+      "file": "06_car_rear_sit_close.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.2751,
+        0.0109,
+        0.1641
+      ],
+      "actor1_offset": [
+        0.4088,
+        0.0167,
+        0.2219
+      ],
+      "penis_bend_deg": -12.0
+    },
+    {
+      "id": "07_car_rear_sideways",
+      "label": "Backseat Sideways",
+      "file": "07_car_rear_sideways.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.6375,
+        0.2338
+      ],
+      "actor1_offset": [
+        0.0,
+        0.7441,
+        0.1457
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "08_car_rear_lap_ride",
+      "label": "Backseat Bench Ride",
+      "file": "08_car_rear_lap_ride.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.1145,
+        0.12
+      ],
+      "actor1_offset": [
+        0.0003,
+        0.0244,
+        0.1577
+      ],
+      "penis_bend_deg": 14.0
+    }
+  ]
+}

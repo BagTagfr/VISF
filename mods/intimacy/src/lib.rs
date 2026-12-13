@@ -21,6 +21,8 @@ mod bootycall;
 mod camera;
 mod face;
 mod fappages;
+mod furniture;
+mod furniture_catalog;
 mod gamepad;
 mod mandy_sink;
 mod math;
@@ -151,6 +153,9 @@ struct SceneSession {
     active: bool,
     from_mandy_sink: bool,
     bikini_mode: bool,
+    anchor_filter: Option<&'static str>,
+    car_exit: Option<((Vec3, f32), (Vec3, f32))>,
+    locked_vehicle: Option<usize>,
     actor0: usize,
     actor1: usize,
     anchor: Vec3,
@@ -165,6 +170,9 @@ static SESSION: Mutex<SceneSession> = Mutex::new(SceneSession {
     active: false,
     from_mandy_sink: false,
     bikini_mode: false,
+    anchor_filter: None,
+    car_exit: None,
+    locked_vehicle: None,
     actor0: 0,
     actor1: 0,
     anchor: Vec3::ZERO,
@@ -216,6 +224,28 @@ fn packs() -> &'static Mutex<Vec<AnimPack>> {
     PACKS.get_or_init(|| Mutex::new(pack::load_all_packs()))
 }
 
+/// Returns true if `pack` belongs to the active anchor filter.
+/// - `Some("bed" | "couch" | "chair" | "table")`: strictly matches `pack.anchor_type`.
+/// - `None` (free-standing `Spend Time With <Name>` / `F7` / `F8`): matches general/bed packs (`"bed"` or empty)
+///   so furniture-specific couch/chair/table poses never play on an empty floor.
+#[inline]
+fn pack_matches_anchor(pack: &AnimPack, anchor_filter: Option<&str>) -> bool {
+    match anchor_filter {
+        Some(want) => pack.anchor_type.eq_ignore_ascii_case(want),
+        None => pack.anchor_type.is_empty() || pack.anchor_type.eq_ignore_ascii_case("bed"),
+    }
+}
+
+fn select_matching_pack_index(packs: &[AnimPack], preferred: usize, anchor_filter: Option<&str>) -> Option<usize> {
+    if packs
+        .get(preferred)
+        .is_some_and(|p| pack_matches_anchor(p, anchor_filter))
+    {
+        return Some(preferred);
+    }
+    packs.iter().position(|p| pack_matches_anchor(p, anchor_filter))
+}
+
 fn start_scene(
     actor0: usize,
     actor1: usize,
@@ -223,27 +253,45 @@ fn start_scene(
     anchor_yaw: f32,
     from_mandy_sink: bool,
     outfit_choice: OutfitChoice,
+    anchor_filter: Option<&'static str>,
+    car_exit: Option<((Vec3, f32), (Vec3, f32))>,
+    lock_veh: Option<usize>,
 ) -> bool {
-    let pack_idx = SELECTED_PACK.load(Ordering::Relaxed);
-    let (pack_name, stage_id, stage_label, stage_total, fps, fc, looping, speed, strip, penis_bend_deg, oral_mouth_open, clips) = {
+    let preferred_pack = SELECTED_PACK.load(Ordering::Relaxed);
+    let (pack_idx, pack_name, stage_id, stage_label, stage_total, fps, fc, looping, speed, strip, penis_bend_deg, oral_mouth_open, clips) = {
         let Ok(guard) = packs().lock() else { return false };
-        let Some(p) = guard.get(pack_idx).or_else(|| guard.first()) else {
+        let Some(resolved_idx) = select_matching_pack_index(&guard, preferred_pack, anchor_filter) else {
             let hint = pack::expected_packs_dir_hint();
-            tracing::error!(
-                "intimacy: cannot start scene — 0 .panim animation packs loaded! Expected packs in '{}'",
-                hint.display()
-            );
-            native_ui::dismiss_kitchen_choice_modal();
-            mandy_sink::release_modal_pause_token();
-            undress::request_toast(
-                "VISF - MISSING PACKS",
-                "Animation packs not found! Extract mods\\intimacy\\packs\\ into your LARP folder or reinstall via BBC Mod Manager.",
-                8.0,
-            );
+            if let Some(want) = anchor_filter {
+                tracing::error!(
+                    "intimacy: cannot start '{want}' furniture scene — 0 matching .panim packs loaded! Expected packs in '{}'",
+                    hint.display()
+                );
+                native_ui::dismiss_kitchen_choice_modal();
+                undress::request_toast(
+                    "VISF - MISSING PACK",
+                    &format!("No '{want}' furniture animation pack found in mods\\intimacy\\packs\\!"),
+                    6.0,
+                );
+            } else {
+                tracing::error!(
+                    "intimacy: cannot start scene — 0 .panim animation packs loaded! Expected packs in '{}'",
+                    hint.display()
+                );
+                native_ui::dismiss_kitchen_choice_modal();
+                mandy_sink::release_modal_pause_token();
+                undress::request_toast(
+                    "VISF - MISSING PACKS",
+                    "Animation packs not found! Extract mods\\intimacy\\packs\\ into your LARP folder or reinstall via BBC Mod Manager.",
+                    8.0,
+                );
+            }
             return false;
         };
+        let p = &guard[resolved_idx];
         let stage = &p.stages[0];
         (
+            resolved_idx,
             p.name.clone(),
             stage.id.clone(),
             stage.label.clone(),
@@ -258,10 +306,12 @@ fn start_scene(
             stage.clip.actors.clone(),
         )
     };
+    SELECTED_PACK.store(pack_idx, Ordering::Relaxed);
 
-    // Capture Mandy's pre-teleport kitchen position & heading BEFORE binding the skeleton
-    // (where she is holding the wooden cigar box) so we can hide nearby props cleanly during
-    // the scene and return her to her exact counter mark on exit.
+    // Capture pre-teleport positions & headings BEFORE binding the skeleton so Pipework returns
+    // Mandy to her counter mark and free-standing scenes restore mutually separated exit positions.
+    let jason_pre_pos = entity_world_pos(actor0).unwrap_or(anchor);
+    let jason_pre_yaw = entity_yaw(actor0);
     let mandy_pre_pos = entity_world_pos(actor1).unwrap_or(anchor);
     let mandy_pre_yaw = entity_yaw(actor1);
 
@@ -281,14 +331,47 @@ fn start_scene(
         return false;
     }
 
-    undress::request_hide_nearby_props(mandy_pre_pos, anchor);
+    // Only hide nearby handheld mission props (Mandy's cigar box) during the Pipework sink scene —
+    // NEVER hide crib furniture props (beds, couches, chairs, tables, counters) during free-roam scenes!
+    if from_mandy_sink {
+        undress::request_hide_nearby_props(mandy_pre_pos, anchor);
+    }
 
-    // Lock both actors cleanly on the script thread: clear AI/walk tasks, disable capsule collision,
-    // teleport both peds to their exact shared anchor transform, and freeze physics solid.
+    // Lock both actors cleanly on the script thread: clear stale AI tasks (on free-roam scenes),
+    // disable capsule collision, teleport both peds to their exact shared anchor transform, and freeze solid.
+    // Record grounded, mutually separated exit spots (`car_exit`) so `stop_scene` steps both peds cleanly
+    // clear of walls, furniture, and vehicles BEFORE re-enabling collision.
     let (_, pos0, yaw0) = skeleton::actor_world_transform(0).unwrap_or((actor0, anchor, anchor_yaw));
     let (_, pos1, yaw1) = skeleton::actor_world_transform(1).unwrap_or((actor1, anchor, anchor_yaw));
-    let restore_mandy = from_mandy_sink.then_some((mandy_pre_pos, mandy_pre_yaw));
-    undress::request_lock_actors(actor0, pos0, yaw0, actor1, pos1, yaw1, restore_mandy);
+    let (restore_a0, restore_a1) = if let Some((e0, e1)) = car_exit {
+        (Some(e0), Some(e1))
+    } else if from_mandy_sink {
+        (None, Some((mandy_pre_pos, mandy_pre_yaw)))
+    } else {
+        // Free-standing scene: step actors at least 0.90 m apart on exit so ped capsules never overlap.
+        let sep_a1 = if jason_pre_pos.dist_2d(mandy_pre_pos) >= 0.85 {
+            (mandy_pre_pos, mandy_pre_yaw)
+        } else {
+            let (sy, cy) = jason_pre_yaw.sin_cos();
+            let right = Vec3::new(cy, sy, 0.0);
+            (jason_pre_pos.add(right.scale(0.95)), jason_pre_yaw)
+        };
+        (Some((jason_pre_pos, jason_pre_yaw)), Some(sep_a1))
+    };
+    undress::request_lock_actors(
+        actor0,
+        pos0,
+        yaw0,
+        actor1,
+        pos1,
+        yaw1,
+        restore_a0,
+        restore_a1,
+        !from_mandy_sink,
+    );
+    if let Some(veh) = lock_veh {
+        undress::request_lock_vehicle(veh);
+    }
 
     camera::set_scene(true, anchor, anchor_yaw, actor0, actor1);
     native_ui::dismiss_kitchen_choice_modal();
@@ -327,6 +410,9 @@ fn start_scene(
             active: true,
             from_mandy_sink,
             bikini_mode,
+            anchor_filter,
+            car_exit,
+            locked_vehicle: lock_veh,
             actor0,
             actor1,
             anchor,
@@ -343,9 +429,19 @@ fn start_scene(
     face::start_scene(&stage_id, &stage_label, oral_mouth_open, speed, now);
     DIAG_FOLLOWUP_AT_MS.store(now + 4500, Ordering::Relaxed);
     let outfit_tag = if bikini_mode { " [Bikini]" } else if applied_strip == StripLevel::Full { " [Nude]" } else { "" };
+    let anchor_tag = match anchor_filter {
+        Some("bed") => "[Bed] ",
+        Some("couch") => "[Couch] ",
+        Some("chair") => "[Chair] ",
+        Some("table") => "[Table] ",
+        Some("wall") => "[Wall] ",
+        Some("car_front") => "[Front Seat] ",
+        Some("car_rear") => "[Backseat] ",
+        _ => "",
+    };
     scene_toast(
         "INTIMACY",
-        &format!("{stage_label}{outfit_tag} [1/{stage_total}] | LB+D-Pad: stage | RB+Stick: move | LB+B: exit"),
+        &format!("{anchor_tag}{stage_label}{outfit_tag} [1/{stage_total}] | LB+D-Pad: stage | RB+Stick: move | LB+B: exit"),
         6.0,
     );
     tracing::info!(
@@ -363,22 +459,41 @@ fn start_scene(
 }
 
 fn switch_pack() {
-    let (actor0, actor1, anchor, anchor_yaw, from_mandy_sink, bikini_mode, cur_pack) = {
+    let (actor0, actor1, anchor, anchor_yaw, from_mandy_sink, bikini_mode, anchor_filter, car_exit, locked_vehicle, cur_pack) = {
         let Ok(s) = SESSION.lock() else { return };
         if !s.active {
             return;
         }
-        (s.actor0, s.actor1, s.anchor, s.anchor_yaw, s.from_mandy_sink, s.bikini_mode, s.pack_idx)
+        (
+            s.actor0,
+            s.actor1,
+            s.anchor,
+            s.anchor_yaw,
+            s.from_mandy_sink,
+            s.bikini_mode,
+            s.anchor_filter,
+            s.car_exit,
+            s.locked_vehicle,
+            s.pack_idx,
+        )
     };
-    let count = packs().lock().map(|g| g.len()).unwrap_or(0);
-    if count <= 1 {
-        return;
-    }
-    let next = (cur_pack + 1) % count;
+    let next = {
+        let Ok(guard) = packs().lock() else { return };
+        let matching: Vec<usize> = guard
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| pack_matches_anchor(p, anchor_filter).then_some(i))
+            .collect();
+        if matching.len() <= 1 {
+            return;
+        }
+        let pos = matching.iter().position(|&i| i == cur_pack).unwrap_or(0);
+        matching[(pos + 1) % matching.len()]
+    };
     SELECTED_PACK.store(next, Ordering::Relaxed);
     let (live_anchor, live_yaw) = skeleton::current_scene_anchor().unwrap_or((anchor, anchor_yaw));
     let choice = if bikini_mode { OutfitChoice::MandyBikini } else { OutfitChoice::Auto };
-    start_scene(actor0, actor1, live_anchor, live_yaw, from_mandy_sink, choice);
+    start_scene(actor0, actor1, live_anchor, live_yaw, from_mandy_sink, choice, anchor_filter, car_exit, locked_vehicle);
 }
 
 fn switch_stage(delta: isize) {
@@ -464,6 +579,9 @@ fn stop_scene(reason: &str) {
         s.active = false;
         s.from_mandy_sink = false;
         s.bikini_mode = false;
+        s.anchor_filter = None;
+        s.car_exit = None;
+        s.locked_vehicle = None;
         (a, ms, p0, p1)
     };
     if !was_active {
@@ -539,7 +657,7 @@ fn tick_frame() {
 
     if !game_is_foreground() {
         mouse::set_capture(false);
-        bootycall::tick_frame(false, false);
+        bootycall::tick_frame(false, false, false, false);
         return;
     }
 
@@ -581,7 +699,13 @@ fn tick_frame() {
         prompt::reset_trigger_latches();
         (false, false)
     };
-    bootycall::tick_frame(crib_primary, crib_secondary);
+    let (furn_primary, furn_secondary) = if !active && bootycall::furniture_prompt_visible() && furniture::has_active_target() {
+        prompt::poll_furniture_triggered()
+    } else {
+        prompt::reset_furniture_latch();
+        (false, false)
+    };
+    bootycall::tick_frame(crib_primary, crib_secondary, furn_primary, furn_secondary);
 
     if !active {
         let post_diag = POST_EXIT_DIAG_AT_MS.load(Ordering::Acquire);
@@ -611,12 +735,19 @@ fn tick_frame() {
         if let Some((choice, from_mission)) = native_ui::take_choice() {
             match choice {
                 native_ui::KitchenChoice::Decline => {
+                    furniture::clear_pending_scene();
                     if from_mission {
                         mandy_sink::mark_declined(now);
                     }
                     tracing::info!("intimacy: player declined native choice modal (from_mission={from_mission})");
                 }
                 native_ui::KitchenChoice::Bikini | native_ui::KitchenChoice::Nude => {
+                    let pending_furniture = if !from_mission {
+                        furniture::take_pending_scene()
+                    } else {
+                        furniture::clear_pending_scene();
+                        None
+                    };
                     if let Some(player) = local_player_ped() {
                         if let Some(ppos) = entity_world_pos(player) {
                             let bootycall_partner = if !from_mission {
@@ -629,17 +760,31 @@ fn tick_frame() {
                                 .or_else(|| find_mandy_near(player, ppos, 16.0))
                                 .or_else(|| find_nearest_ped(player, ppos, 10.0));
                             if let Some((ped, _mpos)) = partner {
-                                // Anchor at Jason's open standing floor spot, refined via native GTA 6
-                                // WorldProbe against floor height and nearby walls/furniture (never
-                                // `ppos.z.min(mpos.z)`, which sank deck scenes when partner was on stairs).
-                                let yaw = entity_yaw(player);
-                                let anchor = rva::adjust_anchor_for_boundaries(ppos, yaw);
+                                let (anchor, yaw, anchor_filter, exit_spots, lock_veh) = if let Some(ft) = pending_furniture {
+                                    let veh = (ft.kind.is_car() && ft.entity != 0).then_some(ft.entity);
+                                    tracing::info!(
+                                        "intimacy: launching {:?} context scene (anchor_type='{}', key={:#018x}, anchor=({:.2},{:.2},{:.2}), yaw={:.2}, exit_spots={}, lock_veh={:?})",
+                                        ft.kind,
+                                        ft.kind.anchor_type(),
+                                        ft.key64,
+                                        ft.anchor_pos.x,
+                                        ft.anchor_pos.y,
+                                        ft.anchor_pos.z,
+                                        ft.anchor_yaw,
+                                        ft.exit_spots.is_some(),
+                                        veh,
+                                    );
+                                    (ft.anchor_pos, ft.anchor_yaw, Some(ft.kind.anchor_type()), ft.exit_spots, veh)
+                                } else {
+                                    let y = entity_yaw(player);
+                                    (rva::adjust_anchor_for_boundaries(ppos, y), y, None, None, None)
+                                };
                                 let outfit = if choice == native_ui::KitchenChoice::Bikini {
                                     OutfitChoice::MandyBikini
                                 } else {
                                     OutfitChoice::FullNude
                                 };
-                                if !start_scene(player, ped, anchor, yaw, from_mission, outfit) && from_mission {
+                                if !start_scene(player, ped, anchor, yaw, from_mission, outfit, anchor_filter, exit_spots, lock_veh) && from_mission {
                                     undress::request_unlock_all();
                                     mandy_sink::set_mission_paused(false);
                                 }
@@ -698,7 +843,7 @@ fn tick_frame() {
                         let anchor = rva::adjust_anchor_for_boundaries(ppos, yaw);
                         let in_house = mandy_sink::is_in_mandy_house(ppos);
                         let choice = if shift_held { OutfitChoice::MandyBikini } else { OutfitChoice::Auto };
-                        start_scene(player, ped, anchor, yaw, in_house, choice);
+                        start_scene(player, ped, anchor, yaw, in_house, choice, None, None, None);
                     } else {
                         undress::request_toast("INTIMACY", "No partner NPC nearby (within 8m)", 3.0);
                         tracing::info!("intimacy: quick-start pressed but no nearby partner ped found within 8 m");
@@ -1417,4 +1562,45 @@ fn install_or_chain_detour(
         let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old_prot, &mut ignored);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod anchor_filter_tests {
+    use super::*;
+
+    fn stub_pack(id: &str, anchor_type: &str) -> AnimPack {
+        AnimPack {
+            id: id.into(),
+            name: id.into(),
+            anchor_type: anchor_type.into(),
+            stages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn anchor_filter_selects_strictly_matching_packs() {
+        let list = vec![
+            stub_pack("mandy_bedroom_core", "bed"),
+            stub_pack("crib_couch", "couch"),
+            stub_pack("crib_chair", "chair"),
+            stub_pack("crib_table", "table"),
+            stub_pack("crib_bed_extra", "bed"),
+            stub_pack("public_wall", "wall"),
+            stub_pack("car_front", "car_front"),
+            stub_pack("car_rear", "car_rear"),
+        ];
+        // Standing/free-roam (`None`) must return bed/general packs, never couch/chair/table/wall/car.
+        assert_eq!(select_matching_pack_index(&list, 1, None), Some(0));
+        assert_eq!(select_matching_pack_index(&list, 4, None), Some(4));
+        // Context-specific furniture, wall & car filters strictly select matching anchor_type.
+        assert_eq!(select_matching_pack_index(&list, 0, Some("couch")), Some(1));
+        assert_eq!(select_matching_pack_index(&list, 0, Some("chair")), Some(2));
+        assert_eq!(select_matching_pack_index(&list, 0, Some("table")), Some(3));
+        assert_eq!(select_matching_pack_index(&list, 1, Some("bed")), Some(0));
+        assert_eq!(select_matching_pack_index(&list, 0, Some("wall")), Some(5));
+        assert_eq!(select_matching_pack_index(&list, 0, Some("car_front")), Some(6));
+        assert_eq!(select_matching_pack_index(&list, 0, Some("car_rear")), Some(7));
+        // Unknown anchor_type must return None (zero silent fallback).
+        assert_eq!(select_matching_pack_index(&list, 0, Some("hot_tub")), None);
+    }
 }

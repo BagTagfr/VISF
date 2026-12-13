@@ -76,9 +76,21 @@ const PHONE_ACCEPT_HASHES: &[(&str, u32)] = &[
     ("INPUT_FRONTEND_Y", 0x7C01_62C0),
 ];
 
+/// Non-exit secondary button for inside-car Backseat prompt (`B` / `Circle` on controller),
+/// keeping `Y` / `Triangle` 100% free to enter and exit vehicles cleanly.
+const CAR_SECONDARY_B_HASHES: &[(&str, u32)] = &[
+    ("INPUT_CONTEXT_B", 0x3B24_C470),
+    ("INPUT_CONTEXT_A", 0x5181_713D),
+    ("INPUT_VEH_CIN_CAM", 0xD3D7_6761),
+    ("INPUT_FRONTEND_B", 0xECE6_C475),
+];
+
 const PROMPT_ID_SPEND_TIME: u64 = 0x0000_0000_BEBE_5201;
 const PROMPT_ID_SEND_HOME: u64 = 0x0000_0000_BEBE_5202;
 const PROMPT_ID_PHONE_BOOK: u64 = 0x0000_0000_BEBE_5203;
+const PROMPT_ID_FURNITURE: u64 = 0x0000_0000_BEBE_5204;
+const PROMPT_ID_CAR_PRIMARY: u64 = 0x0000_0000_BEBE_5205;
+const PROMPT_ID_CAR_SECONDARY: u64 = 0x0000_0000_BEBE_5206;
 
 const UIPROMPT_SIZE: usize = 0xD00;
 const UIPROMPT_TEXT_OFF: usize = 0xB50;
@@ -112,7 +124,7 @@ struct PromptSlot {
 struct PromptManager {
     init_attempted: bool,
     prologues_ok: bool,
-    slots: [PromptSlot; 3],
+    slots: [PromptSlot; 6],
 }
 
 impl PromptManager {
@@ -121,6 +133,27 @@ impl PromptManager {
             init_attempted: false,
             prologues_ok: false,
             slots: [
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                },
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                },
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                },
                 PromptSlot {
                     ptr: 0,
                     visible: false,
@@ -318,6 +351,27 @@ fn ensure_initialized(mgr: &mut PromptManager, base: usize) -> bool {
             PHONE_ACCEPT_HASHES,
             "Text to Book",
         );
+        mgr.slots[3].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_FURNITURE,
+            PRIMARY_Y_HASHES,
+            "Use Bed with Mandy",
+        );
+        mgr.slots[4].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_CAR_PRIMARY,
+            SECONDARY_X_HASHES,
+            "Use Front Seat with Mandy",
+        );
+        mgr.slots[5].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_CAR_SECONDARY,
+            CAR_SECONDARY_B_HASHES,
+            "Use Backseat with Mandy",
+        );
     }
 
     let ok = mgr.slots[0].ptr != 0;
@@ -469,9 +523,80 @@ pub fn reset_trigger_latches() {
     }
 }
 
+/// Polls GTA 6's native `CStandardPromptMode` for the context-specific furniture/wall/car prompts:
+/// - On-foot furniture/wall (`slot[3]`, `[Y / E]`)
+/// - Parked car primary (`slot[4]`, `[X / G]`: Front Seat / Car Hood / Car Trunk / Car Side)
+/// - Parked car secondary (`slot[5]`, `[B]`: Backseat)
+pub fn poll_furniture_triggered() -> (bool, bool) {
+    if !READY.load(Ordering::Acquire) {
+        return (false, false);
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return (false, false);
+    };
+    let primary = poll_slot_triggered(&mut mgr.slots[3], "Use Furniture")
+        || poll_slot_triggered(&mut mgr.slots[4], "Use Car");
+    let secondary = poll_slot_triggered(&mut mgr.slots[5], "Use Backseat");
+    (primary, secondary)
+}
+
+/// Clears trigger latches on all context-specific furniture/wall/car prompts (`slot[3..6]`).
+pub fn reset_furniture_latch() {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut mgr) = PROMPTS.try_lock() {
+        for slot in &mut mgr.slots[3..6] {
+            slot.prev_pressed = false;
+            slot.armed_release = false;
+        }
+    }
+}
+
+/// Shows or hides context-specific furniture/wall/car `CUiPrompt` slots:
+/// - `is_car == false`: shows `slot[3]` (`[Y / E]`) for Bed/Couch/Chair/Table/Counter/Wall.
+/// - `is_car == true`: shows `slot[4]` (`[X / G]`) + optional `slot[5]` (`[B]`) so `[Y]` ALWAYS
+///   enters/exits vehicles cleanly with zero conflict.
+/// Temporarily hides base crib prompts (`slot[0]` & `slot[1]`) while shown.
+/// Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub fn set_furniture_prompts(primary: Option<&str>, secondary: Option<&str>, is_car: bool) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return;
+    };
+    if primary.is_none() && secondary.is_none() {
+        if !mgr.init_attempted {
+            return;
+        }
+        apply_slot(base, &mut mgr.slots[3], None);
+        apply_slot(base, &mut mgr.slots[4], None);
+        apply_slot(base, &mut mgr.slots[5], None);
+        return;
+    }
+    if !ensure_initialized(&mut mgr, base) {
+        return;
+    }
+    // Temporarily hide base standing prompts while a real furniture/wall/car prompt is active.
+    apply_slot(base, &mut mgr.slots[0], None);
+    apply_slot(base, &mut mgr.slots[1], None);
+    if is_car {
+        apply_slot(base, &mut mgr.slots[3], None);
+        apply_slot(base, &mut mgr.slots[4], primary);
+        apply_slot(base, &mut mgr.slots[5], secondary);
+    } else {
+        apply_slot(base, &mut mgr.slots[4], None);
+        apply_slot(base, &mut mgr.slots[5], None);
+        apply_slot(base, &mut mgr.slots[3], primary);
+    }
+}
+
 /// Updates GTA 6's native bottom-right `CUiPrompt` slots (must be called on the script thread under `RVA_NATIVES_LOCK`):
 /// - `primary`: `[Y / E]` ("Spend Time With Mandy")
 /// - `secondary`: `[X / G]` ("Send Mandy Home")
+/// Also ensures any context-specific furniture/wall/car prompts (`slot[3..6]`) are hidden when base prompts are active.
 pub fn set_prompts(primary: Option<&str>, secondary: Option<&str>) {
     let base = BASE.load(Ordering::Acquire);
     if base == 0 {
@@ -485,11 +610,14 @@ pub fn set_prompts(primary: Option<&str>, secondary: Option<&str>) {
     } else if !ensure_initialized(&mut mgr, base) {
         return;
     }
+    apply_slot(base, &mut mgr.slots[3], None);
+    apply_slot(base, &mut mgr.slots[4], None);
+    apply_slot(base, &mut mgr.slots[5], None);
     apply_slot(base, &mut mgr.slots[0], primary);
     apply_slot(base, &mut mgr.slots[1], secondary);
 }
 
-/// Immediately hides both native bottom-right `CUiPrompt` slots.
+/// Immediately hides all crib & furniture native bottom-right `CUiPrompt` slots.
 pub fn hide_all() {
     set_prompts(None, None);
 }
@@ -509,9 +637,20 @@ mod tests {
         assert_ne!(PROMPT_ID_SPEND_TIME, PROMPT_ID_SEND_HOME);
         assert_ne!(PROMPT_ID_SPEND_TIME, PROMPT_ID_PHONE_BOOK);
         assert_ne!(PROMPT_ID_SEND_HOME, PROMPT_ID_PHONE_BOOK);
+        assert_ne!(PROMPT_ID_FURNITURE, PROMPT_ID_SPEND_TIME);
+        assert_ne!(PROMPT_ID_FURNITURE, PROMPT_ID_SEND_HOME);
+        assert_ne!(PROMPT_ID_FURNITURE, PROMPT_ID_PHONE_BOOK);
+        assert_ne!(PROMPT_ID_CAR_PRIMARY, PROMPT_ID_FURNITURE);
+        assert_ne!(PROMPT_ID_CAR_PRIMARY, PROMPT_ID_SPEND_TIME);
+        assert_ne!(PROMPT_ID_CAR_PRIMARY, PROMPT_ID_SEND_HOME);
+        assert_ne!(PROMPT_ID_CAR_SECONDARY, PROMPT_ID_CAR_PRIMARY);
+        assert_ne!(PROMPT_ID_CAR_SECONDARY, PROMPT_ID_FURNITURE);
         assert!(PROMPT_ID_SPEND_TIME > 0xBEBE_5000);
         assert!(PROMPT_ID_SEND_HOME > 0xBEBE_5000);
         assert!(PROMPT_ID_PHONE_BOOK > 0xBEBE_5000);
+        assert!(PROMPT_ID_FURNITURE > 0xBEBE_5000);
+        assert!(PROMPT_ID_CAR_PRIMARY > 0xBEBE_5000);
+        assert!(PROMPT_ID_CAR_SECONDARY > 0xBEBE_5000);
     }
 
     #[test]

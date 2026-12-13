@@ -1,0 +1,198 @@
+{
+  "id": "crib_chair",
+  "name": "Crib Chair Pack (10 Positions)",
+  "version": 1,
+  "anchor_type": "chair",
+  "stages": [
+    {
+      "id": "01_chair_oral_sit",
+      "label": "Chair Seated Oral",
+      "file": "01_chair_oral_sit.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1475
+      ],
+      "actor1_offset": [
+        -0.0007,
+        0.002,
+        0.0875
+      ],
+      "penis_bend_deg": 6.0
+    },
+    {
+      "id": "02_chair_deepthroat",
+      "label": "Chair Deepthroat",
+      "file": "02_chair_deepthroat.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1452
+      ],
+      "actor1_offset": [
+        -0.0192,
+        0.0223,
+        0.0858
+      ],
+      "penis_bend_deg": 4.0
+    },
+    {
+      "id": "03_chair_oare_oral",
+      "label": "Chair Kneeling Blowjob",
+      "file": "03_chair_oare_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.119
+      ],
+      "actor1_offset": [
+        -0.0003,
+        -0.0117,
+        0.059
+      ],
+      "penis_bend_deg": 0.0
+    },
+    {
+      "id": "04_chair_cowgirl",
+      "label": "Chair Cowgirl",
+      "file": "04_chair_cowgirl.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1162
+      ],
+      "actor1_offset": [
+        0.0001,
+        -0.0963,
+        0.0928
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "05_chair_cg_lean_back",
+      "label": "Chair Cowgirl Lean Back",
+      "file": "05_chair_cg_lean_back.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1051
+      ],
+      "actor1_offset": [
+        -0.0001,
+        -0.1589,
+        0.0888
+      ],
+      "penis_bend_deg": -4.0
+    },
+    {
+      "id": "06_chair_squat_ride",
+      "label": "Chair Squatting Ride",
+      "file": "06_chair_squat_ride.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1116
+      ],
+      "actor1_offset": [
+        -0.0008,
+        -0.1207,
+        0.1087
+      ],
+      "penis_bend_deg": 10.0
+    },
+    {
+      "id": "07_chair_reverse_cg",
+      "label": "Chair Reverse Cowgirl",
+      "file": "07_chair_reverse_cg.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.0902
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0004,
+        0.0977
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "08_chair_bent_over",
+      "label": "Chair Bent Over",
+      "file": "08_chair_bent_over.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1344
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.1865,
+        0.1045
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "09_chair_missionary",
+      "label": "Chair Missionary",
+      "file": "09_chair_missionary.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.0451
+      ],
+      "actor1_offset": [
+        0.0,
+        0.1367,
+        -0.0644
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "10_chair_anub_cg",
+      "label": "Chair Lap Cowgirl",
+      "file": "10_chair_anub_cg.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.0914
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0741,
+        0.1368
+      ],
+      "penis_bend_deg": 12.0
+    }
+  ]
+}

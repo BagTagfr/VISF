@@ -1,0 +1,198 @@
+{
+  "id": "crib_couch",
+  "name": "Crib Couch & Sofa Pack (10 Positions)",
+  "version": 1,
+  "anchor_type": "couch",
+  "stages": [
+    {
+      "id": "01_sofa_oral",
+      "label": "Sofa Oral",
+      "file": "01_sofa_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1303
+      ],
+      "actor1_offset": [
+        -0.1398,
+        -0.0497,
+        0.1984
+      ],
+      "penis_bend_deg": -4.0
+    },
+    {
+      "id": "02_sofa_cowgirl_slow",
+      "label": "Sofa Cowgirl (Slow)",
+      "file": "02_sofa_cowgirl_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.12
+      ],
+      "actor1_offset": [
+        -0.0108,
+        -0.097,
+        0.1427
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "03_sofa_cowgirl_fast",
+      "label": "Sofa Cowgirl (Fast)",
+      "file": "03_sofa_cowgirl_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1122
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0867,
+        0.1399
+      ],
+      "penis_bend_deg": 0.0
+    },
+    {
+      "id": "04_sofa_reverse_cg",
+      "label": "Sofa Reverse Cowgirl",
+      "file": "04_sofa_reverse_cg.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1345
+      ],
+      "actor1_offset": [
+        0.0002,
+        0.0514,
+        0.1219
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "05_sofa_leg_up",
+      "label": "Sofa Leg-Up Ride",
+      "file": "05_sofa_leg_up.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1575
+      ],
+      "actor1_offset": [
+        -0.0,
+        0.0232,
+        0.0175
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "06_couch_behind",
+      "label": "Couch From Behind",
+      "file": "06_couch_behind.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0915,
+        0.0024,
+        -0.0289
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0,
+        0.0422
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "07_couch_sitting_slow",
+      "label": "Couch Sitting (Slow)",
+      "file": "07_couch_sitting_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.0933
+      ],
+      "actor1_offset": [
+        0.1337,
+        0.0058,
+        0.1511
+      ],
+      "penis_bend_deg": -12.0
+    },
+    {
+      "id": "08_couch_sitting_fast",
+      "label": "Couch Sitting (Fast)",
+      "file": "08_couch_sitting_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1374
+      ],
+      "actor1_offset": [
+        0.0012,
+        0.0572,
+        0.143
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "09_couch_sideways",
+      "label": "Couch Sideways",
+      "file": "09_couch_sideways.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1264
+      ],
+      "actor1_offset": [
+        -0.0,
+        0.1066,
+        0.0383
+      ],
+      "penis_bend_deg": -18.0
+    },
+    {
+      "id": "10_couch_lap_ride",
+      "label": "Couch Lap Ride",
+      "file": "10_couch_lap_ride.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.0858
+      ],
+      "actor1_offset": [
+        0.0003,
+        -0.0901,
+        0.1235
+      ],
+      "penis_bend_deg": 14.0
+    }
+  ]
+}

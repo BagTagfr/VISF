@@ -1,0 +1,236 @@
+{
+  "id": "public_wall",
+  "name": "Public & Alley Wall Pack (12 Positions)",
+  "version": 1,
+  "anchor_type": "wall",
+  "stages": [
+    {
+      "id": "01_wall_oral",
+      "label": "Wall Kneeling Oral",
+      "file": "01_wall_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1597,
+        0.1412
+      ],
+      "actor1_offset": [
+        -0.0011,
+        -0.1736,
+        0.1259
+      ],
+      "penis_bend_deg": -2.0
+    },
+    {
+      "id": "02_wall_deepthroat",
+      "label": "Wall Deepthroat",
+      "file": "02_wall_deepthroat.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1657,
+        0.1243
+      ],
+      "actor1_offset": [
+        0.0007,
+        -0.1388,
+        0.1085
+      ],
+      "penis_bend_deg": -14.0
+    },
+    {
+      "id": "03_wall_behind",
+      "label": "Wall From Behind",
+      "file": "03_wall_behind.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1724,
+        0.1197
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.1151,
+        0.1275
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "04_wall_bent_over",
+      "label": "Wall Bent Over",
+      "file": "04_wall_bent_over.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1053,
+        0.1347
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.0507,
+        0.1395
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "05_wall_pinned",
+      "label": "Wall Pinned & Lifted",
+      "file": "05_wall_pinned.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1836,
+        0.1332
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.1036,
+        0.0267
+      ],
+      "penis_bend_deg": 6.0
+    },
+    {
+      "id": "06_wall_carry_leg_up",
+      "label": "Wall Carrying Leg Up",
+      "file": "06_wall_carry_leg_up.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1863,
+        0.1466
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.1091,
+        0.1143
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "07_wall_leg_up",
+      "label": "Wall Standing Leg Up",
+      "file": "07_wall_leg_up.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1123,
+        0.1222
+      ],
+      "actor1_offset": [
+        0.0327,
+        -0.044,
+        0.1108
+      ],
+      "penis_bend_deg": 12.0
+    },
+    {
+      "id": "08_wall_kneeling",
+      "label": "Wall Kneeling Behind",
+      "file": "08_wall_kneeling.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.117,
+        0.0882
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.12,
+        0.0738
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "09_wall_face_slow",
+      "label": "Wall Face-to-Face (Slow)",
+      "file": "09_wall_face_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.2594,
+        0.1151
+      ],
+      "actor1_offset": [
+        0.0072,
+        -0.1167,
+        -0.0153
+      ],
+      "penis_bend_deg": -6.0
+    },
+    {
+      "id": "10_wall_face_fast",
+      "label": "Wall Face-to-Face (Fast)",
+      "file": "10_wall_face_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.0783,
+        0.1048
+      ],
+      "actor1_offset": [
+        0.0086,
+        0.0717,
+        0.0826
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "11_wall_pressed_behind",
+      "label": "Wall Pressed From Behind",
+      "file": "11_wall_pressed_behind.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.0161,
+        0.125
+      ],
+      "actor1_offset": [
+        -0.0011,
+        0.0244,
+        0.045
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "12_wall_seduction",
+      "label": "Wall Seduction",
+      "file": "12_wall_seduction.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.0963,
+        0.1398
+      ],
+      "actor1_offset": [
+        -0.0033,
+        -0.1403,
+        0.1197
+      ],
+      "penis_bend_deg": 14.0
+    }
+  ]
+}

@@ -826,9 +826,16 @@ pub const RVA_PED_POOL: usize = 0x0ABB_6918;
 /// `CVehiclePool` (`0x14ABBE8C8`, verified at `0x141D32DE9` & `0x140008C36`, `[veh + 0x30] == 2`,
 /// same `fwBasePool` layout as `RVA_PED_POOL`).
 pub const RVA_VEHICLE_POOL: usize = 0x0ABB_E8C8;
+/// `CVehicle::GetNumSeats(CVehicle*) -> u32` (`0x1450E1770`, verified from `TASK_ENTER_VEHICLE`
+/// `0x144BFD0F0` -> `0x141CA78DF` -> `0x1450E1770`, reads `[CVehicleModelInfo + 0x83C]`).
+pub const RVA_VEH_GET_NUM_SEATS: usize = 0x050E_1770;
+pub const ENTRY_VEH_GET_NUM_SEATS: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0xE8, 0x37, 0x4B, 0xCD, 0xFF, 0x48];
 /// `CObjectPool` (`0x14ABBE2E8`, verified at `0x145AD8EC0`: `joaat("Object") == 0x39958261`, stride `0x110`,
 /// `[obj + 0x30] == 4`, same `fwBasePool` layout as `RVA_PED_POOL`).
 pub const RVA_OBJECT_POOL: usize = 0x0ABB_E2E8;
+/// `CBuildingPool` (`0x14A9EC938`, verified at `0x145AD8E40`: `joaat("Building") == 0x5411E15C`, stride `0xE0`,
+/// `[bldg + 0x30] == 1` via `0x145AD7BE0` -> `RVA_ENTITY_KIND_POOL_TABLE + 1*8`, same `fwBasePool` layout).
+pub const RVA_BUILDING_POOL: usize = 0x0A9E_C938;
 pub const RVA_COMP_MUL: usize = 0x0ABB_EECC;
 pub const RVA_COMP_TABLE: usize = 0x0ABB_EED8;
 pub const RVA_COMP_POOL: usize = 0x0ABB_EEE8;
@@ -865,11 +872,21 @@ const RECORD_WARDROBE_OFF: usize = 0x21C;
 /// Verified entity offsets.
 pub const ENT_MODEL_INFO_OFF: usize = 0x20;
 pub const ENT_KIND_OFF: usize = 0x30;
+/// `CEntity` flags word (`bit 0 = IS_VISIBLE`, verified in `CEntity::SetIsVisibleForModule` `0x140B19CC0`).
+pub const ENT_FLAGS_OFF: usize = 0x34;
 pub const ENT_RIGHT_OFF: usize = 0x40;
 pub const ENT_FWD_OFF: usize = 0x50;
 pub const ENT_UP_OFF: usize = 0x60;
 pub const ENT_POS_OFF: usize = 0x70;
 pub const ENT_HANDLE_OFF: usize = 0x9C;
+
+/// Verified `CBaseModelInfo` (`fwArchetype`) offsets (`game_scarlett_master.exe` 1.0.2.1):
+/// - `+0x30`: `m_bbMin` (`Vec4`, verified at `0x1413CE784` & `0x14053D6BC`).
+/// - `+0x40`: `m_bbMax` (`Vec4`, verified at `0x1413CE789` & `0x14053D6C9`; `0x1413CE7C0` computes half-extents).
+/// - `+0x60`: `m_key64` (64-bit `mm3_64` archetype hash, verified at `0x145247B4A`).
+pub const MI_BB_MIN_OFF: usize = 0x30;
+pub const MI_BB_MAX_OFF: usize = 0x40;
+pub const MI_KEY64_OFF: usize = 0x60;
 
 #[inline]
 pub fn base() -> usize {
@@ -1029,6 +1046,7 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("CEntity::QueueDestroy", RVA_QUEUE_DESTROY_ENTITY, ENTRY_QUEUE_DESTROY_ENTITY),
         ("IsPedDeadOrDying", RVA_IS_PED_DEAD_OR_DYING, ENTRY_IS_PED_DEAD_OR_DYING),
         ("GetPedVehicle", RVA_GET_PED_VEHICLE, ENTRY_GET_PED_VEHICLE),
+        ("CVehicle::GetNumSeats", RVA_VEH_GET_NUM_SEATS, ENTRY_VEH_GET_NUM_SEATS),
         ("PED::GET_PED_GROUP_INDEX", RVA_GET_PED_GROUP_INDEX, ENTRY_GET_PED_GROUP_INDEX),
         ("PED::SET_GROUP_SEPARATION_RANGE", RVA_SET_GROUP_SEPARATION_RANGE, ENTRY_SET_GROUP_SEPARATION_RANGE),
         ("PED::SET_GROUP_FORMATION", RVA_SET_GROUP_FORMATION, ENTRY_SET_GROUP_FORMATION),
@@ -1463,6 +1481,116 @@ pub fn for_each_live_object<F: FnMut(usize, Vec3)>(mut f: F) -> ObjectPoolStats 
     stats
 }
 
+/// Returns true if a live `CEntity*` has `IS_VISIBLE` (`[ent + 0x34] & 1`) set.
+#[inline]
+pub fn entity_is_visible(ent: usize) -> bool {
+    if !is_valid_ptr(ent) {
+        return false;
+    }
+    unsafe { (rd::<u32>(ent + ENT_FLAGS_OFF).unwrap_or(0) & 1) != 0 }
+}
+
+/// Reads an entity's full world orientation basis `(right, fwd, up, pos)` from `+0x40..+0x7C`.
+pub fn entity_basis_and_pos(ent: usize) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
+    let pos = entity_world_pos(ent)?;
+    unsafe {
+        let r = rd::<[f32; 3]>(ent + ENT_RIGHT_OFF)?;
+        let f = rd::<[f32; 3]>(ent + ENT_FWD_OFF)?;
+        let u = rd::<[f32; 3]>(ent + ENT_UP_OFF)?;
+        let right = Vec3::new(r[0], r[1], r[2]);
+        let fwd = Vec3::new(f[0], f[1], f[2]);
+        let up = Vec3::new(u[0], u[1], u[2]);
+        let ok = right.x.is_finite()
+            && right.y.is_finite()
+            && right.z.is_finite()
+            && fwd.x.is_finite()
+            && fwd.y.is_finite()
+            && fwd.z.is_finite()
+            && up.x.is_finite()
+            && up.y.is_finite()
+            && up.z.is_finite()
+            && right.len_sq() > 0.25
+            && fwd.len_sq() > 0.25
+            && up.len_sq() > 0.25;
+        ok.then_some((right, fwd, up, pos))
+    }
+}
+
+/// Reads a live entity's `(key64, bb_min, bb_max)` directly from its `CBaseModelInfo*` (`[ent + 0x20]`).
+pub fn entity_model_key64_and_aabb(ent: usize) -> Option<(u64, Vec3, Vec3)> {
+    if !is_valid_ptr(ent) {
+        return None;
+    }
+    unsafe {
+        let mi = rd::<usize>(ent + ENT_MODEL_INFO_OFF)?;
+        if !is_valid_ptr(mi) {
+            return None;
+        }
+        let key64 = rd::<u64>(mi + MI_KEY64_OFF)?;
+        if key64 == 0 {
+            return None;
+        }
+        let bmin = rd::<[f32; 3]>(mi + MI_BB_MIN_OFF)?;
+        let bmax = rd::<[f32; 3]>(mi + MI_BB_MAX_OFF)?;
+        let min = Vec3::new(bmin[0], bmin[1], bmin[2]);
+        let max = Vec3::new(bmax[0], bmax[1], bmax[2]);
+        let valid = min.x.is_finite()
+            && min.y.is_finite()
+            && min.z.is_finite()
+            && max.x.is_finite()
+            && max.y.is_finite()
+            && max.z.is_finite()
+            && max.x > min.x
+            && max.y > min.y
+            && max.z > min.z;
+        valid.then_some((key64, min, max))
+    }
+}
+
+/// Walks the verified `CBuildingPool` (`0x14A9EC938`, `joaat("Building")`, stride `0xE0`, `[bldg + 0x30] == 1`)
+/// and invokes `f(bldg, pos)` for every live static `CBuilding` entity (including interior MLO furniture).
+pub fn for_each_live_building<F: FnMut(usize, Vec3)>(mut f: F) -> ObjectPoolStats {
+    let mut stats = ObjectPoolStats::default();
+    let b = base();
+    if b == 0 {
+        return stats;
+    }
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_BUILDING_POOL) else { return stats };
+        stats.pool = pool;
+        if !is_valid_ptr(pool) {
+            return stats;
+        }
+        let Some(items) = rd::<usize>(pool) else { return stats };
+        let Some(stride) = rd::<u32>(pool + 8) else { return stats };
+        let Some(count) = rd::<u32>(pool + 0x0C) else { return stats };
+        let Some(gen_ptr) = rd::<usize>(pool + 0x28) else { return stats };
+        let Some(mask) = rd::<u32>(pool + 0x30) else { return stats };
+        stats.stride = stride;
+        stats.count = count;
+        if !is_valid_ptr(items) || !is_valid_ptr(gen_ptr) || stride == 0 || count > 0x20000 {
+            return stats;
+        }
+        for i in 0..(count as usize) {
+            let Some(g) = rd::<u32>(gen_ptr + i * 4) else { break };
+            if (mask & !g) != 0 {
+                continue;
+            }
+            let bldg = items + i * (stride as usize);
+            if !is_valid_ptr(bldg) {
+                continue;
+            }
+            if rd::<u8>(bldg + ENT_KIND_OFF) != Some(1) {
+                continue;
+            }
+            stats.live += 1;
+            let Some(pos) = entity_world_pos(bldg) else { continue };
+            f(bldg, pos);
+        }
+    }
+    stats
+}
+
 /// Walks the verified `CVehiclePool` (`0x14ABBE8C8`, `[veh + 0x30] == 2`, same `fwBasePool` layout)
 /// and invokes `f(veh, pos)` for every live `CVehicle`.
 pub fn for_each_live_vehicle<F: FnMut(usize, Vec3)>(mut f: F) {
@@ -1499,6 +1627,22 @@ pub fn for_each_live_vehicle<F: FnMut(usize, Vec3)>(mut f: F) {
             f(veh, pos);
         }
     }
+}
+
+/// Returns the exact real seat count of a live `CVehicle*` (`CVehicle::GetNumSeats` `0x1450E1770`,
+/// reading `[CVehicleModelInfo + 0x83C]`: e.g. `2` for a 2-door coupe or single-cab pickup,
+/// `4` for a 4-door sedan / SUV / crew-cab pickup). Pure read-only lookup, safe on any thread.
+pub fn vehicle_num_seats(veh: usize) -> Option<u32> {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) {
+        return None;
+    }
+    if !check_bytes(b + RVA_VEH_GET_NUM_SEATS, ENTRY_VEH_GET_NUM_SEATS) {
+        return None;
+    }
+    let f: unsafe extern "system" fn(usize) -> u32 =
+        unsafe { std::mem::transmute(b + RVA_VEH_GET_NUM_SEATS) };
+    Some(unsafe { f(veh) })
 }
 
 /// Checks whether a previously captured `CVehicle*` pointer is still live in `CVehiclePool` (`0x14ABBE8C8`).

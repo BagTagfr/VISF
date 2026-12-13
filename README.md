@@ -1,6 +1,6 @@
 # VISF — VI Sex Framework (WIP)
 
-> **Work In Progress (WIP):** VISF is under active development. The current release features **Pester** (GTA 6's native Tinder-parody dating app with 20 Vice City Gym & Ocean Beach women and custom AI profile portraits), **Fappages** (a native Backpages-parody smartphone app with 10 bookable Vice City escorts), **Mandy** (the *Pipework* sink mission branch + native Contacts & WhatUp! Bootycall companion flow), and 19 paired animations across 2 drop-in `.panim` packs. **More partners, story hooks, animation packs, and customization options will be added in future updates.**
+> **Work In Progress (WIP):** VISF is under active development. The current release features **Real Crib Furniture** (beds, couches, chairs, tables, and kitchen counters), **Public & Alley Walls** anywhere in Leonida, **Parked Car Sex & Open Pickup Truck Beds** (front seat, backseat, pickup truck bed, hood, trunk, and side doors), **Pester** (GTA 6's native Tinder-parody dating app with 20 Vice City Gym & Ocean Beach women and custom AI profile portraits), **Fappages** (a native Backpages-parody smartphone app with 10 bookable Vice City escorts), **Mandy** (the *Pipework* sink mission branch + native Contacts & WhatUp! Bootycall companion flow), and **89 paired animations across 9 drop-in `.panim` packs**. **More partners, story hooks, animation packs, and customization options will be added in future updates.**
 >
 > **Compatibility Warning:** While VISF is in WIP, running it alongside other mods may potentially cause bugs or conflicts. If you run into unexpected behavior, test VISF standalone or disable other mods in **Pause Menu → Mod Settings**.
 
@@ -8,7 +8,7 @@
 
 ---
 
-## Current Features (v0.1.6-wip)
+## Current Features (v0.1.7-wip)
 
 - **Native Paired Animation Engine (`mods/intimacy`):**
   - Live runtime skeleton pose driver (`crSkeleton::PoseAndUpdateFused`), smooth cross-fade stage transitions, playback speed control, and live actor alignment nudging.
@@ -17,9 +17,20 @@
   - **Scene Orbit & POV Camera** (`Game`, `Free Orbit`, `Jason POV`, `Partner POV`, `Cinematic Close-Up`) with non-invasive raw mouse sharing (compatible with both LARP and VODKA's aiming thread).
   - **Whole-Scene Positioning & Clean HUD:** Move, lift, and rotate both actors together cleanly out of furniture/walls on controller (`RB` + sticks/D-Pad) or keyboard (`Numpad`), automatic `WorldProbe` floor/wall boundary clearance & lying-stage floor lift, stabilized SMH/SecMo hair physics, plus a **Scene Status Notifications** toggle in **Mod Settings → Intimacy** for a clean HUD.
   - **Atomic outfit stripping & restoration** — strips actors cleanly for scenes and restores every worn piece atomically on exit.
-  - **2 Included Drop-In `.panim` Animation Packs (19 Positions):**
+  - **9 Included Drop-In `.panim` Animation Packs (89 Positions):**
     - `mandy_bedroom_core` — 11 positions (Standing Kiss & Foreplay, Kneeling Oral, Missionary Slow/Fast, Mating Press, Cowgirl, Reverse Cowgirl, Doggystyle Slow/Fast, Spooning, Standing Face-to-Face)
     - `billyy_extended` — 8 extended positions (Lotus, Side-by-Side, Prone, Standing From Behind, 69, Laying Oral, Cunnilingus, Amazon)
+    - `crib_bed_extra` — 10 bed & pickup truck bed positions (Bed Edge Foreplay/Oral/Penetration, Cunnilingus, 69, Titjob, Missionary, Bedtime Mating)
+    - `crib_couch` — 10 couch & sofa positions (Sofa Oral, Cowgirl Slow/Fast, Reverse Cowgirl, Leg-Up Ride, Couch From Behind, Sitting, Sideways, Lap Ride)
+    - `crib_chair` — 10 chair positions (Seated Oral, Deepthroat, Kneeling Blowjob, Cowgirl, Lean Back, Squatting Ride, Reverse Cowgirl, Bent Over, Missionary, Lap Cowgirl)
+    - `crib_table` — 12 table, counter, car hood & trunk positions (Table Edge Oral/Deepthroat, Bent Over, From Behind, Missionary, Leg Up, Leaning Back, Wheelbarrow, Counter Sex, Tabletop Missionary)
+    - `public_wall` — 12 public/alley wall & car side positions (Wall Kneeling Oral, Deepthroat, From Behind, Bent Over, Pinned & Lifted, Carrying Leg Up, Standing Leg Up, Kneeling Behind, Face-to-Face, Pressed From Behind, Seduction)
+    - `car_front` — 8 seated front-seat cabin positions (Kneeling Oral, Leaning Oral, Handjob & Lick, Seated Ride, Lap Ride, Cowgirl, Lean Back Ride, Reverse CG)
+    - `car_rear` — 8 seated backseat bench positions (Oral, Kneeling Oral, Cowgirl, Low Lap Ride, Lean Back Ride, Sitting Close, Sideways, Bench Ride)
+- **Real Crib Furniture, Public Walls & Parked Car Sex (All Following Companions):**
+  - **Crib Furniture:** Walk up to real beds, couches, chairs, tables, or kitchen counters inside safehouses with any following companion (Mandy, Fappages escorts, or Pester dates) to get native **`Use Bed / Couch / Chair / Table / Counter with <Name>`** prompts (`[Y / E]`), validated via `CObjectPool` + `CBuildingPool` + `WorldProbe`.
+  - **Public & Alley Walls:** Press up against any real vertical wall anywhere in Leonida with a following companion for **`Use Wall with <Name>`** (`[Y / E]`).
+  - **Parked Car Sex & Open Pickup Truck Beds:** Stop completely in any parked car with your companion for **`[X / G]` Use Front Seat** and **`[B]` Use Backseat** (sedans/SUVs/vans) or **`[B]` Use Truck Bed** (open-bed pickup trucks, using full Bed poses right on top of the truck bed) — keeping **`[Y]`** 100% free to enter/exit vehicles. On foot beside a parked vehicle, press **`[X / G]`** for **`Use Car Hood`**, **`Use Car Trunk`**, **`Use Truck Bed`**, or **`Use Car Side`**.
 - **Pester — Native GTA 6 Dating App / Tinder Parody (Free-Roam as Jason):**
   - Injects a native **`Pester`** app tile (with custom glossy coral/pink Tinder-flame icon) & home screen banner onto Jason's smartphone alongside **Fappages** and **WhatUp!**, using GTA 6's actual `app_dating` (`UiDatingApp`) DataModel and screens.
   - Swipe through **20 curated Vice City women** (17 diverse Gym & Workout women + 3 Ocean Beach bikini women — *Valeria, Imani, Kira, Chloe, Brianna, Camila, Bailey, Kat, Andy, Priya, Mei, Elena, Nia, Sofia, Gabriela, Skylar, Tasha, Zoe, Monique, Aanya*) with custom photorealistic `512×1024` Vice City profile photos, bios, and real Vice City pickup locations (*Ajax Gym, Venus Fitness, Zenith Gym, Dynamix Fitness, Ocean Beach*).
@@ -72,8 +83,8 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.6-wip.zip`**, **`Pester-UI-Patcher.exe`**, and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.6-wip.zip`** into your compatibility layer folder:
+1. Download **`VISF-v0.1.7-wip.zip`**, **`Pester-UI-Patcher.exe`**, and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.7-wip.zip`** into your compatibility layer folder:
    - **VODKA (flat layout):** place `xinput1_4.dll` and `bbc_mods.dll` next to `vodka.exe` in your VODKA root folder, and keep `mods\intimacy\packs\...` in the VODKA root folder (or use **BBC Mod Manager** to install automatically).
    - **LARP:** extract directly into your LARP root folder (`bin\xinput1_4.dll`, `bin\bbc_mods.dll`, `mods\intimacy\packs\...` — never replaces `bin\larp.exe`).
 3. Run **`Pester-UI-Patcher.exe`** once (for Pester's 20 AI portraits + custom Pester & Fappages phone icons) and **`Mandy-Areola-Patcher.exe`** once (for Mandy's matching chest areolas).
@@ -87,8 +98,10 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 | --- | --- | --- |
 | Open Pester / Fappages / WhatUp! | Phone controls (`Up` → select tile) | Phone controls (`D-Pad Up` → select tile) |
 | Pester Swipe (Like / Dislike / Back) | Native on-screen hotkeys (`Enter` / `Backspace` / arrows) | Native on-screen buttons (`A` / `X` / `B`) |
-| Start with Partner at Safehouse | Prompt key (`F` / `E` per `controls.ini`) | `Y` (on foot near partner) |
-| Send Partner Home | Prompt key (`B` / `MOUSE3` per `controls.ini`) | `X` (on foot near partner) |
+| Start with Partner at Safehouse / Crib Furniture / Public Wall | Prompt key (`E` / `F` per `controls.ini`) | `Y` (on foot near partner/furniture/wall) |
+| Parked Car — Front Seat / Hood / Trunk / Truck Bed / Side | Prompt key (`G` / `B` per `controls.ini`) | `X` (inside parked car or beside exterior) |
+| Parked Car — Backseat / Open Pickup Truck Bed | Prompt key (`R` / `B` per `controls.ini`) | `B` (inside parked car — keeps `Y` free to exit) |
+| Send Partner Home | Prompt key (`G` / `B` per `controls.ini`) | `X` (on foot at safehouse away from furniture) |
 | Accept Mandy after *Pipework* Sink | Native Choice Modal / `F7` | Native Choice Modal |
 | Quick Replay Trigger (nearby partner/NPC) | `F8` | `LB + D-Pad Up` |
 | Next / Previous Animation Stage | `]` / `[` or `PgUp` / `PgDn` | `LB + D-Pad Right / Left` |

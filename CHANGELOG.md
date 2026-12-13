@@ -1,5 +1,23 @@
 # VISF Changelog
 
+## v0.1.7-wip (2026-12-13)
+- **NEW — Real Crib Furniture Interactions (Beds, Couches, Chairs, Tables & Kitchen Counters):**
+  - Scans GTA 6's live visible `CObjectPool` (`0x0ABB_E2E8`) and `CBuildingPool` (`0x0A9E_C938`) against a verified 506-model GTA 6 furniture catalog extracted from `levels.rpf` (`am_*` furniture libraries + `ky_interiors` safehouse MLOs including Jason's Key Lento Safehouse and Mandy's house).
+  - Validates exact mattress, seat-cushion, tabletop, and concave kitchen-counter lip surfaces with native synchronous `WorldProbe` raycasts (`0x2084`) and surfaces context-specific native GTA 6 `CUiPrompt`s (**`Use Bed / Couch / Chair / Table / Counter with <Name>`** on `[Y / E]`), temporarily hiding the base standing crib prompts while active.
+- **NEW — Public & Alley Walls Anywhere in Leonida (`Use Wall with <Name>`):**
+  - Detects real vertical walls anywhere in Leonida (alleys, building exteriors, interiors) with a following companion using a 5-ray vertical (knee/waist/chest) + lateral (`±0.35 m`) `WorldProbe` (`WORLD_PROBE_FLAGS_MAP = 0x4`) geometric plane check + `0.85 m` front clearance check that rejects curbs, fences, railings, poles, and trees.
+- **NEW — Parked Car Sex & Open Pickup Truck Beds (`Use Front Seat / Backseat / Truck Bed / Car Hood / Car Trunk / Car Side with <Name>`):**
+  - **Inside Parked Cars:** Detects stationary vehicles (`CVehiclePool` `0x0ABB_E8C8`, `ped_current_vehicle`, `< 0.35 m/s` for `>= 350 ms`) and binds **`[X / G]`** (**`Use Front Seat`**) and **`[B]`** (**`Use Backseat`** / **`Use Truck Bed`**) so **`[Y]`** always enters/exits vehicles cleanly with zero conflict.
+  - **Real Seat Count & Open Pickup Truck Beds:** Reads real `CVehicle::GetNumSeats` (`0x1450E1770`) and probes rear vehicle decks via dual downward `WorldProbe` rays to automatically detect open roofless pickup truck beds — placing couples right on top of the pickup bed (`Use Truck Bed with <Name>` using full Bed animations) from inside the cab OR on foot at the rear tailgate, while sedans/SUVs/vans use `Use Backseat with <Name>` and 2-seat coupes offer Front Seat only.
+  - **100%-Seated Car Cabin Posture Calibration:** Added an automated FK posture gate forbidding standing animations in `car_front` / `car_rear` and rigidly normalized every car-seat stage so Jason's pelvis sits flush on top of the front passenger seat cushion (zero steering wheel / roof / cushion clipping) and freezes the parked `CVehicle` for the duration of the scene.
+  - **Exterior Parked Cars:** Casts horizontal inward `WorldProbe` rays at waist/hood-lip height to hit the actual metal door, hood, and trunk panels (bypassing mirror/bumper OBB overhang) for flush leaning contact on `Car Hood`, `Car Trunk`, and `Car Side`.
+- **NEW — 7 New Drop-In `.panim` Packs (70 New Positions → 89 Positions Across 9 Packs Total):**
+  - `crib_bed_extra` (10), `crib_couch` (10, with distributed neck/head oral retargeting), `crib_chair` (10), `crib_table` (12), `public_wall` (12), `car_front` (8 seated), `car_rear` (8 seated).
+- **Safe Separated Exits & Companion Follow Stability:**
+  - Computes grounded, mutually separated exit spots (`>= 0.90 m` clear of walls/cars/furniture and `>= 0.85 m` apart) restored BEFORE re-enabling ped collision on exit, clears stale free-roam AI movement/climb tasks safely at `tid == 0`, waits for `EntityCmd::Unlock` before re-joining `CPedGroup`, and self-heals group membership if dropped.
+  - Guarded `HideNearby` prop hiding strictly to Pipework's Mandy sink scene so crib furniture and vehicles are never hidden.
+- **Live-verified in-game** on **VODKA** across all companions (Mandy, Fappages escorts, Pester dates): Crib Bed/Couch/Chair/Table/Counter, Public Walls, Car Front Seat, Car Backseat, Pickup Truck Bed, Car Side, Car Hood/Trunk, and clean separated exits.
+
 ## v0.1.6-wip (2026-12-12)
 - **NEW — Pester (Native GTA 6 Dating App / Tinder Parody, `app_dating` / `UiDatingApp`):**
   - Injects a native **`Pester`** app tile & home screen banner (`Pester`) onto Jason's smartphone home screen alongside **Fappages** (`app_news`) and **Mandy Bootycall** (`WhatUp!`), with full keyboard, mouse, and controller support and zero savegame mutation.

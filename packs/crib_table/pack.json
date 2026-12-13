@@ -1,0 +1,236 @@
+{
+  "id": "crib_table",
+  "name": "Crib Table & Counter Pack (12 Positions)",
+  "version": 1,
+  "anchor_type": "table",
+  "stages": [
+    {
+      "id": "01_table_oral",
+      "label": "Table Edge Oral",
+      "file": "01_table_oral.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1537
+      ],
+      "actor1_offset": [
+        -0.0006,
+        -0.0343,
+        0.1385
+      ],
+      "penis_bend_deg": -6.0
+    },
+    {
+      "id": "02_table_facefuck",
+      "label": "Table Deepthroat",
+      "file": "02_table_facefuck.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1169
+      ],
+      "actor1_offset": [
+        -0.0043,
+        0.06,
+        0.0569
+      ],
+      "penis_bend_deg": -2.0
+    },
+    {
+      "id": "03_table_bent_over",
+      "label": "Table Bent Over",
+      "file": "03_table_bent_over.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1275
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0666,
+        0.1033
+      ],
+      "penis_bend_deg": 12.0
+    },
+    {
+      "id": "04_table_behind",
+      "label": "Table From Behind",
+      "file": "04_table_behind.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1311
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0349,
+        0.1387
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "05_table_behind_hips",
+      "label": "Table From Behind (Fast)",
+      "file": "05_table_behind_hips.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1307
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0501,
+        0.1073
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "06_table_missionary",
+      "label": "Table Missionary",
+      "file": "06_table_missionary.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.112
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0993,
+        -0.0045
+      ],
+      "penis_bend_deg": -12.0
+    },
+    {
+      "id": "07_table_leg_up",
+      "label": "Table Leg Up",
+      "file": "07_table_leg_up.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1304
+      ],
+      "actor1_offset": [
+        -0.0042,
+        -0.0407,
+        0.0918
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "08_table_leaning",
+      "label": "Table Leaning Back",
+      "file": "08_table_leaning.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1273
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0367,
+        0.1199
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "09_table_wheelbarrow",
+      "label": "Table Wheelbarrow",
+      "file": "09_table_wheelbarrow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1159
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.0673,
+        0.1017
+      ],
+      "penis_bend_deg": 12.0
+    },
+    {
+      "id": "10_counter_sex_slow",
+      "label": "Counter Sex (Slow)",
+      "file": "10_counter_sex_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.2626
+      ],
+      "actor1_offset": [
+        -0.003,
+        -0.0894,
+        0.2831
+      ],
+      "penis_bend_deg": 14.0
+    },
+    {
+      "id": "11_counter_leg_up",
+      "label": "Counter Leg Up",
+      "file": "11_counter_leg_up.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.2585
+      ],
+      "actor1_offset": [
+        0.0653,
+        -0.1424,
+        0.2199
+      ],
+      "penis_bend_deg": 0.0
+    },
+    {
+      "id": "12_tabletop_miss",
+      "label": "Tabletop Missionary",
+      "file": "12_tabletop_miss.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0,
+        0.1273
+      ],
+      "actor1_offset": [
+        -0.0027,
+        0.1226,
+        0.0356
+      ],
+      "penis_bend_deg": -18.0
+    }
+  ]
+}
