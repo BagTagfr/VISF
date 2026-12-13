@@ -3239,9 +3239,12 @@ pub enum ControlLockMode {
     /// Start/Esc always opens Pause Menu. Automatically yields when `is_game_paused()`.
     FullScene,
     /// Standing near Mandy/escort with combo crib prompts: suppress ONLY the conflicting gameplay
-    /// inputs for each active modifier bit in the bitmask (`disable_related = 0` so `CUiPrompt` and
-    /// XInput combos still read cleanly; `0` = no suppression for singular binds).
-    CribModifiers(u32),
+    /// inputs for each active controller/KB+M modifier (`disable_related = 0` so `CUiPrompt`,
+    /// XInput combos, and KB+M combos still read cleanly; empty = no suppression for singular binds).
+    CribModifiers {
+        pad_mask: u32,
+        kb_mods: crate::keybinds::KbModSet,
+    },
 }
 
 static LOGGED_SCENE_LOCK: AtomicBool = AtomicBool::new(false);
@@ -3293,13 +3296,13 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
         return;
     }
 
-    let ControlLockMode::CribModifiers(mod_mask) = mode else { return };
-    if mod_mask == 0 {
+    let ControlLockMode::CribModifiers { pad_mask, kb_mods } = mode else { return };
+    if pad_mask == 0 && kb_mods.is_empty() {
         return;
     }
 
     // Resolve all target inputs BEFORE locking `map + 0x08` (`hash_to_input` takes the mutex internally!).
-    const MOD_SUPPRESSIONS: &[(u32, &str)] = &[
+    const PAD_MOD_SUPPRESSIONS: &[(u32, &str)] = &[
         (crate::gamepad::BTN_LB, "INPUT_OPEN_WHEEL_MENU"),
         (crate::gamepad::BTN_RB, "INPUT_COVER"),
         (crate::gamepad::BTN_LT, "INPUT_AIM"),
@@ -3310,19 +3313,46 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
         (crate::gamepad::BTN_DPAD_UP, "INPUT_PHONE"),
         (crate::gamepad::BTN_BACK, "INPUT_NEXT_CAMERA"),
     ];
-    let mut resolved = [(0u16, 0u8); 12];
+    const KB_MOD_SUPPRESSIONS: &[(i32, &str)] = &[
+        (0x09, "INPUT_OPEN_WHEEL_MENU"), // Tab
+        (crate::keybinds::VK_RBUTTON, "INPUT_AIM"),
+        (crate::keybinds::VK_LBUTTON, "INPUT_ATTACK"),
+        (crate::keybinds::VK_LBUTTON, "INPUT_MELEE_ATTACK_LIGHT"),
+        (crate::keybinds::VK_CONTROL, "INPUT_DUCK"),
+        (crate::keybinds::VK_SHIFT, "INPUT_SPRINT"),
+        (crate::keybinds::VK_MENU, "INPUT_CHARACTER_WHEEL"),
+        (b'Q' as i32, "INPUT_COVER"),
+        (b'C' as i32, "INPUT_LOOK_BEHIND"),
+        (b'V' as i32, "INPUT_NEXT_CAMERA"),
+        (b'R' as i32, "INPUT_RELOAD"),
+        (b'R' as i32, "INPUT_MELEE_ATTACK_LIGHT"),
+        (b'F' as i32, "INPUT_ENTER"),
+        (0x20, "INPUT_JUMP"), // Space
+    ];
+    let mut resolved = [(0u16, 0u8); 24];
     let mut resolved_len = 0usize;
-    for &(btn_bit, target_name) in MOD_SUPPRESSIONS {
-        if (mod_mask & btn_bit) == 0 || resolved_len >= resolved.len() {
-            continue;
+    let mut push_target = |target_name: &str| {
+        if resolved_len >= resolved.len() {
+            return;
         }
         let mut out = [0u8; 4];
         unsafe { hash_to_input(map, &mut out, crate::math::joaat32(target_name)) };
         let id = u16::from_le_bytes([out[0], out[1]]);
         let flag = out[2];
-        if id != 0 && flag != 0 {
+        if id != 0 && flag != 0 && !resolved[..resolved_len].contains(&(id, flag)) {
             resolved[resolved_len] = (id, flag);
             resolved_len += 1;
+        }
+    };
+    for &(btn_bit, target_name) in PAD_MOD_SUPPRESSIONS {
+        if (pad_mask & btn_bit) != 0 {
+            push_target(target_name);
+        }
+    }
+    let kb_slice = kb_mods.as_slice();
+    for &(vk, target_name) in KB_MOD_SUPPRESSIONS {
+        if kb_slice.contains(&vk) {
+            push_target(target_name);
         }
     }
     if resolved_len == 0 {

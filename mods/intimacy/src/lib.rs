@@ -86,6 +86,9 @@ static POST_EXIT_DIAG_AT_MS: AtomicU64 = AtomicU64::new(0);
 static POST_EXIT_PEDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static LAST_PAD_BTN_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_KB_KEY_MS: AtomicU64 = AtomicU64::new(0);
+/// Live last-used input device (`true` = Keyboard & Mouse, `false` = Controller) so GTA 6's native
+/// `CUiPrompt::m_controls` switches seamlessly between KB+M keycap icons and controller button icons.
+static ACTIVE_INPUT_KBM: AtomicBool = AtomicBool::new(true);
 /// Keyboard Numpad nudge target: `0` = Actor 0 (Jason), `1` = Actor 1 (Mandy), `2` = Whole Scene (Both).
 static NUDGE_MODE: AtomicU8 = AtomicU8::new(2);
 
@@ -148,6 +151,10 @@ pub(crate) fn is_scene_active() -> bool {
     SCENE_ACTIVE.load(Ordering::Acquire)
 }
 
+pub(crate) fn is_kbm_input_active() -> bool {
+    ACTIVE_INPUT_KBM.load(Ordering::Relaxed)
+}
+
 struct SceneSession {
     active: bool,
     from_mandy_sink: bool,
@@ -178,41 +185,131 @@ static SESSION: Mutex<SceneSession> = Mutex::new(SceneSession {
 
 struct KeyLatch {
     prev: [bool; 256],
+    cur: [bool; 256],
+    wheel: i32,
 }
 
 impl KeyLatch {
-    fn pressed(&mut self, vk: i32) -> bool {
-        let idx = (vk as usize) & 0xFF;
-        let down = unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
-        let edge = down && !self.prev[idx];
-        self.prev[idx] = down;
-        edge
+    const fn new() -> Self {
+        Self { prev: [false; 256], cur: [false; 256], wheel: 0 }
     }
 
+    fn clear(&mut self) {
+        self.prev = [false; 256];
+        self.cur = [false; 256];
+        self.wheel = 0;
+    }
+
+    /// Snapshots Win32 keyboard + mouse button state once per frame (mirroring `PadState::poll`),
+    /// so multiple actions sharing a modifier or key read consistent, idempotent edges.
+    fn poll_frame(&mut self, wheel_delta: i32) {
+        self.prev = self.cur;
+        self.wheel = wheel_delta;
+        self.cur[0] = false;
+        for vk in 1..=254usize {
+            self.cur[vk] = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+        }
+        self.cur[255] = false;
+    }
+
+    #[inline]
     fn held(&self, vk: i32) -> bool {
-        if vk <= 0 || vk > 255 {
+        if vk <= 0 || vk > 254 {
             return false;
         }
-        unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+        self.cur[vk as usize]
     }
 
-    fn action_pressed(&mut self, b: &keybinds::Bindings, a: keybinds::Action) -> bool {
+    #[inline]
+    fn prev_held(&self, vk: i32) -> bool {
+        if vk <= 0 || vk > 254 {
+            return false;
+        }
+        self.prev[vk as usize]
+    }
+
+    #[inline]
+    fn pressed(&self, vk: i32) -> bool {
+        if vk == keybinds::VK_WHEEL_UP {
+            return self.wheel > 0;
+        }
+        if vk == keybinds::VK_WHEEL_DOWN {
+            return self.wheel < 0;
+        }
+        self.held(vk) && !self.prev_held(vk)
+    }
+
+    /// Modifier-aware KB+M chord rising-edge check (exact mirror of `PadState::bind_pressed_ex`):
+    /// - 2-input combo (`modifier != 0`): fires on rising edge when BOTH are held (or on wheel tick while modifier is held).
+    /// - Singular key/mouse/wheel (`modifier == 0`): fires ONLY when no colliding modifier in `exclude_mods` is held.
+    #[inline]
+    fn chord_pressed_ex(&self, chord: keybinds::KeyChord, exclude_mods: &[i32]) -> bool {
+        if chord.is_none() {
+            return false;
+        }
+        if chord.is_wheel() {
+            let fired = (chord.key == keybinds::VK_WHEEL_UP && self.wheel > 0)
+                || (chord.key == keybinds::VK_WHEEL_DOWN && self.wheel < 0);
+            if !fired {
+                return false;
+            }
+            if chord.modifier != 0 {
+                return self.held(chord.modifier);
+            }
+            return !exclude_mods.iter().any(|&m| m != 0 && self.held(m));
+        }
+        if chord.modifier != 0 {
+            let now_both = self.held(chord.modifier) && self.held(chord.key);
+            let prev_both = self.prev_held(chord.modifier) && self.prev_held(chord.key);
+            now_both && !prev_both
+        } else {
+            let excluded = exclude_mods.iter().any(|&m| m != 0 && m != chord.key && self.held(m));
+            !excluded && self.held(chord.key) && !self.prev_held(chord.key)
+        }
+    }
+
+    #[inline]
+    fn chord_held(&self, chord: keybinds::KeyChord) -> bool {
+        if chord.is_none() || chord.is_wheel() {
+            return false;
+        }
+        if chord.modifier != 0 {
+            self.held(chord.modifier) && self.held(chord.key)
+        } else {
+            self.held(chord.key)
+        }
+    }
+
+    #[inline]
+    fn action_pressed_ex(&self, b: &keybinds::Bindings, a: keybinds::Action, exclude_mods: &[i32]) -> bool {
         let kp = b.get(a);
-        let p0 = kp.0 != 0 && self.pressed(kp.0);
-        let p1 = kp.1 != 0 && self.pressed(kp.1);
-        p0 || p1
+        self.chord_pressed_ex(kp.0, exclude_mods) || self.chord_pressed_ex(kp.1, exclude_mods)
     }
 
+    #[inline]
+    fn any_vk_held(&self, vks: &[i32]) -> bool {
+        vks.iter().any(|&vk| vk != 0 && self.held(vk))
+    }
+
+    #[inline]
+    fn prev_any_vk_held(&self, vks: &[i32]) -> bool {
+        vks.iter().any(|&vk| vk != 0 && self.prev_held(vk))
+    }
+
+    #[inline]
     fn action_held(&self, b: &keybinds::Bindings, a: keybinds::Action) -> bool {
         let kp = b.get(a);
-        (kp.0 != 0 && self.held(kp.0)) || (kp.1 != 0 && self.held(kp.1))
+        self.chord_held(kp.0) || self.chord_held(kp.1)
     }
 
-    /// True if any real physical keyboard key (or extra mouse button `MOUSE3..5`, excluding LMB/RMB
-    /// and toggle-state keys) is currently held down.
+    /// True if any physical keyboard key, mouse button (`LMB..Mouse5`), or scroll wheel is active.
     fn any_keyboard_key_held(&self) -> bool {
+        if self.wheel != 0 {
+            return true;
+        }
         const RANGES: &[(i32, i32)] = &[
-            (0x04, 0x06), // Middle/X1/X2 mouse buttons
+            (0x01, 0x02), // LMB, RMB
+            (0x04, 0x06), // MMB, Mouse4, Mouse5
             (0x08, 0x09), // Backspace, Tab
             (0x0D, 0x0D), // Enter
             (0x10, 0x12), // Shift, Ctrl, Alt
@@ -233,6 +330,23 @@ impl KeyLatch {
             }
         }
         false
+    }
+
+    #[cfg(test)]
+    fn from_test_state(prev_vks: &[i32], cur_vks: &[i32], wheel: i32) -> Self {
+        let mut s = Self::new();
+        for &vk in prev_vks {
+            if (1..=254).contains(&vk) {
+                s.prev[vk as usize] = true;
+            }
+        }
+        for &vk in cur_vks {
+            if (1..=254).contains(&vk) {
+                s.cur[vk as usize] = true;
+            }
+        }
+        s.wheel = wheel;
+        s
     }
 }
 
@@ -276,9 +390,14 @@ fn should_allow_native_crib_slot(
     slot_pad_matched: bool,
     crib_mods: u32,
     pad: &gamepad::PadState,
+    crib_kb_mods: &[i32],
+    keys: &KeyLatch,
 ) -> bool {
     if kb_active {
-        return !kb_custom;
+        if kb_custom {
+            return false;
+        }
+        return !(keys.any_vk_held(crib_kb_mods) || keys.prev_any_vk_held(crib_kb_mods));
     }
     if pad_bind.modifier != 0 {
         return slot_pad_matched;
@@ -292,7 +411,7 @@ fn should_allow_native_crib_slot(
     !(pad.any_held(colliding_mods) || pad.prev_any_held(colliding_mods))
 }
 
-static KEYS: Mutex<KeyLatch> = Mutex::new(KeyLatch { prev: [false; 256] });
+static KEYS: Mutex<KeyLatch> = Mutex::new(KeyLatch::new());
 static PAD: Mutex<gamepad::PadState> = Mutex::new(gamepad::PadState::new());
 
 pub(crate) fn now_ms() -> u64 {
@@ -441,7 +560,13 @@ fn start_scene(
     audio::start_scene_audio(actor0, actor1, &stage_id, &stage_label, oral_mouth_open, speed, now);
     face::start_scene(&stage_id, &stage_label, oral_mouth_open, speed, now);
     DIAG_FOLLOWUP_AT_MS.store(now + 4500, Ordering::Relaxed);
-    let outfit_tag = if bikini_mode { " [Bikini]" } else if applied_strip == StripLevel::Full { " [Nude]" } else { "" };
+    let outfit_tag = if bikini_mode {
+        " [Bikini]"
+    } else if applied_strip == StripLevel::Full {
+        " [Nude]"
+    } else {
+        ""
+    };
     scene_toast(
         "INTIMACY",
         &format!("{stage_label}{outfit_tag} [1/{stage_total}] | LB+D-Pad: stage | RB+Stick: move | LB+B: exit"),
@@ -638,17 +763,38 @@ fn tick_frame() {
 
     if !game_is_foreground() {
         mouse::set_capture(false);
+        let _ = mouse::take_bind_wheel();
+        let _ = mouse::take_mouse_activity();
+        if let Ok(mut keys) = KEYS.lock() {
+            keys.clear();
+        }
         bootycall::tick_frame(false, false, false);
         return;
     }
 
     let game_paused = rva::is_game_paused();
-    let want_mouse = active && !game_paused && camera::enabled() && camera::mode() == camera::CamMode::Orbit;
-    mouse::set_capture(want_mouse);
+    let binds = keybinds::current();
+    let wheel_delta = mouse::take_bind_wheel();
+    let mouse_active = mouse::take_mouse_activity();
 
     let Ok(mut keys) = KEYS.lock() else { return };
     let Ok(mut pad) = PAD.lock() else { return };
+    keys.poll_frame(wheel_delta);
     pad.poll();
+
+    let kb_any = keys.any_keyboard_key_held();
+    let pad_any = pad.any_input_active();
+    if pad_any {
+        ACTIVE_INPUT_KBM.store(false, Ordering::Relaxed);
+    } else if kb_any || mouse_active {
+        ACTIVE_INPUT_KBM.store(true, Ordering::Relaxed);
+    }
+
+    let kb_move_held = active && !game_paused && keys.action_held(&binds, keybinds::Action::MoveMod);
+    let want_mouse = active
+        && !game_paused
+        && ((camera::enabled() && camera::mode() == camera::CamMode::Orbit) || kb_move_held);
+    mouse::set_capture(want_mouse);
 
     let fappages_book_visible = !active && !game_paused && fappages::wants_book_prompt();
     let pester_match_visible = !active && !game_paused && pester::wants_match_message_prompt();
@@ -675,42 +821,49 @@ fn tick_frame() {
         prompt::reset_phone_book_latch();
     }
 
-    let binds = keybinds::current();
     let crib_mods = binds.crib_used_pad_modifiers();
     let freeroam_mods = binds.freeroam_used_pad_modifiers();
     let scene_mods = binds.scene_used_pad_modifiers();
+    let crib_kb_mods = binds.crib_used_kb_modifiers();
+    let freeroam_kb_mods = binds.freeroam_used_kb_modifiers();
+    let scene_kb_mods = binds.scene_used_kb_modifiers();
     let pad_act_ex = |a: keybinds::PadAction, exclude_mods: u32| {
         let pb = binds.get_pad(a);
         pad.bind_pressed_ex(pb.modifier, pb.button, exclude_mods)
     };
+    let kb_act_ex = |a: keybinds::Action, exclude_mods: &keybinds::KbModSet| {
+        keys.action_pressed_ex(&binds, a, exclude_mods.as_slice())
+    };
     let crib_vis = !active && !game_paused && bootycall::crib_prompts_visible();
-    let spend_kb_custom = binds.get(keybinds::Action::SpendTime) != keybinds::KeyPair::NONE;
+    let spend_k = binds.get(keybinds::Action::SpendTime);
+    let spend_kb_custom = !spend_k.is_none();
     let spend_p = binds.get_pad(keybinds::PadAction::SpendTime);
-    let dismiss_kb_custom = binds.get(keybinds::Action::SendHome) != keybinds::KeyPair::NONE;
+    let dismiss_k = binds.get(keybinds::Action::SendHome);
+    let dismiss_kb_custom = !dismiss_k.is_none();
+    let dismiss_kb_is_combo = dismiss_k.0.modifier != 0 || dismiss_k.1.modifier != 0;
     let dismiss_p = binds.get_pad(keybinds::PadAction::SendHome);
 
     let spend_custom = crib_vis
-        && (keys.action_pressed(&binds, keybinds::Action::SpendTime)
+        && (kb_act_ex(keybinds::Action::SpendTime, &crib_kb_mods)
             || pad_act_ex(keybinds::PadAction::SpendTime, crib_mods));
-    let dismiss_kb_pressed = !active && !game_paused && keys.action_pressed(&binds, keybinds::Action::SendHome);
+    let dismiss_kb_pressed = !active && !game_paused && kb_act_ex(keybinds::Action::SendHome, &crib_kb_mods);
     let dismiss_pad_pressed =
         !active && !game_paused && pad_act_ex(keybinds::PadAction::SendHome, crib_mods);
-    // Singular controller buttons (e.g. `Y` or `X`) only dismiss at the crib while the prompt is shown
-    // so entering a car (`Y`) or jumping (`X`) outside the crib never accidentally dismisses Mandy/escorts;
-    // 2-button combos (e.g. `LB+X`, `LT+X`) and custom keyboard keys still dismiss anytime.
+    // Singular binds (e.g. `R`/`V`/`C` on KB or `Y`/`X` on pad) only dismiss at the crib while the
+    // prompt is shown so reloading, entering cars, or jumping outside the crib never accidentally
+    // dismisses Mandy/escorts; 2-input combos (e.g. `Ctrl+R`, `LB+X`, `LT+X`) dismiss anytime.
     let dismiss_crib = crib_vis && (dismiss_kb_pressed || dismiss_pad_pressed);
     let dismiss_anytime = !active
         && !game_paused
         && bootycall::active_companion_ped().is_some()
-        && (dismiss_kb_pressed || (dismiss_p.modifier != 0 && dismiss_pad_pressed));
+        && ((dismiss_kb_is_combo && dismiss_kb_pressed) || (dismiss_p.modifier != 0 && dismiss_pad_pressed));
     let pad_now = pad.any_button_held();
     let pad_prev = pad.prev_any_button_held();
     let stamp = now.max(1);
     if pad_now || pad_prev {
         LAST_PAD_BTN_MS.store(stamp, Ordering::Relaxed);
     }
-    let kb_now = if crib_vis { keys.any_keyboard_key_held() } else { false };
-    if kb_now {
+    if kb_any {
         LAST_KB_KEY_MS.store(stamp, Ordering::Relaxed);
     }
     let kb_active = is_kb_prompt_active(
@@ -718,7 +871,7 @@ fn tick_frame() {
         pad_now,
         pad_prev,
         LAST_PAD_BTN_MS.load(Ordering::Relaxed),
-        kb_now,
+        kb_any,
         LAST_KB_KEY_MS.load(Ordering::Relaxed),
     );
     let (prompt_primary, prompt_secondary) = if crib_vis {
@@ -735,6 +888,8 @@ fn tick_frame() {
         prompt::slot_pad_matched(0),
         crib_mods,
         &pad,
+        crib_kb_mods.as_slice(),
+        &keys,
     );
     let allow_native_secondary = should_allow_native_crib_slot(
         kb_active,
@@ -744,6 +899,8 @@ fn tick_frame() {
         prompt::slot_pad_matched(1),
         crib_mods,
         &pad,
+        crib_kb_mods.as_slice(),
+        &keys,
     );
     bootycall::tick_frame(
         (prompt_primary && allow_native_primary) || spend_custom,
@@ -836,9 +993,11 @@ fn tick_frame() {
         if game_paused {
             return;
         }
-        // Open Choice Dialog (KB default F7 / VODKA-Safe F5, optional custom controller bind)
-        let shift_held = keys.held(VK_SHIFT as i32);
-        if keys.action_pressed(&binds, keybinds::Action::OpenModal)
+        // Open Choice Dialog (KB default F7 / VODKA-Safe F5, optional custom KB+M or controller bind)
+        let quick_uses_shift = binds.get(keybinds::Action::QuickStart).0.modifier == keybinds::VK_SHIFT
+            || binds.get(keybinds::Action::QuickStart).1.modifier == keybinds::VK_SHIFT;
+        let shift_held = !quick_uses_shift && keys.held(VK_SHIFT as i32);
+        if kb_act_ex(keybinds::Action::OpenModal, &freeroam_kb_mods)
             || pad_act_ex(keybinds::PadAction::OpenModal, freeroam_mods)
         {
             if let Some(player) = local_player_ped() {
@@ -859,7 +1018,7 @@ fn tick_frame() {
             }
         }
         // Quick Start (KB default F8, Controller default LB+DpadUp): Instant start / replay near Mandy or partner
-        let quick_start = keys.action_pressed(&binds, keybinds::Action::QuickStart)
+        let quick_start = kb_act_ex(keybinds::Action::QuickStart, &freeroam_kb_mods)
             || pad_act_ex(keybinds::PadAction::QuickStart, freeroam_mods);
         if quick_start {
             if let Some(player) = local_player_ped() {
@@ -883,32 +1042,40 @@ fn tick_frame() {
         return;
     }
 
-    // Active scene controls (Keyboard + XInput Controller — all customizable via intimacy-keys.ini).
+    // Active scene controls (Keyboard + Mouse + XInput Controller — all customizable via intimacy-keys.ini).
     // Yield completely while GTA 6's Pause Menu / Mod Settings is open so menu navigation never triggers scene binds.
     if game_paused {
         return;
     }
-    if keys.action_pressed(&binds, keybinds::Action::EndScene)
+    let mut wheel_consumed = false;
+    let check_kb_scene = |a: keybinds::Action, wc: &mut bool| -> bool {
+        let hit = kb_act_ex(a, &scene_kb_mods);
+        if hit && binds.get(a).uses_wheel() {
+            *wc = true;
+        }
+        hit
+    };
+    if check_kb_scene(keybinds::Action::EndScene, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::EndScene, scene_mods)
     {
         stop_scene("user exit");
         return;
     }
-    if keys.action_pressed(&binds, keybinds::Action::NextStage)
+    if check_kb_scene(keybinds::Action::NextStage, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::NextStage, scene_mods)
     {
         switch_stage(1);
-    } else if keys.action_pressed(&binds, keybinds::Action::PrevStage)
+    } else if check_kb_scene(keybinds::Action::PrevStage, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::PrevStage, scene_mods)
     {
         switch_stage(-1);
     }
-    if keys.action_pressed(&binds, keybinds::Action::NextPack)
+    if check_kb_scene(keybinds::Action::NextPack, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::NextPack, scene_mods)
     {
         switch_pack();
     }
-    if keys.action_pressed(&binds, keybinds::Action::SpeedUp)
+    if check_kb_scene(keybinds::Action::SpeedUp, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::SpeedUp, scene_mods)
     {
         if let Ok(mut s) = SESSION.lock() {
@@ -918,7 +1085,7 @@ fn tick_frame() {
             scene_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);
             tracing::info!("intimacy: speed -> {:.2}x", s.speed);
         }
-    } else if keys.action_pressed(&binds, keybinds::Action::SpeedDown)
+    } else if check_kb_scene(keybinds::Action::SpeedDown, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::SpeedDown, scene_mods)
     {
         if let Ok(mut s) = SESSION.lock() {
@@ -929,14 +1096,14 @@ fn tick_frame() {
             tracing::info!("intimacy: speed -> {:.2}x", s.speed);
         }
     }
-    if keys.action_pressed(&binds, keybinds::Action::CycleCamera)
+    if check_kb_scene(keybinds::Action::CycleCamera, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::CycleCamera, scene_mods)
     {
         let m = camera::cycle_mode();
         scene_toast("CAMERA", m.label(), 2.5);
         tracing::info!("intimacy: camera -> {}", m.label());
     }
-    if keys.action_pressed(&binds, keybinds::Action::CycleOutfit)
+    if check_kb_scene(keybinds::Action::CycleOutfit, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::CycleOutfit, scene_mods)
     {
         let (next, bikini_mode) = {
@@ -971,29 +1138,33 @@ fn tick_frame() {
         tracing::info!("intimacy: outfit mode -> {toast_label} (level={next:?}, bikini_mode={bikini_mode})");
     }
 
+    // Drain raw mouse deltas once so orbit camera & optional `kb_move_mod` never fight over them.
+    let (mdx, mdy, mwheel) = if want_mouse { mouse::take_deltas() } else { (0, 0, 0) };
+
     // Orbit camera: Mouse move + Mouse Wheel zoom, I/J/K/L + O/P keys, and Controller Right Stick + LT/RT
     let mut dyaw = 0.0f32;
     let mut dpitch = 0.0f32;
     let mut ddist = 0.0f32;
-    if want_mouse {
-        let (mdx, mdy, mwheel) = mouse::take_deltas();
+    if want_mouse && !kb_move_held && camera::enabled() && camera::mode() == camera::CamMode::Orbit {
         if mdx != 0 {
             dyaw += (mdx as f32) * 0.0045;
         }
         if mdy != 0 {
             dpitch += (mdy as f32) * 0.0038;
         }
-        if mwheel != 0 {
+        if mwheel != 0 && !wheel_consumed {
             // Scroll up (+120) zooms in (-dist), scroll down (-120) zooms out (+dist).
             ddist -= (mwheel as f32 / 120.0) * 0.18;
         }
     }
-    if keys.action_held(&binds, keybinds::Action::CamYawLeft) { dyaw -= 1.6 * dt; }
-    if keys.action_held(&binds, keybinds::Action::CamYawRight) { dyaw += 1.6 * dt; }
-    if keys.action_held(&binds, keybinds::Action::CamPitchUp) { dpitch += 1.2 * dt; }
-    if keys.action_held(&binds, keybinds::Action::CamPitchDown) { dpitch -= 1.2 * dt; }
-    if keys.action_held(&binds, keybinds::Action::CamZoomIn) { ddist -= 1.5 * dt; }
-    if keys.action_held(&binds, keybinds::Action::CamZoomOut) { ddist += 1.5 * dt; }
+    if !kb_move_held {
+        if keys.action_held(&binds, keybinds::Action::CamYawLeft) { dyaw -= 1.6 * dt; }
+        if keys.action_held(&binds, keybinds::Action::CamYawRight) { dyaw += 1.6 * dt; }
+        if keys.action_held(&binds, keybinds::Action::CamPitchUp) { dpitch += 1.2 * dt; }
+        if keys.action_held(&binds, keybinds::Action::CamPitchDown) { dpitch -= 1.2 * dt; }
+        if keys.action_held(&binds, keybinds::Action::CamZoomIn) { ddist -= 1.5 * dt; }
+        if keys.action_held(&binds, keybinds::Action::CamZoomOut) { ddist += 1.5 * dt; }
+    }
     if pad.connected()
         && !binds.any_action_mod_held(&pad)
         && camera::mode() == camera::CamMode::Orbit
@@ -1006,6 +1177,27 @@ fn tick_frame() {
     }
     if dyaw != 0.0 || dpitch != 0.0 || ddist != 0.0 {
         camera::adjust_orbit(dyaw, dpitch, ddist);
+    }
+
+    // Whole-scene positioning on KB+M: Hold `kb_move_mod` + WASD (move), E/Space (up), Q/C (down), Mouse X (rotate).
+    if kb_move_held {
+        let kx = (if keys.held(b'D' as i32) { 1.0f32 } else { 0.0 })
+            - (if keys.held(b'A' as i32) { 1.0f32 } else { 0.0 });
+        let ky = (if keys.held(b'W' as i32) { 1.0f32 } else { 0.0 })
+            - (if keys.held(b'S' as i32) { 1.0f32 } else { 0.0 });
+        let kz = (if keys.held(b'E' as i32) || keys.held(VK_SPACE as i32) { 1.0f32 } else { 0.0 })
+            - (if keys.held(b'Q' as i32) || keys.held(b'C' as i32) { 1.0f32 } else { 0.0 });
+        let kyaw = -(mdx as f32) * 0.0055;
+        if kx != 0.0 || ky != 0.0 || kz != 0.0 || kyaw != 0.0 {
+            let (cam_right, cam_fwd) = camera::horizontal_basis();
+            let move_speed = 1.10 * dt;
+            let z_speed = 0.85 * dt;
+            let dxyz = cam_right
+                .scale(kx * move_speed)
+                .add(cam_fwd.scale(ky * move_speed))
+                .add(Vec3::new(0.0, 0.0, kz * z_speed));
+            apply_scene_nudge(dxyz, kyaw, false, false);
+        }
     }
 
     // Whole-scene positioning on Controller: Reset bind + Hold pad_move_mod (RB by default) + Sticks/D-pad
@@ -1037,13 +1229,13 @@ fn tick_frame() {
         }
     }
 
-    // Live erection angle adjustment (KB default Numpad 1/3 + optional controller binds)
-    if keys.action_pressed(&binds, keybinds::Action::ErectDown)
+    // Live erection angle adjustment (KB default Numpad 1/3 + optional KB+M combo or controller binds)
+    if check_kb_scene(keybinds::Action::ErectDown, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::ErectDown, scene_mods)
     {
         let deg = skeleton::adjust_penis_bend(-5.0);
         tracing::info!("intimacy: penis bend -> {deg:+.0} deg");
-    } else if keys.action_pressed(&binds, keybinds::Action::ErectUp)
+    } else if check_kb_scene(keybinds::Action::ErectUp, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::ErectUp, scene_mods)
     {
         let deg = skeleton::adjust_penis_bend(5.0);
@@ -1051,7 +1243,7 @@ fn tick_frame() {
     }
 
     // Live scene & actor alignment nudge (default Numpad, or Arrow/TKL preset, or custom intimacy-keys.ini)
-    if keys.action_pressed(&binds, keybinds::Action::NudgeTarget) {
+    if check_kb_scene(keybinds::Action::NudgeTarget, &mut wheel_consumed) {
         let prev = NUDGE_MODE.load(Ordering::Relaxed);
         let next = match prev {
             2 => 1,
@@ -1067,20 +1259,21 @@ fn tick_frame() {
         scene_toast("POSITION", &format!("Nudge target: {lbl}"), 2.0);
         tracing::info!("intimacy: alignment nudge target -> {lbl} ({next})");
     }
-    let shift_scene = keys.held(VK_SHIFT as i32);
+    let shift_scene = keys.held(VK_SHIFT as i32)
+        && !scene_kb_mods.as_slice().contains(&keybinds::VK_SHIFT);
     let mode = if shift_scene { 2 } else { NUDGE_MODE.load(Ordering::Relaxed) };
     let step = if mode == 2 { 0.05f32 } else { 0.02f32 };
     let mut n = Vec3::ZERO;
-    if keys.action_pressed(&binds, keybinds::Action::NudgeLeft) { n.x -= step; }
-    if keys.action_pressed(&binds, keybinds::Action::NudgeRight) { n.x += step; }
-    if keys.action_pressed(&binds, keybinds::Action::NudgeForward) { n.y += step; }
-    if keys.action_pressed(&binds, keybinds::Action::NudgeBack) { n.y -= step; }
-    if keys.action_pressed(&binds, keybinds::Action::NudgeDown) { n.z -= step; }
-    if keys.action_pressed(&binds, keybinds::Action::NudgeUp) { n.z += step; }
+    if check_kb_scene(keybinds::Action::NudgeLeft, &mut wheel_consumed) { n.x -= step; }
+    if check_kb_scene(keybinds::Action::NudgeRight, &mut wheel_consumed) { n.x += step; }
+    if check_kb_scene(keybinds::Action::NudgeForward, &mut wheel_consumed) { n.y += step; }
+    if check_kb_scene(keybinds::Action::NudgeBack, &mut wheel_consumed) { n.y -= step; }
+    if check_kb_scene(keybinds::Action::NudgeDown, &mut wheel_consumed) { n.z -= step; }
+    if check_kb_scene(keybinds::Action::NudgeUp, &mut wheel_consumed) { n.z += step; }
     let mut rot_step = 0.0f32;
-    if keys.action_pressed(&binds, keybinds::Action::NudgeRotLeft) { rot_step += 15.0f32.to_radians(); }
-    if keys.action_pressed(&binds, keybinds::Action::NudgeRotRight) { rot_step -= 15.0f32.to_radians(); }
-    let reset = keys.action_pressed(&binds, keybinds::Action::NudgeReset);
+    if check_kb_scene(keybinds::Action::NudgeRotLeft, &mut wheel_consumed) { rot_step += 15.0f32.to_radians(); }
+    if check_kb_scene(keybinds::Action::NudgeRotRight, &mut wheel_consumed) { rot_step -= 15.0f32.to_radians(); }
+    let reset = check_kb_scene(keybinds::Action::NudgeReset, &mut wheel_consumed);
     if reset || n != Vec3::ZERO || rot_step != 0.0 {
         if mode == 2 {
             let (cam_right, cam_fwd) = camera::horizontal_basis();
@@ -1222,8 +1415,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_preset",
-        label: "Keybind Preset",
-        help: "Switch all VISF keyboard binds at once (Default Full KB, TKL/60% without Numpad, VODKA-Safe without F7/F10, or edit intimacy-keys.ini / BBC Mod Manager).",
+        label: "KB+M Preset",
+        help: "Switch all VISF keyboard & mouse binds at once (Default Full KB, TKL/60% without Numpad, VODKA-Safe without F7/F10, or Custom in intimacy-keys.ini / BBC Mod Manager).",
         values: || vec![
             keybinds::Preset::Default.label().to_owned(),
             keybinds::Preset::Tkl.label().to_owned(),
@@ -1375,8 +1568,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_spend_time",
-        label: "Key: Spend Time (Partner)",
-        help: "Optional custom keyboard key for 'Spend Time With Mandy / Escort' at a safehouse.",
+        label: "KB+M: Spend Time (Partner)",
+        help: "Native keycap KB+M bind (e.g. Game Prompt F, E, Ctrl+E, Q+E) for 'Spend Time With Mandy / Escort' at a safehouse.",
         values: || keybinds::choice_values(keybinds::Action::SpendTime),
         get: || keybinds::choice_get(keybinds::Action::SpendTime),
         set: |i| keybinds::choice_set(keybinds::Action::SpendTime, i),
@@ -1384,8 +1577,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_send_home",
-        label: "Key: Dismiss Partner",
-        help: "Optional custom keyboard key to Send Mandy / Escort Home anytime during a hangout.",
+        label: "KB+M: Dismiss Partner",
+        help: "Native keycap KB+M bind (e.g. Game Prompt Space, Ctrl+R, Shift+R, Q+R) to Send Mandy / Escort Home.",
         values: || keybinds::choice_values(keybinds::Action::SendHome),
         get: || keybinds::choice_get(keybinds::Action::SendHome),
         set: |i| keybinds::choice_set(keybinds::Action::SendHome, i),
@@ -1393,8 +1586,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_quick_start",
-        label: "Key: Quick Start",
-        help: "Keyboard hotkey to start or replay a scene near Mandy or an escort (saved in intimacy-keys.ini).",
+        label: "KB+M: Quick Start",
+        help: "KB+M key, combo, or mouse button to quick-start or replay a scene near Mandy or an escort (saved in intimacy-keys.ini).",
         values: || keybinds::choice_values(keybinds::Action::QuickStart),
         get: || keybinds::choice_get(keybinds::Action::QuickStart),
         set: |i| keybinds::choice_set(keybinds::Action::QuickStart, i),
@@ -1402,8 +1595,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_end_scene",
-        label: "Key: End Scene",
-        help: "Keyboard hotkey to end an active scene and restore outfits & camera (saved in intimacy-keys.ini).",
+        label: "KB+M: End Scene",
+        help: "KB+M key, combo, or mouse button to end an active scene and restore outfits & camera.",
         values: || keybinds::choice_values(keybinds::Action::EndScene),
         get: || keybinds::choice_get(keybinds::Action::EndScene),
         set: |i| keybinds::choice_set(keybinds::Action::EndScene, i),
@@ -1411,8 +1604,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_open_modal",
-        label: "Key: Choice Dialog",
-        help: "Keyboard hotkey to open the native Choice Dialog (saved in intimacy-keys.ini).",
+        label: "KB+M: Choice Dialog",
+        help: "KB+M key or combo to open the native Choice Dialog (saved in intimacy-keys.ini).",
         values: || keybinds::choice_values(keybinds::Action::OpenModal),
         get: || keybinds::choice_get(keybinds::Action::OpenModal),
         set: |i| keybinds::choice_set(keybinds::Action::OpenModal, i),
@@ -1420,8 +1613,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_next_stage",
-        label: "Key: Next Stage",
-        help: "Keyboard hotkey to advance to the next animation stage (saved in intimacy-keys.ini).",
+        label: "KB+M: Next Stage",
+        help: "KB+M key, combo, mouse button, or scroll wheel to advance to the next animation stage.",
         values: || keybinds::choice_values(keybinds::Action::NextStage),
         get: || keybinds::choice_get(keybinds::Action::NextStage),
         set: |i| keybinds::choice_set(keybinds::Action::NextStage, i),
@@ -1429,8 +1622,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_prev_stage",
-        label: "Key: Previous Stage",
-        help: "Keyboard hotkey to go back to the previous animation stage (saved in intimacy-keys.ini).",
+        label: "KB+M: Previous Stage",
+        help: "KB+M key, combo, mouse button, or scroll wheel to go back to the previous animation stage.",
         values: || keybinds::choice_values(keybinds::Action::PrevStage),
         get: || keybinds::choice_get(keybinds::Action::PrevStage),
         set: |i| keybinds::choice_set(keybinds::Action::PrevStage, i),
@@ -1438,8 +1631,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_speed_up",
-        label: "Key: Speed Up",
-        help: "Keyboard hotkey to increase scene playback speed (default =/+ and Numpad +).",
+        label: "KB+M: Speed Up",
+        help: "KB+M key, combo, or scroll wheel to increase scene playback speed.",
         values: || keybinds::choice_values(keybinds::Action::SpeedUp),
         get: || keybinds::choice_get(keybinds::Action::SpeedUp),
         set: |i| keybinds::choice_set(keybinds::Action::SpeedUp, i),
@@ -1447,8 +1640,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_speed_down",
-        label: "Key: Speed Down",
-        help: "Keyboard hotkey to decrease scene playback speed (default - and Numpad -).",
+        label: "KB+M: Speed Down",
+        help: "KB+M key, combo, or scroll wheel to decrease scene playback speed.",
         values: || keybinds::choice_values(keybinds::Action::SpeedDown),
         get: || keybinds::choice_get(keybinds::Action::SpeedDown),
         set: |i| keybinds::choice_set(keybinds::Action::SpeedDown, i),
@@ -1456,8 +1649,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_cycle_camera",
-        label: "Key: Cycle Camera",
-        help: "Keyboard hotkey to cycle Orbit / POV / Close-Up camera angles (saved in intimacy-keys.ini).",
+        label: "KB+M: Cycle Camera",
+        help: "KB+M key, combo, or mouse button to cycle Orbit / POV / Close-Up camera angles.",
         values: || keybinds::choice_values(keybinds::Action::CycleCamera),
         get: || keybinds::choice_get(keybinds::Action::CycleCamera),
         set: |i| keybinds::choice_set(keybinds::Action::CycleCamera, i),
@@ -1465,8 +1658,8 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_cycle_outfit",
-        label: "Key: Cycle Outfit",
-        help: "Keyboard hotkey to cycle Bikini / Top Off / Full Nude / Original Outfits (saved in intimacy-keys.ini).",
+        label: "KB+M: Cycle Outfit",
+        help: "KB+M key, combo, or mouse button to cycle Bikini / Top Off / Full Nude / Original Outfits.",
         values: || keybinds::choice_values(keybinds::Action::CycleOutfit),
         get: || keybinds::choice_get(keybinds::Action::CycleOutfit),
         set: |i| keybinds::choice_set(keybinds::Action::CycleOutfit, i),
@@ -1474,11 +1667,47 @@ fn register_switches() {
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.key_next_pack",
-        label: "Key: Switch Pack",
-        help: "Keyboard hotkey to switch between animation packs mid-scene (saved in intimacy-keys.ini).",
+        label: "KB+M: Switch Pack",
+        help: "KB+M key, combo, or mouse button to switch animation packs mid-scene.",
         values: || keybinds::choice_values(keybinds::Action::NextPack),
         get: || keybinds::choice_get(keybinds::Action::NextPack),
         set: |i| keybinds::choice_set(keybinds::Action::NextPack, i),
+    });
+    register_choice(Choice {
+        group: "Intimacy",
+        key: "intimacy.key_move_mod",
+        label: "KB+M: Move Scene (Hold)",
+        help: "Optional KB+M modifier (Alt, Ctrl, Shift, RMB, Mouse4/5) held with WASD / E / Q + mouse drag to move, lift, and rotate the whole scene.",
+        values: || keybinds::choice_values(keybinds::Action::MoveMod),
+        get: || keybinds::choice_get(keybinds::Action::MoveMod),
+        set: |i| keybinds::choice_set(keybinds::Action::MoveMod, i),
+    });
+    register_choice(Choice {
+        group: "Intimacy",
+        key: "intimacy.key_nudge_reset",
+        label: "KB+M: Reset Position",
+        help: "KB+M key, combo, or mouse button to reset scene & actor alignment offsets.",
+        values: || keybinds::choice_values(keybinds::Action::NudgeReset),
+        get: || keybinds::choice_get(keybinds::Action::NudgeReset),
+        set: |i| keybinds::choice_set(keybinds::Action::NudgeReset, i),
+    });
+    register_choice(Choice {
+        group: "Intimacy",
+        key: "intimacy.key_erect_up",
+        label: "KB+M: Erection Up",
+        help: "KB+M key or combo to angle male genital pose upward during active scenes.",
+        values: || keybinds::choice_values(keybinds::Action::ErectUp),
+        get: || keybinds::choice_get(keybinds::Action::ErectUp),
+        set: |i| keybinds::choice_set(keybinds::Action::ErectUp, i),
+    });
+    register_choice(Choice {
+        group: "Intimacy",
+        key: "intimacy.key_erect_down",
+        label: "KB+M: Erection Down",
+        help: "KB+M key or combo to angle male genital pose downward during active scenes.",
+        values: || keybinds::choice_values(keybinds::Action::ErectDown),
+        get: || keybinds::choice_get(keybinds::Action::ErectDown),
+        set: |i| keybinds::choice_set(keybinds::Action::ErectDown, i),
     });
 }
 
@@ -1895,6 +2124,11 @@ mod tests {
 
     #[test]
     fn crib_slot_rules_preserve_singular_binds_and_prevent_combo_double_glitch() {
+        use super::KeyLatch;
+        use crate::keybinds::VK_CONTROL;
+        let idle_keys = KeyLatch::from_test_state(&[], &[], 0);
+        let no_kb_mods: &[i32] = &[];
+
         // Case 1: Spend = Y (singular), Dismiss = LT+X (combo)
         let spend_p = PadBind::single(BTN_Y);
         let dismiss_p = PadBind::combo(BTN_LT, BTN_X);
@@ -1903,7 +2137,7 @@ mod tests {
         let tap_y = PadState::from_masks(0, BTN_Y);
         let tap_x = PadState::from_masks(0, BTN_X);
         let combo_lt_x = PadState::from_masks(BTN_LT, BTN_LT | BTN_X);
-        assert!(should_allow_native_crib_slot(false, false, spend_p, BTN_Y, true, mods, &tap_y));
+        assert!(should_allow_native_crib_slot(false, false, spend_p, BTN_Y, true, mods, &tap_y, no_kb_mods, &idle_keys));
         assert!(tap_y.bind_pressed_ex(spend_p.modifier, spend_p.button, mods));
         assert!(!tap_x.bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
         assert!(combo_lt_x.bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
@@ -1913,7 +2147,7 @@ mod tests {
         let dismiss_p = PadBind::single(BTN_Y);
         assert!(!slots_share_physical_button(spend_p, dismiss_p));
         let mods = spend_p.modifier | dismiss_p.modifier;
-        assert!(should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &tap_y));
+        assert!(should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &tap_y, no_kb_mods, &idle_keys));
         assert!(tap_y.bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
 
         // Case 3: Spend = LT+Y (combo), Dismiss = Y (singular) sharing Y!
@@ -1926,26 +2160,71 @@ mod tests {
         let combo_lt_y = PadState::from_masks(BTN_LT, BTN_LT | BTN_Y);
         let release_lt_lag = PadState::from_masks(BTN_LT | BTN_Y, BTN_Y);
         assert!(!tap_y.bind_pressed_ex(spend_p.modifier, spend_p.button, mods));
-        assert!(should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &tap_y));
+        assert!(should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &tap_y, no_kb_mods, &idle_keys));
         assert!(tap_y.bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
         assert!(combo_lt_y.bind_pressed_ex(spend_p.modifier, spend_p.button, mods));
-        assert!(!should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &combo_lt_y));
+        assert!(!should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &combo_lt_y, no_kb_mods, &idle_keys));
         assert!(!combo_lt_y.bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
-        assert!(!should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &release_lt_lag));
+        assert!(!should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &release_lt_lag, no_kb_mods, &idle_keys));
         assert!(!release_lt_lag.bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
 
         // Case 4: Shared modifier Spend = LB+Y, Dismiss = LB+X -> BOTH keep full native 2-control
-        // glyphs via FLAG_ALLOW_SHARED_CONTROL (flag 37); bare Y/X blocked by eval_slot_down(2,...)
+        // glyphs via FLAG_ALLOW_SHARED_CONTROL (flag 13); bare Y/X blocked by eval_slot_down(2,...)
         // and bind_pressed_ex; combos & default KB still fire cleanly!
         let spend_p = PadBind::combo(BTN_LB, BTN_Y);
         let dismiss_p = PadBind::combo(BTN_LB, BTN_X);
         assert!(slots_share_physical_button(spend_p, dismiss_p));
         let mods = spend_p.modifier | dismiss_p.modifier;
-        assert!(should_allow_native_crib_slot(false, false, spend_p, BTN_Y, true, mods, &tap_y));
-        assert!(should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &tap_x));
-        assert!(should_allow_native_crib_slot(true, false, spend_p, BTN_Y, true, mods, &PadState::from_masks(0, 0)));
-        assert!(should_allow_native_crib_slot(true, false, dismiss_p, BTN_X, true, mods, &PadState::from_masks(0, 0)));
+        assert!(should_allow_native_crib_slot(false, false, spend_p, BTN_Y, true, mods, &tap_y, no_kb_mods, &idle_keys));
+        assert!(should_allow_native_crib_slot(false, false, dismiss_p, BTN_X, true, mods, &tap_x, no_kb_mods, &idle_keys));
+        assert!(should_allow_native_crib_slot(true, false, spend_p, BTN_Y, true, mods, &PadState::from_masks(0, 0), no_kb_mods, &idle_keys));
+        assert!(should_allow_native_crib_slot(true, false, dismiss_p, BTN_X, true, mods, &PadState::from_masks(0, 0), no_kb_mods, &idle_keys));
         assert!(PadState::from_masks(BTN_LB, BTN_LB | BTN_Y).bind_pressed_ex(spend_p.modifier, spend_p.button, mods));
         assert!(PadState::from_masks(BTN_LB, BTN_LB | BTN_X).bind_pressed_ex(dismiss_p.modifier, dismiss_p.button, mods));
+
+        // Case 5: KB default slot (`F`) must NOT fire when another KB crib combo holds `Ctrl` (e.g. `Ctrl+F`)!
+        let ctrl_f = KeyLatch::from_test_state(&[VK_CONTROL], &[VK_CONTROL, b'F' as i32], 0);
+        let kb_mods = [VK_CONTROL];
+        assert!(!should_allow_native_crib_slot(true, false, spend_p, BTN_Y, true, mods, &PadState::from_masks(0, 0), &kb_mods, &ctrl_f));
+        let bare_f = KeyLatch::from_test_state(&[], &[b'F' as i32], 0);
+        assert!(should_allow_native_crib_slot(true, false, spend_p, BTN_Y, true, mods, &PadState::from_masks(0, 0), &kb_mods, &bare_f));
+    }
+
+    #[test]
+    fn kbm_chords_combos_mouse_and_wheel_coexist_without_double_trigger() {
+        use super::KeyLatch;
+        use crate::keybinds::{KeyChord, VK_CONTROL, VK_MENU, VK_WHEEL_UP, VK_XBUTTON1};
+
+        let alt_e = KeyChord::combo(VK_MENU, b'E' as i32);
+        let bare_e = KeyChord::single(b'E' as i32);
+        let mouse4 = KeyChord::single(VK_XBUTTON1);
+        let ctrl_wheel = KeyChord::combo(VK_CONTROL, VK_WHEEL_UP);
+        let bare_wheel = KeyChord::single(VK_WHEEL_UP);
+        let mods = [VK_MENU, VK_CONTROL];
+
+        // Bare E fires when no modifier held, does NOT fire Alt+E.
+        let k_e = KeyLatch::from_test_state(&[], &[b'E' as i32], 0);
+        assert!(k_e.chord_pressed_ex(bare_e, &mods));
+        assert!(!k_e.chord_pressed_ex(alt_e, &mods));
+
+        // Alt+E fires Alt+E and suppresses bare E!
+        let k_alt_e = KeyLatch::from_test_state(&[VK_MENU], &[VK_MENU, b'E' as i32], 0);
+        assert!(k_alt_e.chord_pressed_ex(alt_e, &mods));
+        assert!(!k_alt_e.chord_pressed_ex(bare_e, &mods));
+        // Holding Alt+E next frame does not re-fire.
+        let k_held = KeyLatch::from_test_state(&[VK_MENU, b'E' as i32], &[VK_MENU, b'E' as i32], 0);
+        assert!(!k_held.chord_pressed_ex(alt_e, &mods));
+
+        // Mouse4 single click fires cleanly.
+        let k_m4 = KeyLatch::from_test_state(&[], &[VK_XBUTTON1], 0);
+        assert!(k_m4.chord_pressed_ex(mouse4, &mods));
+
+        // Ctrl+WheelUp fires Ctrl+WheelUp and suppresses bare WheelUp; bare WheelUp fires without Ctrl.
+        let k_cw = KeyLatch::from_test_state(&[VK_CONTROL], &[VK_CONTROL], 120);
+        assert!(k_cw.chord_pressed_ex(ctrl_wheel, &mods));
+        assert!(!k_cw.chord_pressed_ex(bare_wheel, &mods));
+        let k_w = KeyLatch::from_test_state(&[], &[], 120);
+        assert!(k_w.chord_pressed_ex(bare_wheel, &mods));
+        assert!(!k_w.chord_pressed_ex(ctrl_wheel, &mods));
     }
 }

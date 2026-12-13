@@ -15,6 +15,24 @@ use std::time::{Instant, SystemTime};
 
 use crate::gamepad;
 
+/// Win32 mouse & modifier virtual-key codes + synthetic wheel codes for KB+M bindings.
+pub const VK_LBUTTON: i32 = 0x01;
+pub const VK_RBUTTON: i32 = 0x02;
+pub const VK_MBUTTON: i32 = 0x04;
+pub const VK_XBUTTON1: i32 = 0x05;
+pub const VK_XBUTTON2: i32 = 0x06;
+pub const VK_SHIFT: i32 = 0x10;
+pub const VK_CONTROL: i32 = 0x11;
+pub const VK_MENU: i32 = 0x12; // Alt
+/// Synthetic virtual-key codes for raw mouse scroll-wheel detents (outside Win32's 0..=0xFE range).
+pub const VK_WHEEL_UP: i32 = 0x101;
+pub const VK_WHEEL_DOWN: i32 = 0x102;
+
+#[inline]
+pub const fn is_wheel_vk(vk: i32) -> bool {
+    vk == VK_WHEEL_UP || vk == VK_WHEEL_DOWN
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     OpenModal,
@@ -29,6 +47,7 @@ pub enum Action {
     SpeedDown,
     CycleCamera,
     CycleOutfit,
+    MoveMod,
     CamYawLeft,
     CamYawRight,
     CamPitchUp,
@@ -63,6 +82,7 @@ impl Action {
         Action::SpeedDown,
         Action::CycleCamera,
         Action::CycleOutfit,
+        Action::MoveMod,
         Action::CamYawLeft,
         Action::CamYawRight,
         Action::CamPitchUp,
@@ -97,6 +117,7 @@ impl Action {
             Self::SpeedDown => "speed_down",
             Self::CycleCamera => "cycle_camera",
             Self::CycleOutfit => "cycle_outfit",
+            Self::MoveMod => "kb_move_mod",
             Self::CamYawLeft => "cam_yaw_left",
             Self::CamYawRight => "cam_yaw_right",
             Self::CamPitchUp => "cam_pitch_up",
@@ -180,27 +201,109 @@ impl Preset {
     }
 }
 
-/// Up to 2 virtual-key codes per action (0 = unbound).
+/// Single KB+M input or 2-input combo (`modifier` + `key`; `0` = none).
+/// Supports keyboard keys, mouse buttons (`LMB`, `RMB`, `MMB`, `Mouse4`, `Mouse5`),
+/// scroll wheel (`WheelUp`, `WheelDown`), and combos (`Alt+E`, `Ctrl+G`, `Shift+Mouse4`, `RMB+E`, `Ctrl+WheelUp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyPair(pub i32, pub i32);
+pub struct KeyChord {
+    pub modifier: i32,
+    pub key: i32,
+}
 
-impl KeyPair {
-    pub const NONE: Self = Self(0, 0);
+impl KeyChord {
+    pub const NONE: Self = Self { modifier: 0, key: 0 };
 
     pub const fn single(vk: i32) -> Self {
-        Self(vk, 0)
+        Self { modifier: 0, key: vk }
     }
 
-    pub const fn dual(a: i32, b: i32) -> Self {
-        Self(a, b)
+    pub const fn combo(modifier: i32, key: i32) -> Self {
+        if key == 0 {
+            Self::NONE
+        } else if modifier == 0 || modifier == key || is_wheel_vk(modifier) {
+            Self { modifier: 0, key }
+        } else {
+            Self { modifier, key }
+        }
+    }
+
+    #[inline]
+    pub const fn is_none(self) -> bool {
+        self.key == 0
+    }
+
+    #[inline]
+    pub const fn is_wheel(self) -> bool {
+        is_wheel_vk(self.key)
     }
 
     pub fn format_ini(self) -> String {
-        match (self.0, self.1) {
-            (0, 0) => "None".to_owned(),
-            (a, 0) => vk_to_name(a),
-            (0, b) => vk_to_name(b),
-            (a, b) => format!("{}, {}", vk_to_name(a), vk_to_name(b)),
+        match (self.modifier, self.key) {
+            (_, 0) => "None".to_owned(),
+            (0, k) => vk_to_name(k),
+            (m, k) => format!("{}+{}", vk_to_name(m), vk_to_name(k)),
+        }
+    }
+
+    pub fn parse_ini(raw: &str) -> Option<Self> {
+        let t = raw.trim();
+        if t.is_empty() || t.eq_ignore_ascii_case("none") || t == "0" {
+            return Some(Self::NONE);
+        }
+        // Standalone "+" means the Plus (=) key, not a combo separator.
+        if t != "+"
+            && let Some((m_s, k_s)) = t.split_once('+')
+            && !m_s.trim().is_empty()
+            && !k_s.trim().is_empty()
+        {
+            let m = name_to_vk(m_s)?;
+            let k = name_to_vk(k_s)?;
+            if k == 0 {
+                return Some(Self::NONE);
+            }
+            return Some(Self::combo(m, k));
+        }
+        let k = name_to_vk(t)?;
+        Some(if k == 0 { Self::NONE } else { Self::single(k) })
+    }
+}
+
+/// Up to 2 KB+M chords per action (`KeyChord::NONE` = unbound), preserving dual-key presets
+/// (e.g. `RightBracket, PageUp`) while supporting combos & mouse buttons (`Alt+E`, `Mouse4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyPair(pub KeyChord, pub KeyChord);
+
+impl KeyPair {
+    pub const NONE: Self = Self(KeyChord::NONE, KeyChord::NONE);
+
+    pub const fn single(vk: i32) -> Self {
+        Self(KeyChord::single(vk), KeyChord::NONE)
+    }
+
+    pub const fn combo(modifier: i32, vk: i32) -> Self {
+        Self(KeyChord::combo(modifier, vk), KeyChord::NONE)
+    }
+
+    pub const fn dual(a: i32, b: i32) -> Self {
+        Self(KeyChord::single(a), KeyChord::single(b))
+    }
+
+    #[inline]
+    pub const fn is_none(self) -> bool {
+        self.0.is_none() && self.1.is_none()
+    }
+
+    #[inline]
+    pub const fn uses_wheel(self) -> bool {
+        self.0.is_wheel() || self.1.is_wheel()
+    }
+
+    pub fn format_ini(self) -> String {
+        match (self.0.is_none(), self.1.is_none()) {
+            (true, true) => "None".to_owned(),
+            (false, true) => self.0.format_ini(),
+            (true, false) => self.1.format_ini(),
+            (false, false) => format!("{}, {}", self.0.format_ini(), self.1.format_ini()),
         }
     }
 
@@ -209,19 +312,61 @@ impl KeyPair {
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed == "0" {
             return Some(Self::NONE);
         }
+        // Note: a standalone "," is the Comma key (`0xBC`), not a separator.
+        if trimmed == "," {
+            return Some(Self::single(0xBC));
+        }
         let mut parts = trimmed.split(',').map(str::trim).filter(|s| !s.is_empty());
-        let first = name_to_vk(parts.next()?)?;
+        let first = KeyChord::parse_ini(parts.next()?)?;
         let second = match parts.next() {
-            Some(s) => name_to_vk(s).unwrap_or(0),
-            None => 0,
+            Some(s) => KeyChord::parse_ini(s).unwrap_or(KeyChord::NONE),
+            None => KeyChord::NONE,
         };
-        if first == 0 && second != 0 {
-            Some(Self(second, 0))
+        if first.is_none() && !second.is_none() {
+            Some(Self(second, KeyChord::NONE))
         } else if first == second {
-            Some(Self(first, 0))
+            Some(Self(first, KeyChord::NONE))
         } else {
             Some(Self(first, second))
         }
+    }
+}
+
+/// Zero-allocation stack set of active KB+M combo modifier VKs for `exclude_mods` collision guard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KbModSet {
+    vks: [i32; 16],
+    len: usize,
+}
+
+impl KbModSet {
+    pub const EMPTY: Self = Self { vks: [0; 16], len: 0 };
+
+    #[inline]
+    pub fn push(&mut self, vk: i32) {
+        if vk <= 0 || is_wheel_vk(vk) || self.len >= self.vks.len() {
+            return;
+        }
+        if !self.vks[..self.len].contains(&vk) {
+            self.vks[self.len] = vk;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    pub fn push_pair_mods(&mut self, kp: KeyPair) {
+        self.push(kp.0.modifier);
+        self.push(kp.1.modifier);
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[i32] {
+        &self.vks[..self.len]
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 
@@ -522,6 +667,57 @@ impl Bindings {
             | self.pad[PadAction::QuickStart.idx()].modifier
     }
 
+    /// Active KB+M combo modifiers used by crib hangout prompts (`SpendTime` / `SendHome`).
+    pub fn crib_used_kb_modifiers(&self) -> KbModSet {
+        let mut s = KbModSet::EMPTY;
+        s.push_pair_mods(self.keys[Action::SpendTime.idx()]);
+        s.push_pair_mods(self.keys[Action::SendHome.idx()]);
+        s
+    }
+
+    /// Active KB+M combo modifiers used by out-of-scene hotkeys (`OpenModal` / `QuickStart` / crib).
+    pub fn freeroam_used_kb_modifiers(&self) -> KbModSet {
+        let mut s = self.crib_used_kb_modifiers();
+        s.push_pair_mods(self.keys[Action::OpenModal.idx()]);
+        s.push_pair_mods(self.keys[Action::QuickStart.idx()]);
+        s
+    }
+
+    /// Active KB+M combo modifiers used by active-scene actions (plus optional `kb_move_mod`).
+    pub fn scene_used_kb_modifiers(&self) -> KbModSet {
+        let mut s = KbModSet::EMPTY;
+        let mv = self.keys[Action::MoveMod.idx()];
+        s.push(mv.0.modifier);
+        s.push(mv.0.key);
+        s.push(mv.1.modifier);
+        s.push(mv.1.key);
+        for &a in &[
+            Action::EndScene,
+            Action::NextStage,
+            Action::PrevStage,
+            Action::NextPack,
+            Action::SpeedUp,
+            Action::SpeedDown,
+            Action::CycleCamera,
+            Action::CycleOutfit,
+            Action::ErectUp,
+            Action::ErectDown,
+            Action::NudgeTarget,
+            Action::NudgeLeft,
+            Action::NudgeRight,
+            Action::NudgeForward,
+            Action::NudgeBack,
+            Action::NudgeDown,
+            Action::NudgeUp,
+            Action::NudgeRotLeft,
+            Action::NudgeRotRight,
+            Action::NudgeReset,
+        ] {
+            s.push_pair_mods(self.keys[a.idx()]);
+        }
+        s
+    }
+
     /// Mask of any active-scene action modifier held (used to avoid colliding orbit camera with scene combos).
     #[inline]
     pub fn any_action_mod_held(&self, pad: &gamepad::PadState) -> bool {
@@ -530,11 +726,13 @@ impl Bindings {
 
     pub fn to_ini(&self) -> String {
         let mut s = String::from(
-            "; VISF (VI Sex Framework) Keybinds (Keyboard + Controller) — edit here, in Pause Menu > Mod Settings > Intimacy, or in BBC Mod Manager.\r\n\
+            "; VISF (VI Sex Framework) Keybinds (Keyboard + Mouse + Controller) — edit here, in Pause Menu > Mod Settings > Intimacy, or in BBC Mod Manager.\r\n\
              ; Changes hot-reload automatically in-game (~1.5s).\r\n\
-             ; Keyboard names: F1..F12, Backspace, Tab, Enter, Space, Insert, Delete, Home, End, PageUp, PageDown,\r\n\
+             ; Keyboard & Mouse names: F1..F12, Backspace, Tab, Enter, Space, Insert, Delete, Home, End, PageUp, PageDown,\r\n\
              ; Left, Right, Up, Down, A..Z, 0..9, Numpad0..Numpad9, NumpadDiv, NumpadMul, NumpadAdd, NumpadSub,\r\n\
-             ; LeftBracket, RightBracket, Plus, Minus, Semicolon, Quote, Comma, Period, Slash, Backslash, Tilde, None.\r\n\
+             ; LeftBracket, RightBracket, Plus, Minus, Semicolon, Quote, Comma, Period, Slash, Backslash, Tilde,\r\n\
+             ; Shift, Ctrl, Alt, LMB, RMB, MMB, Mouse4, Mouse5, WheelUp, WheelDown, None.\r\n\
+             ; KB+M combos use '+' (e.g. spend_time = Alt+E, send_home = Ctrl+G, next_stage = Alt+WheelUp). Comma separates 2 alternates.\r\n\
              ; Controller names: A, B, X, Y, LB, RB, LT, RT, L3, R3, DpadUp, DpadDown, DpadLeft, DpadRight, Start, Back, None.\r\n\
              ; Combos use '+' (e.g. pad_end_scene = LB+B). PlayStation names (L1/R1/L2/R2/Cross/Circle/Square/Triangle) also parse.\r\n\r\n",
         );
@@ -603,8 +801,293 @@ impl Bindings {
     }
 }
 
+/// Live reverse map of the 16 native GTA 6 UI icon-movie slots (`PadControl`) to their
+/// rendered PC keycap virtual-key codes (parsed from VODKA's `bindings.ini` or LARP's defaults).
+///
+/// VODKA / LARP redraws each of the 16 Xbox gamepad icon sprites using the FIRST key bound to
+/// that button in `bindings.ini`. Mapping a KB+M crib bind (`SpendTime` / `SendHome`) through
+/// this table lets GTA 6's native `CUiPrompt` draw exact real keycap icons (`(Ctrl) (E)`,
+/// `(Ctrl) (R)`, `(F)`, `(Space)`, etc.) with zero fake bracket text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KbmIconMap {
+    /// `(gamepad::BTN_*, vk)` for each of the 16 icon-movie slots in lookup priority order.
+    slots: [(u32, i32); 16],
+}
+
+impl KbmIconMap {
+    /// VODKA's exact default `bindings.ini` first-key mapping.
+    pub const fn vodka_default() -> Self {
+        Self {
+            slots: [
+                (gamepad::BTN_Y, b'F' as i32),
+                (gamepad::BTN_X, 0x20),                  // Space
+                (gamepad::BTN_A, VK_SHIFT),              // Shift
+                (gamepad::BTN_B, b'R' as i32),
+                (gamepad::BTN_LB, 0x09),                 // Tab
+                (gamepad::BTN_RB, b'Q' as i32),
+                (gamepad::BTN_LT, VK_RBUTTON),           // RMB (Mouse2)
+                (gamepad::BTN_RT, VK_LBUTTON),           // LMB (Mouse1)
+                (gamepad::BTN_LTHUMB, VK_CONTROL),       // Ctrl
+                (gamepad::BTN_RTHUMB, b'C' as i32),
+                (gamepad::BTN_DPAD_RIGHT, b'E' as i32),
+                (gamepad::BTN_DPAD_UP, 0x26),            // Up
+                (gamepad::BTN_DPAD_DOWN, 0x28),          // Down
+                (gamepad::BTN_DPAD_LEFT, 0x25),          // Left
+                (gamepad::BTN_BACK, b'V' as i32),
+                (gamepad::BTN_START, 0x1B),              // Esc
+            ],
+        }
+    }
+
+    /// LARP's default stand-in gamepad mapping (`larp_core::pad::fallback_key`).
+    pub const fn larp_default() -> Self {
+        Self {
+            slots: [
+                (gamepad::BTN_Y, b'Y' as i32),
+                (gamepad::BTN_X, b'X' as i32),
+                (gamepad::BTN_A, 0x0D),                  // Enter
+                (gamepad::BTN_B, 0x08),                  // Backspace
+                (gamepad::BTN_LB, b'Q' as i32),
+                (gamepad::BTN_RB, b'E' as i32),
+                (gamepad::BTN_LT, b'Z' as i32),
+                (gamepad::BTN_RT, b'C' as i32),
+                (gamepad::BTN_LTHUMB, b'F' as i32),
+                (gamepad::BTN_RTHUMB, b'H' as i32),
+                (gamepad::BTN_DPAD_RIGHT, 0x27),         // Right
+                (gamepad::BTN_DPAD_UP, 0x26),            // Up
+                (gamepad::BTN_DPAD_DOWN, 0x28),          // Down
+                (gamepad::BTN_DPAD_LEFT, 0x25),          // Left
+                (gamepad::BTN_BACK, 0x09),               // Tab
+                (gamepad::BTN_START, 0x1B),              // Esc
+            ],
+        }
+    }
+
+    /// True if `vk` has a renderable keycap label in VODKA/LARP's `prompts.rs::key_label`.
+    fn is_labelable_keycap_vk(vk: i32) -> bool {
+        matches!(
+            vk,
+            VK_LBUTTON
+                | VK_RBUTTON
+                | VK_MBUTTON
+                | VK_XBUTTON1
+                | VK_XBUTTON2
+                | 0x08 // Backspace
+                | 0x09 // Tab
+                | 0x0D // Enter
+                | VK_SHIFT
+                | VK_CONTROL
+                | VK_MENU
+                | 0x1B // Esc
+                | 0x20 // Space
+                | 0x25..=0x28 // Arrow keys
+                | 0x30..=0x39 // 0..9
+                | 0x41..=0x5A // A..Z
+        )
+    }
+
+    #[inline]
+    fn normalize_mod_vk(vk: i32) -> i32 {
+        match vk {
+            0xA0 | 0xA1 => VK_SHIFT,
+            0xA2 | 0xA3 => VK_CONTROL,
+            0xA4 | 0xA5 => VK_MENU,
+            other => other,
+        }
+    }
+
+    fn set_slot(&mut self, pad_btn: u32, vk: i32) {
+        for slot in &mut self.slots {
+            if slot.0 == pad_btn {
+                slot.1 = vk;
+                return;
+            }
+        }
+    }
+
+    /// Parses VODKA's `bindings.ini` (matching `larp_game::prompts::labels_for`, which picks the
+    /// FIRST labelable key per gamepad button).
+    pub fn parse_bindings_ini(text: &str) -> Self {
+        let mut map = Self::vodka_default();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let pad_btn = match k.trim().to_ascii_lowercase().as_str() {
+                "a" => gamepad::BTN_A,
+                "b" => gamepad::BTN_B,
+                "x" => gamepad::BTN_X,
+                "y" => gamepad::BTN_Y,
+                "lb" | "leftshoulder" => gamepad::BTN_LB,
+                "rb" | "rightshoulder" => gamepad::BTN_RB,
+                "lt" | "lefttrigger" => gamepad::BTN_LT,
+                "rt" | "righttrigger" => gamepad::BTN_RT,
+                "ls" | "leftstick" => gamepad::BTN_LTHUMB,
+                "rs" | "rightstick" => gamepad::BTN_RTHUMB,
+                "menu" | "start" => gamepad::BTN_START,
+                "view" | "back" => gamepad::BTN_BACK,
+                "dpadup" | "up" => gamepad::BTN_DPAD_UP,
+                "dpaddown" | "down" => gamepad::BTN_DPAD_DOWN,
+                "dpadleft" | "left" => gamepad::BTN_DPAD_LEFT,
+                "dpadright" | "right" => gamepad::BTN_DPAD_RIGHT,
+                _ => continue,
+            };
+            let first_vk = v
+                .split(',')
+                .filter_map(|tok| name_to_vk(tok.trim()).map(Self::normalize_mod_vk))
+                .find(|&vk| Self::is_labelable_keycap_vk(vk))
+                .unwrap_or(0);
+            map.set_slot(pad_btn, first_vk);
+        }
+        map
+    }
+
+    /// Returns the native `gamepad::BTN_*` icon slot whose rendered keycap is `vk`, or `0` if none.
+    pub fn vk_to_pad_btn(&self, vk: i32) -> u32 {
+        let norm = Self::normalize_mod_vk(vk);
+        if norm == 0 || is_wheel_vk(norm) {
+            return 0;
+        }
+        for &(btn, slot_vk) in &self.slots {
+            if slot_vk == norm {
+                return btn;
+            }
+        }
+        0
+    }
+
+    /// Maps a KB+M `KeyPair` for a crib prompt (`SpendTime` / `SendHome`) into the exact native
+    /// `PadBind` whose keycap icon(s) GTA 6's `CUiPrompt` renders on screen:
+    /// - `KeyPair::NONE` -> `Some(PadBind::NONE)` (default Game Prompt: single `Y`/`X` -> `F`/`Space`).
+    /// - Single key or 2-key combo whose key(s) exist in the icon movie -> `Some(PadBind)`.
+    /// - Any key without a native keycap sprite (e.g. `Alt`, `G`, `F5`) -> `None`.
+    pub fn chord_to_icon_pad(&self, kp: KeyPair) -> Option<PadBind> {
+        if kp.is_none() {
+            return Some(PadBind::NONE);
+        }
+        let chord = if !kp.0.is_none() { kp.0 } else { kp.1 };
+        let key_btn = self.vk_to_pad_btn(chord.key);
+        if key_btn == 0 {
+            return None;
+        }
+        if chord.modifier != 0 {
+            let mod_btn = self.vk_to_pad_btn(chord.modifier);
+            if mod_btn == 0 || mod_btn == key_btn {
+                return None;
+            }
+            Some(PadBind::combo(mod_btn, key_btn))
+        } else {
+            Some(PadBind::single(key_btn))
+        }
+    }
+}
+
+/// Extracts a JSON string value for `"key": "value"` from `launcher-config.json` without a JSON crate.
+fn extract_json_str_field(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(pos) = rest.find(&needle) {
+        rest = &rest[pos + needle.len()..];
+        let after_ws = rest.trim_start();
+        let Some(after_colon) = after_ws.strip_prefix(':') else { continue };
+        let after_colon = after_colon.trim_start();
+        let Some(after_q) = after_colon.strip_prefix('"') else { continue };
+        let mut out = String::new();
+        let mut chars = after_q.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    if let Some(esc) = chars.next() {
+                        match esc {
+                            '\\' => out.push('\\'),
+                            '"' => out.push('"'),
+                            '/' => out.push('/'),
+                            other => out.push(other),
+                        }
+                    }
+                }
+                '"' => return (!out.trim().is_empty()).then_some(out),
+                other => out.push(other),
+            }
+        }
+    }
+    None
+}
+
+fn find_bindings_ini_path() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(ref dir) = exe_dir {
+        let cfg_path = dir.join("launcher-config.json");
+        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+            if let Some(b) = extract_json_str_field(&raw, "bindings") {
+                candidates.push(PathBuf::from(b));
+            }
+            if let Some(gd) = extract_json_str_field(&raw, "gameDir") {
+                candidates.push(PathBuf::from(gd).join("bindings.ini"));
+            }
+        }
+        candidates.push(dir.join("bindings.ini"));
+        if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+            && let Some(parent) = dir.parent()
+        {
+            candidates.push(parent.join("bindings.ini"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("bindings.ini"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn running_in_vodka() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("vodka.exe")))
+        .unwrap_or(false)
+}
+
+fn load_kbm_icon_map() -> (KbmIconMap, Option<PathBuf>, Option<SystemTime>) {
+    if let Some(path) = find_bindings_ini_path()
+        && let Ok(text) = fs::read_to_string(&path)
+    {
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let map = KbmIconMap::parse_bindings_ini(&text);
+        tracing::info!("intimacy: loaded native keycap icon map from {}", path.display());
+        return (map, Some(path), mtime);
+    }
+    let fallback = if running_in_vodka() {
+        KbmIconMap::vodka_default()
+    } else {
+        KbmIconMap::larp_default()
+    };
+    (fallback, None, None)
+}
+
+fn sanitize_crib_kb_binds(b: &mut Bindings, icon_map: &KbmIconMap) -> bool {
+    let mut changed = false;
+    for action in [Action::SpendTime, Action::SendHome] {
+        let kp = b.keys[action.idx()];
+        if !kp.is_none() && icon_map.chord_to_icon_pad(kp).is_none() {
+            tracing::warn!(
+                "intimacy: {} = '{}' has no native keycap icon in active bindings.ini; resetting to Game Prompt (None)",
+                action.ini_key(),
+                kp.format_ini()
+            );
+            b.keys[action.idx()] = KeyPair::NONE;
+            changed = true;
+        }
+    }
+    changed
+}
+
 struct State {
     bindings: Bindings,
+    icon_map: KbmIconMap,
+    bindings_ini_path: Option<PathBuf>,
+    bindings_ini_mtime: Option<SystemTime>,
     last_check: Instant,
     last_mtime: Option<SystemTime>,
     initialized: bool,
@@ -616,6 +1099,9 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| {
         Mutex::new(State {
             bindings: Bindings::for_preset(Preset::Default),
+            icon_map: KbmIconMap::vodka_default(),
+            bindings_ini_path: None,
+            bindings_ini_mtime: None,
             last_check: Instant::now(),
             last_mtime: None,
             initialized: false,
@@ -660,10 +1146,19 @@ pub fn init() {
     }
     g.initialized = true;
     g.last_check = Instant::now();
+    let (icon_map, b_path, b_mtime) = load_kbm_icon_map();
+    g.icon_map = icon_map;
+    g.bindings_ini_path = b_path;
+    g.bindings_ini_mtime = b_mtime;
     let Some(path) = ini_path() else { return };
     if let Ok(text) = fs::read_to_string(&path) {
         g.bindings = Bindings::parse_ini(&text);
-        g.last_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let icon_map = g.icon_map;
+        if sanitize_crib_kb_binds(&mut g.bindings, &icon_map) {
+            save_locked(&mut g);
+        } else {
+            g.last_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        }
         tracing::info!(
             "intimacy: loaded keybinds from {} (preset={}, swap_mod={})",
             path.display(),
@@ -672,11 +1167,7 @@ pub fn init() {
         );
     } else {
         // Default cleanly: auto-pick VODKA-Safe when running inside `vodka.exe` so F7/F10 don't collide!
-        let running_vodka = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("vodka.exe")))
-            .unwrap_or(false);
-        let initial_preset = if running_vodka { Preset::VodkaSafe } else { Preset::Default };
+        let initial_preset = if running_in_vodka() { Preset::VodkaSafe } else { Preset::Default };
         g.bindings = Bindings::for_preset(initial_preset);
         let text = g.bindings.to_ini();
         if write_ini_atomic(&path, &text).is_ok() {
@@ -690,7 +1181,7 @@ pub fn init() {
     }
 }
 
-/// Returns a snapshot of the active keybinds, hot-reloading `intimacy-keys.ini` if modified on disk.
+/// Returns a snapshot of the active keybinds, hot-reloading `intimacy-keys.ini` & `bindings.ini` if modified on disk.
 pub fn current() -> Bindings {
     let Ok(mut g) = state().lock() else {
         return Bindings::for_preset(Preset::Default);
@@ -705,13 +1196,27 @@ pub fn current() -> Bindings {
     }
     if g.last_check.elapsed().as_millis() >= 1500 {
         g.last_check = Instant::now();
+        if let Some(ref bpath) = g.bindings_ini_path.clone()
+            && let Ok(mtime) = fs::metadata(bpath).and_then(|m| m.modified())
+            && g.bindings_ini_mtime != Some(mtime)
+            && let Ok(text) = fs::read_to_string(bpath)
+        {
+            g.icon_map = KbmIconMap::parse_bindings_ini(&text);
+            g.bindings_ini_mtime = Some(mtime);
+            tracing::info!("intimacy: hot-reloaded native keycap icon map from {}", bpath.display());
+        }
         if let Some(path) = ini_path()
             && let Ok(mtime) = fs::metadata(&path).and_then(|m| m.modified())
             && g.last_mtime != Some(mtime)
             && let Ok(text) = fs::read_to_string(&path)
         {
             g.bindings = Bindings::parse_ini(&text);
-            g.last_mtime = Some(mtime);
+            let icon_map = g.icon_map;
+            if sanitize_crib_kb_binds(&mut g.bindings, &icon_map) {
+                save_locked(&mut g);
+            } else {
+                g.last_mtime = Some(mtime);
+            }
             tracing::info!(
                 "intimacy: hot-reloaded keybinds from {} (preset={}, swap_mod={})",
                 path.display(),
@@ -721,6 +1226,15 @@ pub fn current() -> Bindings {
         }
     }
     g.bindings.clone()
+}
+
+/// Maps a KB+M crib prompt bind (`SpendTime` / `SendHome`) to its native GTA 6 `CUiPrompt` icon `PadBind`.
+pub fn crib_kb_to_icon_pad(kp: KeyPair) -> Option<PadBind> {
+    let _ = current();
+    let Ok(g) = state().lock() else {
+        return KbmIconMap::vodka_default().chord_to_icon_pad(kp);
+    };
+    g.icon_map.chord_to_icon_pad(kp)
 }
 
 fn save_locked(g: &mut State) {
@@ -775,134 +1289,201 @@ pub fn set_controller_swap(swap: bool) {
     tracing::info!("intimacy: controller preset -> {}", if swap { "swapped" } else { "standard" });
 }
 
-/// Curated candidate bindings for native Pause Menu > Mod Settings > Intimacy choice rows.
+/// Curated candidate KB+M bindings for native Pause Menu > Mod Settings > Intimacy choice rows
+/// (single keys, `Alt+`/`Ctrl+`/`Shift+` combos, and mouse buttons/wheel — matching Controller parity).
 pub fn choice_options_for(action: Action) -> &'static [KeyPair] {
+    // Crib prompt KB+M options ONLY use keys with real native GTA 6 keycap icons in `bindings.ini`
+    // (`F`, `Space`, `Shift`, `R`, `Tab`, `Q`, `Ctrl`, `C`, `LMB`, `RMB`, `V`, `E`, arrows) so
+    // `CUiPrompt` renders authentic native keycaps (e.g. `(Ctrl) (E)`, `(Ctrl) (R)`) with zero fake text.
+    const SPEND_TIME: &[KeyPair] = &[
+        KeyPair::NONE,                            // Game Prompt (F)
+        KeyPair::single(b'E' as i32),             // E
+        KeyPair::single(b'F' as i32),             // F
+        KeyPair::combo(VK_CONTROL, b'E' as i32),  // Ctrl+E
+        KeyPair::combo(VK_CONTROL, b'F' as i32),  // Ctrl+F
+        KeyPair::combo(VK_SHIFT, b'E' as i32),    // Shift+E
+        KeyPair::combo(VK_SHIFT, b'F' as i32),    // Shift+F
+        KeyPair::combo(b'Q' as i32, b'E' as i32), // Q+E
+        KeyPair::combo(b'Q' as i32, b'F' as i32), // Q+F
+        KeyPair::combo(0x09, b'E' as i32),        // Tab+E
+        KeyPair::combo(0x09, b'F' as i32),        // Tab+F
+        KeyPair::single(b'V' as i32),             // V
+        KeyPair::single(b'C' as i32),             // C
+    ];
+    const SEND_HOME: &[KeyPair] = &[
+        KeyPair::NONE,                            // Game Prompt (Space)
+        KeyPair::combo(VK_CONTROL, b'R' as i32),  // Ctrl+R
+        KeyPair::combo(VK_CONTROL, 0x20),         // Ctrl+Space
+        KeyPair::combo(VK_CONTROL, b'Q' as i32),  // Ctrl+Q
+        KeyPair::combo(VK_SHIFT, b'R' as i32),    // Shift+R
+        KeyPair::combo(VK_SHIFT, 0x20),           // Shift+Space
+        KeyPair::combo(b'Q' as i32, b'R' as i32), // Q+R
+        KeyPair::combo(0x09, b'R' as i32),        // Tab+R
+        KeyPair::combo(0x09, 0x20),               // Tab+Space
+        KeyPair::single(b'R' as i32),             // R
+        KeyPair::single(b'C' as i32),             // C
+        KeyPair::single(b'V' as i32),             // V
+    ];
     const QUICK_START: &[KeyPair] = &[
-        KeyPair::single(0x77), // F8
-        KeyPair::single(0x74), // F5
-        KeyPair::single(0x73), // F4
-        KeyPair::single(0x7A), // F11
-        KeyPair::single(0x7B), // F12
-        KeyPair::single(0x2D), // Insert
-        KeyPair::single(0x24), // Home
-        KeyPair::single(0x23), // End
+        KeyPair::single(0x77),                    // F8
+        KeyPair::single(0x74),                    // F5
+        KeyPair::combo(VK_MENU, 0x77),            // Alt+F8
+        KeyPair::combo(VK_CONTROL, 0x77),         // Ctrl+F8
+        KeyPair::combo(VK_MENU, b'Q' as i32),     // Alt+Q
+        KeyPair::single(VK_XBUTTON1),             // Mouse4
+        KeyPair::single(VK_XBUTTON2),             // Mouse5
+        KeyPair::single(0x7A),                    // F11
+        KeyPair::single(0x2D),                    // Insert
         KeyPair::NONE,
     ];
     const END_SCENE: &[KeyPair] = &[
-        KeyPair::dual(0x08, 0x79), // Backspace, F10
-        KeyPair::single(0x08),     // Backspace
-        KeyPair::single(0x79),     // F10
-        KeyPair::single(0x2E),     // Delete
-        KeyPair::single(0x23),     // End
-        KeyPair::single(0x7A),     // F11
-        KeyPair::single(0x7B),     // F12
+        KeyPair::dual(0x08, 0x79),                // Backspace, F10
+        KeyPair::single(0x08),                    // Backspace
+        KeyPair::combo(VK_MENU, 0x08),            // Alt+Backspace
+        KeyPair::combo(VK_MENU, b'X' as i32),     // Alt+X
+        KeyPair::single(VK_XBUTTON2),             // Mouse5
+        KeyPair::single(0x2E),                    // Delete
+        KeyPair::single(0x23),                    // End
+        KeyPair::single(0x79),                    // F10
+        KeyPair::single(0x7A),                    // F11
     ];
     const OPEN_MODAL: &[KeyPair] = &[
-        KeyPair::single(0x76), // F7
-        KeyPair::single(0x74), // F5
-        KeyPair::single(0x7A), // F11
-        KeyPair::single(0x7B), // F12
-        KeyPair::single(0x2D), // Insert
+        KeyPair::single(0x76),                    // F7
+        KeyPair::single(0x74),                    // F5
+        KeyPair::combo(VK_MENU, b'M' as i32),     // Alt+M
+        KeyPair::combo(VK_CONTROL, b'M' as i32),  // Ctrl+M
+        KeyPair::single(0x7A),                    // F11
+        KeyPair::single(0x7B),                    // F12
+        KeyPair::single(0x2D),                    // Insert
         KeyPair::NONE,
     ];
-    const CYCLE_CAMERA: &[KeyPair] = &[
-        KeyPair::single(0x75), // F6
-        KeyPair::single(0x74), // F5
-        KeyPair::single(0x7A), // F11
-        KeyPair::single(0x7B), // F12
-        KeyPair::single(b'C' as i32),
-        KeyPair::single(b'V' as i32),
-        KeyPair::single(0x09), // Tab
+    const NEXT_STAGE: &[KeyPair] = &[
+        KeyPair::dual(0xDD, 0x21),                // RightBracket, PageUp
+        KeyPair::single(0xDD),                    // RightBracket (])
+        KeyPair::single(0x21),                    // PageUp
+        KeyPair::combo(VK_MENU, 0x27),            // Alt+Right
+        KeyPair::single(0x27),                    // Right
+        KeyPair::single(b'E' as i32),
+        KeyPair::single(VK_XBUTTON1),             // Mouse4
+        KeyPair::single(VK_WHEEL_UP),             // WheelUp
+        KeyPair::combo(VK_MENU, VK_WHEEL_UP),     // Alt+WheelUp
         KeyPair::NONE,
     ];
-    const CYCLE_OUTFIT: &[KeyPair] = &[
-        KeyPair::single(0x78), // F9
-        KeyPair::single(0x74), // F5
-        KeyPair::single(0x7A), // F11
-        KeyPair::single(0x7B), // F12
-        KeyPair::single(b'U' as i32),
+    const PREV_STAGE: &[KeyPair] = &[
+        KeyPair::dual(0xDB, 0x22),                // LeftBracket, PageDown
+        KeyPair::single(0xDB),                    // LeftBracket ([)
+        KeyPair::single(0x22),                    // PageDown
+        KeyPair::combo(VK_MENU, 0x25),            // Alt+Left
+        KeyPair::single(0x25),                    // Left
+        KeyPair::single(b'Q' as i32),
+        KeyPair::single(VK_XBUTTON2),             // Mouse5
+        KeyPair::single(VK_WHEEL_DOWN),           // WheelDown
+        KeyPair::combo(VK_MENU, VK_WHEEL_DOWN),   // Alt+WheelDown
         KeyPair::NONE,
     ];
     const NEXT_PACK: &[KeyPair] = &[
         KeyPair::NONE,
-        KeyPair::single(0x09), // Tab
-        KeyPair::single(0x7A), // F11
-        KeyPair::single(0x7B), // F12
-        KeyPair::single(0xDC), // Backslash
-        KeyPair::single(0x2D), // Insert
-        KeyPair::single(0x2E), // Delete
-    ];
-    const SPEND_TIME: &[KeyPair] = &[
-        KeyPair::NONE,
-        KeyPair::single(b'E' as i32),
-        KeyPair::single(b'T' as i32),
-        KeyPair::single(b'F' as i32),
-        KeyPair::single(b'Y' as i32),
-        KeyPair::single(0x74), // F5
-        KeyPair::single(0x7A), // F11
-        KeyPair::single(0x0D), // Enter
-    ];
-    const SEND_HOME: &[KeyPair] = &[
-        KeyPair::NONE,
-        KeyPair::single(b'G' as i32),
-        KeyPair::single(b'H' as i32),
-        KeyPair::single(b'X' as i32),
-        KeyPair::single(0x2E), // Delete
-        KeyPair::single(0x08), // Backspace
-        KeyPair::single(0x7B), // F12
-        KeyPair::single(0x23), // End
-    ];
-    const NEXT_STAGE: &[KeyPair] = &[
-        KeyPair::dual(0xDD, 0x21), // RightBracket, PageUp
-        KeyPair::single(0xDD),     // RightBracket (])
-        KeyPair::single(0x21),     // PageUp
-        KeyPair::single(0x27),     // Right
-        KeyPair::single(b'E' as i32),
-        KeyPair::single(0xBE),     // Period (.)
-        KeyPair::NONE,
-    ];
-    const PREV_STAGE: &[KeyPair] = &[
-        KeyPair::dual(0xDB, 0x22), // LeftBracket, PageDown
-        KeyPair::single(0xDB),     // LeftBracket ([)
-        KeyPair::single(0x22),     // PageDown
-        KeyPair::single(0x25),     // Left
-        KeyPair::single(b'Q' as i32),
-        KeyPair::single(0xBC),     // Comma (,)
-        KeyPair::NONE,
+        KeyPair::single(0x09),                    // Tab
+        KeyPair::combo(VK_MENU, b'P' as i32),     // Alt+P
+        KeyPair::combo(VK_CONTROL, b'P' as i32),  // Ctrl+P
+        KeyPair::single(VK_MBUTTON),              // MMB
+        KeyPair::single(0xDC),                    // Backslash
+        KeyPair::single(0x7A),                    // F11
+        KeyPair::single(0x2D),                    // Insert
     ];
     const SPEED_UP: &[KeyPair] = &[
-        KeyPair::dual(0xBB, 0x6B), // Plus, NumpadAdd
-        KeyPair::single(0xBB),     // Plus (=)
-        KeyPair::single(0x6B),     // NumpadAdd
-        KeyPair::single(0x26),     // Up
-        KeyPair::single(0x21),     // PageUp
-        KeyPair::single(0xDD),     // RightBracket
+        KeyPair::dual(0xBB, 0x6B),                // Plus, NumpadAdd
+        KeyPair::single(0xBB),                    // Plus (=)
+        KeyPair::single(0x6B),                    // NumpadAdd
+        KeyPair::combo(VK_MENU, 0x26),            // Alt+Up
+        KeyPair::single(0x26),                    // Up
+        KeyPair::combo(VK_CONTROL, VK_WHEEL_UP),  // Ctrl+WheelUp
+        KeyPair::single(0x21),                    // PageUp
         KeyPair::NONE,
     ];
     const SPEED_DOWN: &[KeyPair] = &[
-        KeyPair::dual(0xBD, 0x6D), // Minus, NumpadSub
-        KeyPair::single(0xBD),     // Minus (-)
-        KeyPair::single(0x6D),     // NumpadSub
-        KeyPair::single(0x28),     // Down
-        KeyPair::single(0x22),     // PageDown
-        KeyPair::single(0xDB),     // LeftBracket
+        KeyPair::dual(0xBD, 0x6D),                // Minus, NumpadSub
+        KeyPair::single(0xBD),                    // Minus (-)
+        KeyPair::single(0x6D),                    // NumpadSub
+        KeyPair::combo(VK_MENU, 0x28),            // Alt+Down
+        KeyPair::single(0x28),                    // Down
+        KeyPair::combo(VK_CONTROL, VK_WHEEL_DOWN),// Ctrl+WheelDown
+        KeyPair::single(0x22),                    // PageDown
+        KeyPair::NONE,
+    ];
+    const CYCLE_CAMERA: &[KeyPair] = &[
+        KeyPair::single(0x75),                    // F6
+        KeyPair::single(0x74),                    // F5
+        KeyPair::single(b'C' as i32),
+        KeyPair::single(b'V' as i32),
+        KeyPair::combo(VK_MENU, b'C' as i32),     // Alt+C
+        KeyPair::single(VK_MBUTTON),              // MMB
+        KeyPair::single(VK_XBUTTON1),             // Mouse4
+        KeyPair::single(0x09),                    // Tab
+        KeyPair::NONE,
+    ];
+    const CYCLE_OUTFIT: &[KeyPair] = &[
+        KeyPair::single(0x78),                    // F9
+        KeyPair::single(0x74),                    // F5
+        KeyPair::single(b'U' as i32),
+        KeyPair::combo(VK_MENU, b'U' as i32),     // Alt+U
+        KeyPair::combo(VK_CONTROL, b'U' as i32),  // Ctrl+U
+        KeyPair::single(VK_XBUTTON2),             // Mouse5
+        KeyPair::single(0x7A),                    // F11
+        KeyPair::NONE,
+    ];
+    const MOVE_MOD: &[KeyPair] = &[
+        KeyPair::NONE,
+        KeyPair::single(VK_MENU),                 // Alt
+        KeyPair::single(VK_CONTROL),              // Ctrl
+        KeyPair::single(VK_SHIFT),                // Shift
+        KeyPair::single(VK_RBUTTON),              // RMB
+        KeyPair::single(VK_MBUTTON),              // MMB
+        KeyPair::single(VK_XBUTTON1),             // Mouse4
+        KeyPair::single(VK_XBUTTON2),             // Mouse5
+    ];
+    const NUDGE_RESET: &[KeyPair] = &[
+        KeyPair::single(0x65),                    // Numpad5
+        KeyPair::single(0xBF),                    // Slash
+        KeyPair::combo(VK_MENU, b'R' as i32),     // Alt+R
+        KeyPair::combo(VK_CONTROL, b'R' as i32),  // Ctrl+R
+        KeyPair::single(0x24),                    // Home
+        KeyPair::single(VK_MBUTTON),              // MMB
+        KeyPair::NONE,
+    ];
+    const ERECT_UP: &[KeyPair] = &[
+        KeyPair::single(0x63),                    // Numpad3
+        KeyPair::single(0xDE),                    // Quote
+        KeyPair::combo(VK_MENU, 0x21),            // Alt+PageUp
+        KeyPair::combo(VK_CONTROL, 0xBB),         // Ctrl+Plus
+        KeyPair::NONE,
+    ];
+    const ERECT_DOWN: &[KeyPair] = &[
+        KeyPair::single(0x61),                    // Numpad1
+        KeyPair::single(0xBA),                    // Semicolon
+        KeyPair::combo(VK_MENU, 0x22),            // Alt+PageDown
+        KeyPair::combo(VK_CONTROL, 0xBD),         // Ctrl+Minus
         KeyPair::NONE,
     ];
     const NONE_ONLY: &[KeyPair] = &[KeyPair::NONE];
 
     match action {
+        Action::SpendTime => SPEND_TIME,
+        Action::SendHome => SEND_HOME,
         Action::QuickStart => QUICK_START,
         Action::EndScene => END_SCENE,
         Action::OpenModal => OPEN_MODAL,
-        Action::CycleCamera => CYCLE_CAMERA,
-        Action::CycleOutfit => CYCLE_OUTFIT,
-        Action::NextPack => NEXT_PACK,
-        Action::SpendTime => SPEND_TIME,
-        Action::SendHome => SEND_HOME,
         Action::NextStage => NEXT_STAGE,
         Action::PrevStage => PREV_STAGE,
+        Action::NextPack => NEXT_PACK,
         Action::SpeedUp => SPEED_UP,
         Action::SpeedDown => SPEED_DOWN,
+        Action::CycleCamera => CYCLE_CAMERA,
+        Action::CycleOutfit => CYCLE_OUTFIT,
+        Action::MoveMod => MOVE_MOD,
+        Action::NudgeReset => NUDGE_RESET,
+        Action::ErectUp => ERECT_UP,
+        Action::ErectDown => ERECT_DOWN,
         _ => NONE_ONLY,
     }
 }
@@ -1173,9 +1754,19 @@ pub fn name_to_pad_btn(name: &str) -> Option<u32> {
 
 const NAMED_VKS: &[(&str, i32)] = &[
     ("None", 0),
+    ("LMB", VK_LBUTTON),
+    ("RMB", VK_RBUTTON),
+    ("MMB", VK_MBUTTON),
+    ("Mouse4", VK_XBUTTON1),
+    ("Mouse5", VK_XBUTTON2),
+    ("WheelUp", VK_WHEEL_UP),
+    ("WheelDown", VK_WHEEL_DOWN),
     ("Backspace", 0x08),
     ("Tab", 0x09),
     ("Enter", 0x0D),
+    ("Shift", VK_SHIFT),
+    ("Ctrl", VK_CONTROL),
+    ("Alt", VK_MENU),
     ("Space", 0x20),
     ("PageUp", 0x21),
     ("PageDown", 0x22),
@@ -1252,6 +1843,17 @@ pub fn name_to_vk(name: &str) -> Option<i32> {
     // Common friendly aliases
     let low = t.to_ascii_lowercase();
     match low.as_str() {
+        "mouse1" | "leftclick" | "lclick" | "mouseleft" => return Some(VK_LBUTTON),
+        "mouse2" | "rightclick" | "rclick" | "mouseright" => return Some(VK_RBUTTON),
+        "mouse3" | "middleclick" | "mclick" | "mousemiddle" => return Some(VK_MBUTTON),
+        "xbutton1" | "mouseback" | "mb4" | "m4" => return Some(VK_XBUTTON1),
+        "xbutton2" | "mouseforward" | "mb5" | "m5" => return Some(VK_XBUTTON2),
+        "scrollup" | "mwheelup" | "mousewheelup" => return Some(VK_WHEEL_UP),
+        "scrolldown" | "mwheeldown" | "mousewheeldown" => return Some(VK_WHEEL_DOWN),
+        "control" | "lctrl" | "rctrl" | "ctrl" => return Some(VK_CONTROL),
+        "menu" | "lalt" | "ralt" | "alt" => return Some(VK_MENU),
+        "lshift" | "rshift" | "shift" => return Some(VK_SHIFT),
+        "esc" | "escape" => return Some(0x1B),
         "bksp" | "back" => return Some(0x08),
         "pgup" => return Some(0x21),
         "pgdn" | "pgdown" => return Some(0x22),
@@ -1311,27 +1913,35 @@ mod tests {
         let tkl = Bindings::for_preset(Preset::Tkl);
         for &a in Action::ALL {
             let kp = tkl.get(a);
-            assert!(!(0x60..=0x6F).contains(&kp.0), "TKL {a:?} used numpad {}", kp.0);
-            assert!(!(0x60..=0x6F).contains(&kp.1), "TKL {a:?} used numpad {}", kp.1);
+            assert!(!(0x60..=0x6F).contains(&kp.0.key), "TKL {a:?} used numpad {}", kp.0.key);
+            assert!(!(0x60..=0x6F).contains(&kp.1.key), "TKL {a:?} used numpad {}", kp.1.key);
         }
 
         // VODKA-Safe preset never binds F7 (0x76) or F10 (0x79).
         let vs = Bindings::for_preset(Preset::VodkaSafe);
         for &a in Action::ALL {
             let kp = vs.get(a);
-            assert!(kp.0 != 0x76 && kp.1 != 0x76, "VODKA-Safe bound F7 on {a:?}");
-            assert!(kp.0 != 0x79 && kp.1 != 0x79, "VODKA-Safe bound F10 on {a:?}");
+            assert!(kp.0.key != 0x76 && kp.1.key != 0x76, "VODKA-Safe bound F7 on {a:?}");
+            assert!(kp.0.key != 0x79 && kp.1.key != 0x79, "VODKA-Safe bound F10 on {a:?}");
         }
 
-        // Custom override switches detected preset to Custom.
+        // Custom override switches detected preset to Custom (including KB+M combos & mouse buttons).
         let mut custom = Bindings::for_preset(Preset::Default);
         custom.keys[Action::QuickStart.idx()] = KeyPair::single(0x7A); // F11
+        custom.keys[Action::SpendTime.idx()] = KeyPair::combo(VK_MENU, b'E' as i32); // Alt+E
+        custom.keys[Action::SendHome.idx()] = KeyPair::single(VK_XBUTTON2); // Mouse5
+        custom.keys[Action::NextStage.idx()] = KeyPair::combo(VK_CONTROL, VK_WHEEL_UP); // Ctrl+WheelUp
+        custom.keys[Action::MoveMod.idx()] = KeyPair::single(VK_RBUTTON); // RMB
         custom.pad[PadAction::EndScene.idx()] = PadBind::combo(gamepad::BTN_RB, gamepad::BTN_BACK);
         custom.pad[PadAction::SpendTime.idx()] = PadBind::combo(gamepad::BTN_LB, gamepad::BTN_Y);
         let parsed = Bindings::parse_ini(&custom.to_ini());
         assert_eq!(parsed.preset, Preset::Custom);
         assert_eq!(parsed.detect_pad_preset(), "custom");
         assert_eq!(parsed.get(Action::QuickStart), KeyPair::single(0x7A));
+        assert_eq!(parsed.get(Action::SpendTime), KeyPair::combo(VK_MENU, b'E' as i32));
+        assert_eq!(parsed.get(Action::SendHome), KeyPair::single(VK_XBUTTON2));
+        assert_eq!(parsed.get(Action::NextStage), KeyPair::combo(VK_CONTROL, VK_WHEEL_UP));
+        assert_eq!(parsed.get(Action::MoveMod), KeyPair::single(VK_RBUTTON));
         assert_eq!(parsed.get_pad(PadAction::EndScene), PadBind::combo(gamepad::BTN_RB, gamepad::BTN_BACK));
         assert_eq!(parsed.get_pad(PadAction::SpendTime), PadBind::combo(gamepad::BTN_LB, gamepad::BTN_Y));
         // PlayStation aliases parse cleanly too.
@@ -1348,7 +1958,74 @@ mod tests {
         assert_eq!(name_to_vk("]"), Some(0xDD));
         assert_eq!(name_to_vk("None"), Some(0));
         assert_eq!(name_to_vk("0x7B"), Some(0x7B));
+        assert_eq!(name_to_vk("Mouse4"), Some(VK_XBUTTON1));
+        assert_eq!(name_to_vk("Mouse5"), Some(VK_XBUTTON2));
+        assert_eq!(name_to_vk("MMB"), Some(VK_MBUTTON));
+        assert_eq!(name_to_vk("RMB"), Some(VK_RBUTTON));
+        assert_eq!(name_to_vk("WheelUp"), Some(VK_WHEEL_UP));
+        assert_eq!(name_to_vk("WheelDown"), Some(VK_WHEEL_DOWN));
         assert_eq!(KeyPair::parse_ini("Backspace, F10"), Some(KeyPair::dual(0x08, 0x79)));
+        assert_eq!(KeyPair::parse_ini("Alt+E"), Some(KeyPair::combo(VK_MENU, b'E' as i32)));
+        assert_eq!(KeyPair::parse_ini("Ctrl+Mouse4"), Some(KeyPair::combo(VK_CONTROL, VK_XBUTTON1)));
+        assert_eq!(KeyPair::parse_ini("Shift+WheelUp"), Some(KeyPair::combo(VK_SHIFT, VK_WHEEL_UP)));
+        assert_eq!(KeyPair::parse_ini("Alt++"), Some(KeyPair::combo(VK_MENU, 0xBB)));
+        assert_eq!(KeyPair::parse_ini("+"), Some(KeyPair::single(0xBB)));
         assert_eq!(KeyPair::parse_ini("None"), Some(KeyPair::NONE));
+    }
+
+    #[test]
+    fn kbm_icon_map_parses_vodka_bindings_and_maps_crib_chords() {
+        let sample = r#"
+            # VODKA bindings.ini
+            RT = Mouse1
+            LT = Mouse2
+            A = Shift, Enter
+            B = R, Backspace
+            X = Space, X
+            Y = F
+            LB = Tab
+            RB = Q, Mouse5
+            LS = Ctrl
+            RS = C, Mouse3
+            Menu = Esc
+            View = V
+            DpadUp = Up
+            DpadDown = Down
+            DpadLeft = Left
+            DpadRight = E, Right
+        "#;
+        let map = KbmIconMap::parse_bindings_ini(sample);
+        // Default Game Prompt -> PadBind::NONE
+        assert_eq!(map.chord_to_icon_pad(KeyPair::NONE), Some(PadBind::NONE));
+        // Native keycaps map 1:1 to their exact icon-movie PadControl slot
+        assert_eq!(
+            map.chord_to_icon_pad(KeyPair::combo(VK_CONTROL, b'E' as i32)),
+            Some(PadBind::combo(gamepad::BTN_LTHUMB, gamepad::BTN_DPAD_RIGHT))
+        );
+        assert_eq!(
+            map.chord_to_icon_pad(KeyPair::combo(VK_CONTROL, b'R' as i32)),
+            Some(PadBind::combo(gamepad::BTN_LTHUMB, gamepad::BTN_B))
+        );
+        assert_eq!(
+            map.chord_to_icon_pad(KeyPair::single(b'F' as i32)),
+            Some(PadBind::single(gamepad::BTN_Y))
+        );
+        // Second alias (`Backspace` on B, `Mouse5` on RB) is NOT what VODKA draws -> rejected!
+        assert_eq!(map.chord_to_icon_pad(KeyPair::single(0x08)), None);
+        assert_eq!(map.chord_to_icon_pad(KeyPair::single(VK_XBUTTON2)), None);
+        // Unmapped keys like Alt+E / Alt+G have no keycap sprite -> rejected!
+        assert_eq!(map.chord_to_icon_pad(KeyPair::combo(VK_MENU, b'E' as i32)), None);
+        assert_eq!(map.chord_to_icon_pad(KeyPair::combo(VK_MENU, b'G' as i32)), None);
+
+        // Every Pause Menu curated SpendTime / SendHome choice must have a valid native keycap!
+        for action in [Action::SpendTime, Action::SendHome] {
+            for &kp in choice_options_for(action) {
+                assert!(
+                    map.chord_to_icon_pad(kp).is_some(),
+                    "{action:?} Pause Menu option '{}' missing native keycap in VODKA bindings.ini",
+                    kp.format_ini()
+                );
+            }
+        }
     }
 }

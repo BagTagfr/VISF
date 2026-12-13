@@ -159,6 +159,19 @@ impl PadState {
         self.connected && self.prev_mask != 0
     }
 
+    /// True if any controller button, trigger, or thumbstick (past deadzone) is actively driven.
+    #[inline]
+    pub fn any_input_active(&self) -> bool {
+        self.connected
+            && (self.cur_mask != 0
+                || self.cur.thumb_lx.unsigned_abs() > 7500
+                || self.cur.thumb_ly.unsigned_abs() > 7500
+                || self.cur.thumb_rx.unsigned_abs() > 7500
+                || self.cur.thumb_ry.unsigned_abs() > 7500
+                || self.cur.left_trigger > 30
+                || self.cur.right_trigger > 30)
+    }
+
     /// True on the frame `btn` transitions up -> down with neither `LB` nor `RB` held.
     #[inline]
     pub fn pressed(&self, btn: u32) -> bool {

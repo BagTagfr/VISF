@@ -795,9 +795,18 @@ pub extern "win64" fn hook_control_update() {
     if crate::is_scene_active() {
         unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::FullScene) };
     } else if crate::bootycall::crib_prompts_visible() {
-        let mod_mask = crate::keybinds::current().crib_used_pad_modifiers();
-        if mod_mask != 0 {
-            unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::CribModifiers(mod_mask)) };
+        let kb = crate::keybinds::current();
+        let (pad_mask, kb_mods) = if crate::is_kbm_input_active() {
+            (0, kb.crib_used_kb_modifiers())
+        } else {
+            (kb.crib_used_pad_modifiers(), crate::keybinds::KbModSet::EMPTY)
+        };
+        if pad_mask != 0 || !kb_mods.is_empty() {
+            unsafe {
+                crate::rva::lock_gameplay_controls_for_frame(
+                    crate::rva::ControlLockMode::CribModifiers { pad_mask, kb_mods },
+                );
+            }
         }
     }
     let orig_addr = ORIG_CONTROL_UPDATE.load(Ordering::Acquire);

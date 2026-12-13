@@ -1312,21 +1312,22 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             CRIB_PROMPTS_VISIBLE.store(show_prompts, Ordering::Release);
             if show_prompts {
                 let kb = crate::keybinds::current();
-                let spend_k = kb.get(crate::keybinds::Action::SpendTime);
-                let spend_p = kb.get_pad(crate::keybinds::PadAction::SpendTime);
-                let dismiss_k = kb.get(crate::keybinds::Action::SendHome);
-                let dismiss_p = kb.get_pad(crate::keybinds::PadAction::SendHome);
-                let p_lbl = if spend_k == crate::keybinds::KeyPair::NONE {
-                    format!("Spend Time With {}", spec.display_name)
+                let (primary_bind, secondary_bind) = if crate::is_kbm_input_active() {
+                    (
+                        crate::keybinds::crib_kb_to_icon_pad(kb.get(crate::keybinds::Action::SpendTime))
+                            .unwrap_or(crate::keybinds::PadBind::NONE),
+                        crate::keybinds::crib_kb_to_icon_pad(kb.get(crate::keybinds::Action::SendHome))
+                            .unwrap_or(crate::keybinds::PadBind::NONE),
+                    )
                 } else {
-                    format!("Spend Time With {} [{}]", spec.display_name, spend_k.format_ini())
+                    (
+                        kb.get_pad(crate::keybinds::PadAction::SpendTime),
+                        kb.get_pad(crate::keybinds::PadAction::SendHome),
+                    )
                 };
-                let s_lbl = if dismiss_k == crate::keybinds::KeyPair::NONE {
-                    format!("Send {} Home", spec.display_name)
-                } else {
-                    format!("Send {} Home [{}]", spec.display_name, dismiss_k.format_ini())
-                };
-                crate::prompt::set_prompts_with_binds(Some(&p_lbl), spend_p, Some(&s_lbl), dismiss_p);
+                let p_lbl = format!("Spend Time With {}", spec.display_name);
+                let s_lbl = format!("Send {} Home", spec.display_name);
+                crate::prompt::set_prompts_with_binds(Some(&p_lbl), primary_bind, Some(&s_lbl), secondary_bind);
             } else if !crate::fappages::wants_book_prompt() {
                 crate::prompt::hide_all();
             }
