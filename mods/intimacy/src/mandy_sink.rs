@@ -786,6 +786,27 @@ pub extern "system" fn hook_anim_scene_mgr_update() {
     }
 }
 
+pub static ORIG_CONTROL_UPDATE: AtomicUsize = AtomicUsize::new(0);
+
+/// Detour of `CControlMgr::UpdateIdleCheck()` (`0x14085EA30`, called immediately after
+/// `CControl::Update()` + VODKA/LARP `native_actions` finish, BEFORE Weapon Wheel, Cellphone,
+/// HUD, Camera, Movement, or `scrThread` read any control input).
+pub extern "win64" fn hook_control_update() {
+    if crate::is_scene_active() {
+        unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::FullScene) };
+    } else if crate::bootycall::crib_prompts_visible() {
+        let mod_mask = crate::keybinds::current().crib_used_pad_modifiers();
+        if mod_mask != 0 {
+            unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::CribModifiers(mod_mask)) };
+        }
+    }
+    let orig_addr = ORIG_CONTROL_UPDATE.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn() = unsafe { std::mem::transmute(orig_addr) };
+        orig();
+    }
+}
+
 /// Detour of `rage::scrThread::UpdateAll(u32 arg)` (`0x143DEC110`, verified self-contained at
 /// `0x1429ED097` & `0x140CDD0F0..0x140CDD23B`).
 /// While `MISSION_PAUSED` is true (Pipework cigar-box modal open OR Pipework sex scene running),

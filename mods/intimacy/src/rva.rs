@@ -1065,6 +1065,15 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("RefreshHudAllCash", RVA_HUD_REFRESH_ALL_CASH, ENTRY_HUD_REFRESH_ALL_CASH),
         ("HudSyncCash", RVA_HUD_SYNC_CASH, ENTRY_HUD_SYNC_CASH),
         ("CInventory::RemoveItemAutoResolve", RVA_INV_REMOVE_ITEM_AUTO, ENTRY_INV_REMOVE_ITEM_AUTO),
+        ("CControlMgr::GetMainControl", RVA_GET_MAIN_CONTROL, ENTRY_GET_MAIN_CONTROL),
+        // Note: `RVA_CTRL_MUTEX_LOCK` (`0x0000_4B40`) and `RVA_CTRL_MUTEX_UNLOCK` (`0x04D9_DAB0`)
+        // are detoured by `undress-wardrobe`, and `0x0223_2FF0` (`CControl::Update`) is hooked by
+        // VODKA/LARP's `native_actions`. We hook `0x0085_EA30` (post-control tick) independently.
+        ("CControlInputMap::DisableAll", RVA_CTRL_DISABLE_ALL, ENTRY_CTRL_DISABLE_ALL),
+        ("CControlInputMap::EnableInput", RVA_CTRL_ENABLE_INPUT, ENTRY_CTRL_ENABLE_INPUT),
+        ("CControlInputMap::GetEntry", RVA_CTRL_GET_ENTRY, ENTRY_CTRL_GET_ENTRY),
+        ("CControlInputMap::DisableInputInner", RVA_CTRL_DISABLE_INNER, ENTRY_CTRL_DISABLE_INNER),
+        ("CControlInputMap::HashToInput", RVA_CTRL_HASH_TO_INPUT, ENTRY_CTRL_HASH_TO_INPUT),
     ];
     for &(name, rva, expected) in table {
         if !check_bytes(b + rva, expected) {
@@ -3173,4 +3182,179 @@ pub unsafe fn remove_player_cash_locked(amount_usd: u32) -> Option<CashDeductRes
         deducted_usd: deduct,
         op_id: out_op_id,
     })
+}
+
+// ============================================================================
+// Native Per-Frame Gameplay Control Lock (`CControl::Update` -> `CControlInputMap::DisableAll`)
+// Verified directly from `CControl::Update` (`0x142232FF0`), `CControl::DisableAllInputs`
+// (`0x142233910`), `CControlInputMap::DisableAll` (`0x140008E10`), and `EnableInput` (`0x141ACAC90`).
+// ============================================================================
+
+/// `CControlMgr::UpdateIdleCheck()` (`0x14085EA30`, called at `0x14085E819` right after
+/// `CControl::Update()` `0x142232FF0` and VODKA/LARP's `native_actions` hook finish — BEFORE
+/// Weapon Wheel, Cellphone, HUD, Camera, Movement, or `scrThread` read any input!).
+pub const RVA_CONTROL_UPDATE: usize = 0x0085_EA30;
+pub const ENTRY_CONTROL_UPDATE: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38];
+
+/// `g_Control.m_InputMap` (`0x14AB778D0 + 0x2C0 = 0x14AB77B90`, verified at `0x1422330EC`).
+const RVA_G_CONTROL_INPUT_MAP: usize = 0x0AB7_7B90;
+
+const RVA_GET_MAIN_CONTROL: usize = 0x00A3_35D0;
+const ENTRY_GET_MAIN_CONTROL: &[u8] = &[0x85, 0xC9, 0x75, 0x07, 0x31, 0xC9, 0xE9, 0x15, 0x00, 0x00];
+
+const RVA_CTRL_DISABLE_ALL: usize = 0x0000_8E10;
+const ENTRY_CTRL_DISABLE_ALL: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
+
+const RVA_CTRL_ENABLE_INPUT: usize = 0x01AC_AC90;
+const ENTRY_CTRL_ENABLE_INPUT: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x71, 0x08];
+
+const RVA_CTRL_MUTEX_LOCK: usize = 0x0000_4B40;
+const RVA_CTRL_MUTEX_UNLOCK: usize = 0x04D9_DAB0;
+
+const RVA_CTRL_GET_ENTRY: usize = 0x0501_BDD0;
+const ENTRY_CTRL_GET_ENTRY: &[u8] = &[0x66, 0x45, 0x85, 0xC0, 0x48, 0x89, 0xC8, 0x0F, 0x95, 0xC1];
+
+const RVA_CTRL_DISABLE_INNER: usize = 0x0198_C900;
+const ENTRY_CTRL_DISABLE_INNER: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCE];
+
+const RVA_CTRL_HASH_TO_INPUT: usize = 0x00B1_B050;
+const ENTRY_CTRL_HASH_TO_INPUT: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48];
+
+const RVA_TIMER_PAUSE_COUNTS: usize = 0x0744_62F0;
+
+/// Rockstar's full control-disable reason bitmask (`0x46 | 1`, verified at `0x1408788CB` & `0x142233121`).
+const CTRL_DISABLE_ALL_REASON: u32 = 0x47;
+
+/// True when GTA 6's `fwTimer` has any active pause request (Pause Menu, Map, Mod Settings, etc.).
+/// Verified directly in `fwTimer::Update` (`0x1422264FB` / `0x142226571`).
+pub fn is_game_paused() -> bool {
+    let b = base();
+    b != 0 && unsafe { rd::<u64>(b + RVA_TIMER_PAUSE_COUNTS) }.unwrap_or(0) != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlLockMode {
+    /// Active VISF scene: lock ALL 600+ inputs in `g_Control` via `CControlInputMap::DisableAll`
+    /// (`0x140008E10`), then immediately re-enable ONLY `INPUT_FRONTEND_PAUSE` (+ alternate) so
+    /// Start/Esc always opens Pause Menu. Automatically yields when `is_game_paused()`.
+    FullScene,
+    /// Standing near Mandy/escort with combo crib prompts: suppress ONLY the conflicting gameplay
+    /// inputs for each active modifier bit in the bitmask (`disable_related = 0` so `CUiPrompt` and
+    /// XInput combos still read cleanly; `0` = no suppression for singular binds).
+    CribModifiers(u32),
+}
+
+static LOGGED_SCENE_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// Disables GTA 6 gameplay controls on `g_Control` (`0x14AB778D0`) right at the end of
+/// `CControl::Update` (`0x142232FF0`) — BEFORE Weapon Wheel, Cellphone, HUD, Camera, Movement,
+/// or `scrThread` read any input for the current frame. Bypasses `Classic Mode`'s combat-unlock
+/// hooks on `0x144BED290`/`0x14198C8A0`/`0x140E77590` cleanly and yields whenever Pause Menu is open.
+pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
+    if is_game_paused() {
+        return;
+    }
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let map = b + RVA_G_CONTROL_INPUT_MAP;
+    let hash_to_input: unsafe extern "win64" fn(usize, *mut [u8; 4], u32) =
+        unsafe { std::mem::transmute(b + RVA_CTRL_HASH_TO_INPUT) };
+
+    if mode == ControlLockMode::FullScene {
+        let num_inputs = unsafe { rd::<u32>(map + 0x44) }.unwrap_or(0);
+        let disable_all: unsafe extern "win64" fn(usize, *const u32) =
+            unsafe { std::mem::transmute(b + RVA_CTRL_DISABLE_ALL) };
+        let enable_input: unsafe extern "win64" fn(usize, *const [u8; 4]) =
+            unsafe { std::mem::transmute(b + RVA_CTRL_ENABLE_INPUT) };
+
+        let reason: u32 = CTRL_DISABLE_ALL_REASON;
+        unsafe { disable_all(map, &reason) };
+
+        // Keep Pause Menu (Start / Esc) unlocked even while all gameplay/HUD/phone/wheel inputs are locked.
+        let mut pause_enabled = 0usize;
+        for name in ["INPUT_FRONTEND_PAUSE", "INPUT_FRONTEND_PAUSE_ALTERNATE"] {
+            let mut out = [0u8; 4];
+            unsafe { hash_to_input(map, &mut out, crate::math::joaat32(name)) };
+            let id = u16::from_le_bytes([out[0], out[1]]);
+            if id != 0 && out[2] != 0 {
+                out[3] = 0;
+                unsafe { enable_input(map, &out) };
+                pause_enabled += 1;
+            }
+        }
+
+        if !LOGGED_SCENE_LOCK.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                "intimacy: CControlInputMap::DisableAll locked all {num_inputs} inputs on g_Control (re-enabled {pause_enabled} Pause Menu inputs)"
+            );
+        }
+        return;
+    }
+
+    let ControlLockMode::CribModifiers(mod_mask) = mode else { return };
+    if mod_mask == 0 {
+        return;
+    }
+
+    // Resolve all target inputs BEFORE locking `map + 0x08` (`hash_to_input` takes the mutex internally!).
+    const MOD_SUPPRESSIONS: &[(u32, &str)] = &[
+        (crate::gamepad::BTN_LB, "INPUT_OPEN_WHEEL_MENU"),
+        (crate::gamepad::BTN_RB, "INPUT_COVER"),
+        (crate::gamepad::BTN_LT, "INPUT_AIM"),
+        (crate::gamepad::BTN_RT, "INPUT_ATTACK"),
+        (crate::gamepad::BTN_RT, "INPUT_MELEE_ATTACK_LIGHT"),
+        (crate::gamepad::BTN_LTHUMB, "INPUT_DUCK"),
+        (crate::gamepad::BTN_RTHUMB, "INPUT_LOOK_BEHIND"),
+        (crate::gamepad::BTN_DPAD_UP, "INPUT_PHONE"),
+        (crate::gamepad::BTN_BACK, "INPUT_NEXT_CAMERA"),
+    ];
+    let mut resolved = [(0u16, 0u8); 12];
+    let mut resolved_len = 0usize;
+    for &(btn_bit, target_name) in MOD_SUPPRESSIONS {
+        if (mod_mask & btn_bit) == 0 || resolved_len >= resolved.len() {
+            continue;
+        }
+        let mut out = [0u8; 4];
+        unsafe { hash_to_input(map, &mut out, crate::math::joaat32(target_name)) };
+        let id = u16::from_le_bytes([out[0], out[1]]);
+        let flag = out[2];
+        if id != 0 && flag != 0 {
+            resolved[resolved_len] = (id, flag);
+            resolved_len += 1;
+        }
+    }
+    if resolved_len == 0 {
+        return;
+    }
+
+    // Crib single-input suppression (`disable_related = 0` so combos still read cleanly).
+    let Some(entries_table) = (unsafe { rd::<usize>(map + 0x48) }) else { return };
+    if !is_valid_ptr(entries_table) {
+        return;
+    }
+    let active_slot = unsafe { rd::<u8>(map + 0x2785) }.unwrap_or(0);
+
+    let lock_fn: unsafe extern "win64" fn(usize) =
+        unsafe { std::mem::transmute(b + RVA_CTRL_MUTEX_LOCK) };
+    let unlock_fn: unsafe extern "win64" fn(usize) =
+        unsafe { std::mem::transmute(b + RVA_CTRL_MUTEX_UNLOCK) };
+    let get_entry: unsafe extern "win64" fn(usize, u8, u16, u8) -> usize =
+        unsafe { std::mem::transmute(b + RVA_CTRL_GET_ENTRY) };
+    let disable_inner: unsafe extern "win64" fn(usize, usize, *const u32, u8) =
+        unsafe { std::mem::transmute(b + RVA_CTRL_DISABLE_INNER) };
+
+    let mutex = map + 0x08;
+    let reason: u32 = CTRL_DISABLE_ALL_REASON;
+    unsafe {
+        lock_fn(mutex);
+        for &(id, flag) in &resolved[..resolved_len] {
+            let entry = get_entry(entries_table, active_slot, id, flag);
+            if is_valid_ptr(entry) {
+                disable_inner(map, entry, &reason, 0);
+            }
+        }
+        unlock_fn(mutex);
+    }
 }

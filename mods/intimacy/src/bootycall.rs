@@ -468,9 +468,10 @@ pub fn request_abort() {
 }
 
 /// Frame-tick entry (called from `lib.rs::tick_frame`).
-/// Consumes `phone::take_invite_accepted()` and handles keyboard/controller activation of the
-/// native bottom-right crib `CUiPrompt`s (`primary` = `E`/Controller `Y`, `secondary` = `G`/Controller `X`).
-pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
+/// Consumes `phone::take_companion_invite_accepted()` and handles keyboard/controller activation of
+/// the native bottom-right crib `CUiPrompt`s (`primary` = Spend Time, `secondary` = Send Home) plus
+/// optional anytime `dismiss_hotkey` (for both Mandy and booked Fappages escorts).
+pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool, dismiss_hotkey: bool) {
     if !crate::is_enabled() || !crate::phone::is_bootycall_enabled() {
         if HAS_SCRIPT_WORK.load(Ordering::Acquire) {
             request_abort();
@@ -483,12 +484,11 @@ pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
         request_start_companion(spec);
     }
 
-    // 2. Handle native bottom-right crib prompts (`[Y / E]` Spend Time, `[X / G]` Send Home)
-    if CRIB_PROMPTS_VISIBLE.load(Ordering::Acquire)
-        && !crate::is_scene_active()
+    // 2. Handle native bottom-right crib prompts (or custom spend_time / send_home hotkeys)
+    let ui_free = !crate::is_scene_active()
         && !crate::native_ui::is_modal_open()
-        && !crate::rva::is_cellphone_active()
-    {
+        && !crate::rva::is_cellphone_active();
+    if ui_free && CRIB_PROMPTS_VISIBLE.load(Ordering::Acquire) {
         if primary_pressed {
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
             let (name, is_mandy) = STATE
@@ -504,6 +504,18 @@ pub fn tick_frame(primary_pressed: bool, secondary_pressed: bool) {
                 HAS_SCRIPT_WORK.store(true, Ordering::Release);
                 tracing::info!(
                     "intimacy/bootycall: player selected 'Send {} Home'",
+                    st.active_spec.display_name
+                );
+            }
+        }
+    } else if ui_free && dismiss_hotkey && ACTIVE_MANDY_PED.load(Ordering::Acquire) != 0 {
+        if let Ok(mut st) = STATE.lock() {
+            if matches!(st.phase, Phase::Following { .. } | Phase::PickupWait { .. }) {
+                CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
+                st.pending_dismiss = true;
+                HAS_SCRIPT_WORK.store(true, Ordering::Release);
+                tracing::info!(
+                    "intimacy/bootycall: player pressed custom dismiss hotkey -> 'Send {} Home'",
                     st.active_spec.display_name
                 );
             }
@@ -1299,9 +1311,22 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             );
             CRIB_PROMPTS_VISIBLE.store(show_prompts, Ordering::Release);
             if show_prompts {
-                let p_lbl = format!("Spend Time With {}", spec.display_name);
-                let s_lbl = format!("Send {} Home", spec.display_name);
-                crate::prompt::set_prompts(Some(&p_lbl), Some(&s_lbl));
+                let kb = crate::keybinds::current();
+                let spend_k = kb.get(crate::keybinds::Action::SpendTime);
+                let spend_p = kb.get_pad(crate::keybinds::PadAction::SpendTime);
+                let dismiss_k = kb.get(crate::keybinds::Action::SendHome);
+                let dismiss_p = kb.get_pad(crate::keybinds::PadAction::SendHome);
+                let p_lbl = if spend_k == crate::keybinds::KeyPair::NONE {
+                    format!("Spend Time With {}", spec.display_name)
+                } else {
+                    format!("Spend Time With {} [{}]", spec.display_name, spend_k.format_ini())
+                };
+                let s_lbl = if dismiss_k == crate::keybinds::KeyPair::NONE {
+                    format!("Send {} Home", spec.display_name)
+                } else {
+                    format!("Send {} Home [{}]", spec.display_name, dismiss_k.format_ini())
+                };
+                crate::prompt::set_prompts_with_binds(Some(&p_lbl), spend_p, Some(&s_lbl), dismiss_p);
             } else if !crate::fappages::wants_book_prompt() {
                 crate::prompt::hide_all();
             }
