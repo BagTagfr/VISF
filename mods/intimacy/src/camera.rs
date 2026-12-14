@@ -4,6 +4,7 @@
 //! and its call site at `0x00C6_CB20`). When no scene is active or camera mode is `Game`,
 //! this hook passes straight through untouched.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use crate::math::{Vec3, joaat32, pack_world_pos};
@@ -44,14 +45,41 @@ impl CamMode {
         Self::from_u8(((self as u8) + 1) % 5)
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Game => "Game Camera",
-            Self::Orbit => "Scene Free Orbit",
-            Self::Actor0Pov => "Jason POV",
-            Self::Actor1Pov => "Mandy POV",
-            Self::CinematicSide => "Cinematic Close-Up",
+            Self::Game => "Game Camera".to_string(),
+            Self::Orbit => "Scene Free Orbit".to_string(),
+            Self::Actor0Pov => {
+                POV_LABELS
+                    .lock()
+                    .ok()
+                    .filter(|l| !l.0.is_empty())
+                    .map(|l| l.0.clone())
+                    .unwrap_or_else(|| "Jason POV".to_string())
+            }
+            Self::Actor1Pov => {
+                POV_LABELS
+                    .lock()
+                    .ok()
+                    .filter(|l| !l.1.is_empty())
+                    .map(|l| l.1.clone())
+                    .unwrap_or_else(|| "Mandy POV".to_string())
+            }
+            Self::CinematicSide => "Cinematic Close-Up".to_string(),
         }
+    }
+}
+
+static POV_LABELS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+/// Sets the dynamic POV camera labels shown when cycling camera modes (e.g. `"Jason POV"` / `"Mandy POV"`
+/// or `"Raul POV"` / `"Lucia POV"`).
+pub fn set_pov_labels(actor0_pov: &str, actor1_pov: &str) {
+    if let Ok(mut l) = POV_LABELS.lock() {
+        l.0.clear();
+        l.0.push_str(actor0_pov);
+        l.1.clear();
+        l.1.push_str(actor1_pov);
     }
 }
 

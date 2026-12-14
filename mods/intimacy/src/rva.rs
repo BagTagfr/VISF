@@ -570,6 +570,25 @@ pub const WORLD_PROBE_FLAGS_MAP: u64 = 0x0004;
 pub const WORLD_PROBE_FLAGS_MAP_AND_PROPS: u64 = 0x2084;
 pub const WORLD_PROBE_TYPE_FLAGS: u64 = 0x0040_0000;
 
+/// Verified `CInteriorProxy` & `CDoorSystemData` globals and helpers (`game_scarlett_master.exe` 1.0.2.1):
+/// - `RVA_INTERIOR_PROXY_POOL` (`0x09E5_76C8`): `fwPool<CInteriorProxy>` (`+0x00` arch_key, `+0x30` bboxMin, `+0x40` bboxMax)
+/// - `RVA_DOOR_SYSTEM_POOL` (`0x07C2_2DF0`): `fwPool<CDoorSystemData>` (`+0x2C` entity_id, `+0x34` flags)
+/// - `GetInteriorAtCoords` (`0x0196_E550`) & `GetDoorEntity` (`0x054A_A3E0`).
+pub const RVA_INTERIOR_PROXY_POOL: usize = 0x09E5_76C8;
+pub const RVA_DOOR_SYSTEM_POOL: usize = 0x07C2_2DF0;
+pub const RVA_GET_INTERIOR_AT_COORDS: usize = 0x0196_E550;
+pub const ENTRY_GET_INTERIOR_AT_COORDS: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x28, 0x01, 0x48, 0x8D];
+pub const RVA_GET_DOOR_ENTITY: usize = 0x054A_A3E0;
+pub const ENTRY_GET_DOOR_ENTITY: &[u8] =
+    &[0x81, 0xF9, 0xFF, 0xFF, 0x01, 0x00, 0x74, 0x4D, 0x48, 0x8B];
+const PROXY_ARCH_KEY_OFF: usize = 0x00;
+const PROXY_BBOX_MIN_OFF: usize = 0x30;
+const PROXY_BBOX_MAX_OFF: usize = 0x40;
+const DOOR_ENTITY_ID_OFF: usize = 0x2C;
+const DOOR_FLAGS_OFF: usize = 0x34;
+const DOOR_LOCK_MASK: u32 = 0x01B8_0441;
+
 /// `CEntity::SetIsVisibleForModule(ent, module_bit, visible, update_attached)` (`0x140B19CC0`,
 /// verified against 1.0.2.1). Clears/sets `1 << module_bit` in the entity's 32-bit visibility
 /// extension, updates `[ent + 0x34]` bit 0 (`IS_VISIBLE`), immediately updates `CObject` drawables
@@ -725,6 +744,39 @@ pub const ENTRY_IS_PED_IN_GROUP_OF: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83
 pub const RVA_REMOVE_PED_FROM_GROUP: usize = 0x04BE_5690;
 pub const ENTRY_REMOVE_PED_FROM_GROUP: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B];
 
+/// Verified native GTA 6 companion relationship & non-temporary event blocking RVAs (1.0.2.1):
+/// - `REL_PLAYER_ALLY_HASH = 0xA448_EF1C` (`joaat("REL_PLAYER_ALLY")`, `.rdata 0x1465B0328`):
+///   used by GTA 6's own `CPedGroup` companion recruitment (`0x1439A702C..0x1439A704E`) and
+///   friendly-target checks (`0x1427FC97A`).
+/// - `RVA_SET_PED_REL_GROUP_HASH` (`0x141742AA0`): `fn(ped: CPed*, hash: *const u32, set_default: u8)` —
+///   resolves `CRelationshipGroup*` (`0x140113960`), sets both current (`+0x50`) and default (`+0x40`)
+///   relationship groups via `0x1420861B0`, and updates the relationship registry (`0x143C60840`).
+/// - `RVA_GET_REL_GROUP` (`0x144FC0450`): `fn(ped: CPed*) -> *const CRelationshipGroup` (`+0x10 = u32 hash`).
+/// - `RVA_SET_PED_CONFIG_FLAG` (`0x141267370`): `fn(ped: CPed*, flag: u32, enable: u8)` — used with
+///   `PED_CONFIG_FLAG_PLAYER_ALLY_COMPANION = 222` (`orb $0x40, [flags+0x2B]` at `0x1439A704E`).
+/// - `RVA_GET_PED_INTEL_EVENTS` (`0x144D9F7C0`) + `RVA_CLEAR_PED_NON_TEMP_EVENTS` (`0x1409C4A90`) +
+///   `RVA_GET_PED_EVENT_BLOCKING_COMP` (`0x144EDA820`) + `RVA_SET_PED_EVENT_BLOCKING` (`0x140439150`):
+///   verified directly from `PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS` (`0x144BDFF80`, hash `0x1F04AC9828A5330A`).
+///   Calling slot `source = 1` with `duration_sec = -1.0` sets infinite expiry (`0xFFFF_FFFF`) into
+///   `[comp + 0x78]` and `[comp + 0xC8]` with zero script-thread lifetime dependency, stopping ambient
+///   flee/panic/911-phone witness reactions while preserving `CPedGroup` follow & vehicle-boarding AI.
+pub const REL_PLAYER_ALLY_HASH: u32 = 0xA448_EF1C;
+pub const PED_CONFIG_FLAG_PLAYER_ALLY_COMPANION: u32 = 222;
+pub const RVA_SET_PED_REL_GROUP_HASH: usize = 0x0174_2AA0;
+pub const ENTRY_SET_PED_REL_GROUP_HASH: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48];
+pub const RVA_GET_REL_GROUP: usize = 0x04FC_0450;
+pub const ENTRY_GET_REL_GROUP: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+pub const RVA_SET_PED_CONFIG_FLAG: usize = 0x0126_7370;
+pub const ENTRY_SET_PED_CONFIG_FLAG: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28];
+pub const RVA_GET_PED_INTEL_EVENTS: usize = 0x04D9_F7C0;
+pub const ENTRY_GET_PED_INTEL_EVENTS: &[u8] = &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D];
+pub const RVA_CLEAR_PED_NON_TEMP_EVENTS: usize = 0x009C_4A90;
+pub const ENTRY_CLEAR_PED_NON_TEMP_EVENTS: &[u8] = &[0x45, 0x89, 0xC1, 0x41, 0x89, 0xD0, 0x31, 0xD2];
+pub const RVA_GET_PED_EVENT_BLOCKING_COMP: usize = 0x04ED_A820;
+pub const ENTRY_GET_PED_EVENT_BLOCKING_COMP: &[u8] = &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D];
+pub const RVA_SET_PED_EVENT_BLOCKING: usize = 0x0043_9150;
+pub const ENTRY_SET_PED_EVENT_BLOCKING: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57];
+
 /// Verified native GTA 6 `TASK_*` script-thread implementations (called under `RVA_NATIVES_LOCK`):
 /// - `TASK_FOLLOW_NAV_MESH_TO_COORD` (`0x1444E80A0`, wrapper `0x1444C5780`, hash `0xB18F2271E4EB8ABE`, `tid=0x41`):
 ///   full RAGE navmesh pathfinder (`CTaskComplexControlMovement` `0x108` + `0x1434F0A30`, `m_fWarpTimer = timeout * 0.001`,
@@ -866,6 +918,16 @@ pub const ALL_TONES_NUDE_MODEL_KEY: u64 = 0x0C33_6006_DF26_28F4;
 /// Vicki-tone nude pack (`packs.rpf@42a1010`, `joaat=0x0fa8550e`): defines Vicki's exact tanned
 /// `FEM_GENITALS` (`0x0d0f4c0d`, live-verified in `wardrobe-genitals`).
 pub const VICKI_GENITALS_MODEL_KEY: u64 = 0x701B_45EC_E9EE_F895;
+/// Named `mr1` male genital source packs verified against `packs.rpf` (`SLOT_MALE_GENITALS = 0x2A7A_13A4`,
+/// shared template `0xDC0F_0754` -> `bodygenitalsgen_mr1_000_regular_ws00_full`):
+/// - Caucasian / Light-Tan (`0xF0B4_20A0`, `Base`): `cs_naked_john` (`@3947010`)
+/// - Deep Brown / Black (`0x557E_EA34`, `Base`): `cs_boobie_ike` (`@3231010`)
+/// - Olive / Latino / Middle Eastern (`0x1D30_F999`, `Base`): `cs_omar_dawoud` (`@39b3010`)
+/// - Fair / Pale / Asian (`0x0E67_5C06`, `Base`): `cs_bert` (`@31e0010`)
+pub const MALE_GEN_CAU_MODEL_KEY: u64 = 0x2A48_446C_69F9_D5FA;
+pub const MALE_GEN_BLK_MODEL_KEY: u64 = 0x1AC3_3233_2A7E_7C3F;
+pub const MALE_GEN_TAN_MODEL_KEY: u64 = 0x8137_9303_F4EC_ADD1;
+pub const MALE_GEN_FAIR_MODEL_KEY: u64 = 0x2B7C_732F_AAC1_D224;
 /// Where a model record keeps the hash its outfits are filed under (`swap/wears.rs`).
 const RECORD_WARDROBE_OFF: usize = 0x21C;
 
@@ -983,6 +1045,8 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("WorldProbe::SetStartAndEnd", RVA_WORLD_PROBE_SET_SE, ENTRY_WORLD_PROBE_SET_SE),
         ("WorldProbe::SetResults", RVA_WORLD_PROBE_SET_RES, ENTRY_WORLD_PROBE_SET_RES),
         ("WorldProbe::SubmitSync", RVA_WORLD_PROBE_SUBMIT, ENTRY_WORLD_PROBE_SUBMIT),
+        ("GetInteriorAtCoords", RVA_GET_INTERIOR_AT_COORDS, ENTRY_GET_INTERIOR_AT_COORDS),
+        ("GetDoorEntity", RVA_GET_DOOR_ENTITY, ENTRY_GET_DOOR_ENTITY),
         ("SetEntityVisibleForModule", RVA_SET_ENTITY_VISIBLE_MODULE, ENTRY_SET_ENTITY_VISIBLE_MODULE),
         ("SetEntityCoords", RVA_SET_ENTITY_COORDS, ENTRY_SET_ENTITY_COORDS),
         ("ClearPedTasksImm", RVA_CLEAR_PED_TASKS_IMM, ENTRY_CLEAR_PED_TASKS_IMM),
@@ -1054,6 +1118,13 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("PED::SET_PED_NEVER_LEAVES_GROUP", RVA_SET_PED_NEVER_LEAVES_GROUP, ENTRY_SET_PED_NEVER_LEAVES_GROUP),
         ("PED::IS_PED_IN_GROUP_OF", RVA_IS_PED_IN_GROUP_OF, ENTRY_IS_PED_IN_GROUP_OF),
         ("PED::REMOVE_PED_FROM_GROUP", RVA_REMOVE_PED_FROM_GROUP, ENTRY_REMOVE_PED_FROM_GROUP),
+        ("PED::SET_PED_REL_GROUP_HASH", RVA_SET_PED_REL_GROUP_HASH, ENTRY_SET_PED_REL_GROUP_HASH),
+        ("PED::GET_REL_GROUP", RVA_GET_REL_GROUP, ENTRY_GET_REL_GROUP),
+        ("PED::SET_PED_CONFIG_FLAG", RVA_SET_PED_CONFIG_FLAG, ENTRY_SET_PED_CONFIG_FLAG),
+        ("GetPedIntelEvents", RVA_GET_PED_INTEL_EVENTS, ENTRY_GET_PED_INTEL_EVENTS),
+        ("ClearPedNonTempEvents", RVA_CLEAR_PED_NON_TEMP_EVENTS, ENTRY_CLEAR_PED_NON_TEMP_EVENTS),
+        ("GetPedEventBlockingComp", RVA_GET_PED_EVENT_BLOCKING_COMP, ENTRY_GET_PED_EVENT_BLOCKING_COMP),
+        ("SetPedEventBlocking", RVA_SET_PED_EVENT_BLOCKING, ENTRY_SET_PED_EVENT_BLOCKING),
         ("TASK_FOLLOW_NAV_MESH_TO_COORD", RVA_TASK_FOLLOW_NAV_MESH_TO_COORD, ENTRY_TASK_FOLLOW_NAV_MESH_TO_COORD),
         ("TASK_WANDER_STANDARD", RVA_TASK_WANDER_STANDARD, ENTRY_TASK_WANDER_STANDARD),
         ("GetPedIntelligence", RVA_GET_PED_INTELLIGENCE, ENTRY_GET_PED_INTELLIGENCE),
@@ -1150,10 +1221,35 @@ pub fn is_mandy_ped(ped: usize) -> bool {
     is_ped_model(ped, MANDY_MODEL_KEY)
 }
 
+/// Which playable protagonist is currently controlled by the local player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveProtagonist {
+    Jason,
+    Lucia,
+}
+
 /// Returns true if `ped` is `player_one` (Jason).
 pub fn is_jason_ped(ped: usize) -> bool {
     let Some(jason_rec) = lookup_model_record(JASON_MODEL_KEY) else { return false };
     unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(jason_rec) }
+}
+
+/// Returns true if `ped` is `player_zero` (Lucia).
+pub fn is_lucia_ped(ped: usize) -> bool {
+    let Some(lucia_rec) = lookup_model_record(LUCIA_MODEL_KEY) else { return false };
+    unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(lucia_rec) }
+}
+
+/// Identifies the active playable protagonist (`Jason` or `Lucia`), or `None` if neither is active.
+pub fn active_protagonist() -> Option<ActiveProtagonist> {
+    let ped = local_player_ped()?;
+    if is_jason_ped(ped) {
+        Some(ActiveProtagonist::Jason)
+    } else if is_lucia_ped(ped) {
+        Some(ActiveProtagonist::Lucia)
+    } else {
+        None
+    }
 }
 
 /// Resolves the model table index (`model_number`) for a live `CPed*` by matching its `CBaseModelInfo*`.
@@ -1327,6 +1423,70 @@ pub fn preload_mandy_nude_files(target_ped: usize, is_mandy: bool, genitals_item
         if need_vicki_genitals {
             stream_pack("Vicki-tan genitals (packs.rpf@42a1010)", VICKI_GENITALS_MODEL_KEY, 16, true);
         }
+    }
+}
+
+/// Streams the skin-tone-matched named `mr1` male nude pack (`cs_naked_john` / `cs_boobie_ike` /
+/// `cs_omar_dawoud` / `cs_bert`, all inheriting shared `0xDC0F_0754` `bodygenitalsgen_mr1_000`
+/// mesh + `MH_C_Penis*` bones + exact skin-tone diffuse textures) onto `target_ped` from the
+/// streaming-safe `RVA_EVERY_FRAME_STREAM` tick (`0x140C4CE10`).
+///
+/// Uses `flags = 0x22` (matching `CPedFactory::CreatePedDirect`) on the first 8 looks (covering
+/// `cs_boobie_ike`'s look #3 holding `0x557E_EA34`, plus John/Omar/Bert nude looks) so GTA 6
+/// keeps the skin-tone diffuse resident in VRAM instead of evicting it to flat white mid-scene,
+/// and intentionally does NOT stream Jason's Caucasian looks onto non-Jason male NPCs.
+pub fn preload_male_nude_files(target_ped: usize, genitals_item: u32) {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(target_num) = ped_model_number(target_ped) else {
+        tracing::warn!("intimacy: could not resolve target model number for male nude file preload");
+        return;
+    };
+    unsafe {
+        let default_look: extern "win64" fn(*mut u8, u32, u32) = std::mem::transmute(b + RVA_DEFAULT_LOOK);
+        let load_look: extern "win64" fn(*mut u8, u32, *const u8, u8) = std::mem::transmute(b + RVA_LOAD_LOOK);
+
+        let stream_pack = |label: &str, key: u64, max_looks: usize, also_onto_src: bool| {
+            let Some((pack_num, pack_rec)) = lookup_model(key) else { return };
+            let filed = rd::<u32>(pack_rec + RECORD_WARDROBE_OFF).unwrap_or(0);
+            let mut count = 0usize;
+            let mut first = 0u32;
+            while count < max_looks {
+                let mut l = [0u8; 16];
+                default_look(l.as_mut_ptr(), pack_num, count as u32);
+                let id = u32::from_le_bytes([l[0], l[1], l[2], l[3]]);
+                let under = u32::from_le_bytes([l[4], l[5], l[6], l[7]]);
+                if (filed != 0 && under != filed) || (count > 0 && id == first) {
+                    break;
+                }
+                if count == 0 {
+                    first = id;
+                }
+                let flags: u8 = if count < 8 { 0x22 } else { 1 };
+                let kept: &'static mut [u8; 16] = Box::leak(Box::new(l));
+                let out_t: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                load_look(out_t.as_mut_ptr(), target_num, kept.as_ptr(), flags);
+                if also_onto_src && pack_num != target_num {
+                    let out_p: &'static mut [u8; 0x40] = Box::leak(Box::new([0u8; 0x40]));
+                    load_look(out_p.as_mut_ptr(), pack_num, kept.as_ptr(), flags);
+                }
+                count += 1;
+            }
+            tracing::info!(
+                "intimacy: requested {label} ({count} looks, pin<=8) stream onto pack={pack_num} & target={target_num}"
+            );
+        };
+
+        // Stream ONLY the matched skin-tone `0xDC0F_0754` male genital leaf pack onto `target_num`.
+        let (label, key, max_looks) = match genitals_item {
+            crate::undress::ITEM_MALE_GENITALS_BLK => ("Boobie-tone mr1 genitals (packs.rpf@3231010)", MALE_GEN_BLK_MODEL_KEY, 18),
+            crate::undress::ITEM_MALE_GENITALS_TAN => ("Omar-tone mr1 genitals (packs.rpf@39b3010)", MALE_GEN_TAN_MODEL_KEY, 12),
+            crate::undress::ITEM_MALE_GENITALS_FAIR => ("Bert-tone mr1 genitals (packs.rpf@31e0010)", MALE_GEN_FAIR_MODEL_KEY, 8),
+            _ => ("NakedJohn-tone mr1 genitals (packs.rpf@3947010)", MALE_GEN_CAU_MODEL_KEY, 8),
+        };
+        stream_pack(label, key, max_looks, true);
     }
 }
 
@@ -1926,6 +2086,162 @@ pub fn probe_surface_z(x: f32, y: f32, ref_standing_z: f32) -> Option<f32> {
     } else {
         None
     }
+}
+
+/// Calls native `GetInteriorAtCoords(const Vec4*) -> i32` (`0x14196E550`).
+/// Returns `0` when exterior/unloaded or a positive `CInteriorProxy` handle when inside an interior.
+pub fn get_interior_at_coords(pos: Vec3) -> i32 {
+    let b = base();
+    if b == 0 || !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+        return 0;
+    }
+    #[repr(C, align(16))]
+    struct AlignedVec4([f32; 4]);
+    let f: unsafe extern "win64" fn(*const AlignedVec4) -> i32 =
+        unsafe { std::mem::transmute(b + RVA_GET_INTERIOR_AT_COORDS) };
+    let v = AlignedVec4([pos.x, pos.y, pos.z, 0.0]);
+    unsafe { f(&v) }
+}
+
+/// Resolves a live `CInteriorProxy*` from its handle via `CInteriorProxy::sm_Pool` (`0x09E5_76C8`).
+pub fn interior_proxy_from_handle(handle: i32) -> Option<usize> {
+    if handle <= 0 {
+        return None;
+    }
+    let b = base();
+    if b == 0 {
+        return None;
+    }
+    unsafe {
+        let pool = rd::<usize>(b + RVA_INTERIOR_PROXY_POOL)?;
+        if !is_valid_ptr(pool) {
+            return None;
+        }
+        let storage = rd::<usize>(pool)?;
+        let stride = rd::<u32>(pool + 0x08)? as usize;
+        let count = rd::<u32>(pool + 0x0C)? as usize;
+        let flags_ptr = rd::<usize>(pool + 0x28)?;
+        let live_mask = rd::<u32>(pool + 0x30)?;
+        let idx = ((handle as u32) >> 8) as usize;
+        if idx >= count || !is_valid_ptr(storage) || !is_valid_ptr(flags_ptr) {
+            return None;
+        }
+        let fl = rd::<u32>(flags_ptr + idx * 4)?;
+        if (!fl & live_mask) != 0 {
+            return None;
+        }
+        let gen_bits = ((handle as u32) << 24) ^ fl;
+        if (gen_bits & 0x7F00_0000) != 0 {
+            return None;
+        }
+        Some(storage + idx * stride)
+    }
+}
+
+/// Reads `(arch_key, bbox_min, bbox_max)` from a live `CInteriorProxy` handle.
+pub fn interior_proxy_info(handle: i32) -> Option<(u64, Vec3, Vec3)> {
+    let proxy = interior_proxy_from_handle(handle)?;
+    unsafe {
+        let arch_key = rd::<u64>(proxy + PROXY_ARCH_KEY_OFF)?;
+        let bmin = rd::<[f32; 3]>(proxy + PROXY_BBOX_MIN_OFF)?;
+        let bmax = rd::<[f32; 3]>(proxy + PROXY_BBOX_MAX_OFF)?;
+        if bmin.iter().all(|v| v.is_finite()) && bmax.iter().all(|v| v.is_finite()) {
+            Some((arch_key, Vec3::new(bmin[0], bmin[1], bmin[2]), Vec3::new(bmax[0], bmax[1], bmax[2])))
+        } else {
+            None
+        }
+    }
+}
+
+/// Reads an entity's `fwInteriorLocation` (`[ent + 0xA0]`, normalized `0 -> 0xFFFC_FFFF`).
+pub fn entity_interior_location(ent: usize) -> u32 {
+    if !is_valid_ptr(ent) {
+        return 0xFFFC_FFFF;
+    }
+    match unsafe { rd::<u32>(ent + 0xA0) }.unwrap_or(0xFFFC_FFFF) {
+        0 => 0xFFFC_FFFF,
+        loc => loc,
+    }
+}
+
+/// Probes vertically downward at `(x, y)` from `ref_z + 0.50` down to `ref_z - 2.20` against static
+/// world/interior geometry (`WORLD_PROBE_FLAGS_MAP`) and returns a safe standing ped position
+/// `(x, y, floor_z + 0.95)` only if solid floor exists on the same floor (`[ref_z - 1.80, ref_z + 0.35]`)
+/// and there is no solid ceiling/wall blocking the ped torso at `floor_z + 0.40 .. floor_z + 1.65`.
+pub fn probe_floor_stand_pos(x: f32, y: f32, ref_z: f32) -> Option<Vec3> {
+    let hit = probe_world_ray(
+        Vec3::new(x, y, ref_z + 0.50),
+        Vec3::new(x, y, ref_z - 2.20),
+        WORLD_PROBE_FLAGS_MAP,
+    )?;
+    if hit.z < ref_z - 1.80 || hit.z > ref_z + 0.35 {
+        return None;
+    }
+    // Verify clear torso/headroom above the floor against map AND furniture/props so we never
+    // spawn a companion overlapping a bed, couch, table, pillar, or low ceiling.
+    let headroom_blocked = probe_world_ray(
+        Vec3::new(x, y, hit.z + 0.35),
+        Vec3::new(x, y, hit.z + 1.65),
+        WORLD_PROBE_FLAGS_MAP_AND_PROPS,
+    )
+    .is_some();
+    if headroom_blocked {
+        return None;
+    }
+    Some(Vec3::new(x, y, hit.z + 0.95))
+}
+
+/// Scans `CDoorSystemData::sm_Pool` (`0x07C2_2DF0`) for real live doors on the same floor as
+/// `origin` (`|door.z - origin.z| <= max_dz`, horizontal distance `<= max_xy`).
+/// Returns `(door_pos, door_fwd, is_locked)` sorted by 2D distance ascending.
+pub fn scan_same_floor_doors(origin: Vec3, max_xy: f32, max_dz: f32) -> Vec<(Vec3, Vec3, bool)> {
+    let mut out = Vec::new();
+    let b = base();
+    if b == 0 || !origin.x.is_finite() || !origin.y.is_finite() || !origin.z.is_finite() {
+        return out;
+    }
+    let get_door_ent: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_DOOR_ENTITY) };
+    unsafe {
+        let Some(pool) = rd::<usize>(b + RVA_DOOR_SYSTEM_POOL) else { return out };
+        if !is_valid_ptr(pool) {
+            return out;
+        }
+        let Some(storage) = rd::<usize>(pool) else { return out };
+        let Some(stride) = rd::<u32>(pool + 0x08).map(|s| s as usize) else { return out };
+        let Some(count) = rd::<u32>(pool + 0x0C).map(|c| (c as usize).min(16384)) else { return out };
+        let Some(flags_ptr) = rd::<usize>(pool + 0x28) else { return out };
+        let Some(live_mask) = rd::<u32>(pool + 0x30) else { return out };
+        if !is_valid_ptr(storage) || !is_valid_ptr(flags_ptr) || stride < 0x40 {
+            return out;
+        }
+        for i in 0..count {
+            let Some(fl) = rd::<u32>(flags_ptr + i * 4) else { continue };
+            if (!fl & live_mask) != 0 {
+                continue;
+            }
+            let door_data = storage + i * stride;
+            let Some(ent_id) = rd::<u32>(door_data + DOOR_ENTITY_ID_OFF) else { continue };
+            if ent_id == 0x1_FFFF {
+                continue;
+            }
+            let ent = get_door_ent(ent_id);
+            if !is_valid_ptr(ent) {
+                continue;
+            }
+            let Some(dpos) = entity_world_pos(ent) else { continue };
+            if (dpos.z - origin.z).abs() > max_dz || dpos.dist_2d(origin) > max_xy {
+                continue;
+            }
+            let fwd_raw = rd::<[f32; 3]>(ent + ENT_FWD_OFF).unwrap_or([0.0, 1.0, 0.0]);
+            let fwd = Vec3::new(fwd_raw[0], fwd_raw[1], 0.0).normalize();
+            let flags = rd::<u32>(door_data + DOOR_FLAGS_OFF).unwrap_or(0);
+            let locked = (flags & DOOR_LOCK_MASK) != 0;
+            out.push((dpos, fwd, locked));
+        }
+    }
+    out.sort_by(|a, b| a.0.dist_2d(origin).total_cmp(&b.0.dist_2d(origin)));
+    out
 }
 
 /// Refines a candidate scene anchor `(pos, yaw)` against GTA 6's real physics world boundaries:
@@ -2816,6 +3132,100 @@ pub unsafe fn remove_ped_from_group_locked(ped: usize) -> bool {
         unsafe { std::mem::transmute(b + RVA_REMOVE_PED_FROM_GROUP) };
     unsafe { f(&ped_ref) };
     true
+}
+
+/// Reads `ped`'s current `CRelationshipGroup` hash via `GET_REL_GROUP` (`0x144FC0450`, `+0x10`).
+pub fn ped_relationship_group_hash(ped: usize) -> Option<u32> {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return None;
+    }
+    let f: unsafe extern "win64" fn(usize) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_REL_GROUP) };
+    let grp = unsafe { f(ped) };
+    if !is_valid_ptr(grp) {
+        return None;
+    }
+    unsafe { rd::<u32>(grp + 0x10) }
+}
+
+/// Sets `ped`'s current (and optionally default) `CRelationshipGroup` via `0x141742AA0`.
+/// Verified against GTA 6's `CPedGroup` companion setup (`0x1439A702C..0x1439A7039`).
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_relationship_group_hash_locked(ped: usize, rel_hash: u32, set_default: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || rel_hash == 0 {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(usize, *const u32, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_REL_GROUP_HASH) };
+    unsafe { f(ped, &rel_hash, u8::from(set_default)) };
+    true
+}
+
+/// Sets or clears a `CPedConfigFlag` bit on `ped` via `0x141267370`.
+/// Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_config_flag_locked(ped: usize, flag_id: u32, enable: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(usize, u32, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_CONFIG_FLAG) };
+    unsafe { f(ped, flag_id, u8::from(enable)) };
+    true
+}
+
+/// Enables or disables persistent blocking of ambient non-temporary events (fleeing, panic,
+/// shock witness reactions, 911/filming phone pulls) on `ped` via GTA 6's verified
+/// `CPedEventBlockingComponent::SetBlocking` (`0x140439150`, slot `source = 1`, `duration = -1.0`),
+/// flushing queued non-temporary events first (`0x1409C4A90`) just like `0x144BDFF80`.
+/// Preserves `CPedGroup` follow & vehicle-boarding AI. Must run on script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_blocking_non_temp_events_locked(ped: usize, block: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || local_player_ped() == Some(ped) {
+        return false;
+    }
+    let Some(handle) = (unsafe { rd::<u32>(ped + ENT_HANDLE_OFF) }) else {
+        return false;
+    };
+    if block {
+        let get_intel: unsafe extern "win64" fn(u32) -> usize =
+            unsafe { std::mem::transmute(b + RVA_GET_PED_INTEL_EVENTS) };
+        let intel = unsafe { get_intel(handle) };
+        if is_valid_ptr(intel) {
+            let clear_ev: unsafe extern "win64" fn(usize, u32, u32) =
+                unsafe { std::mem::transmute(b + RVA_CLEAR_PED_NON_TEMP_EVENTS) };
+            unsafe { clear_ev(intel, 0, 0) };
+        }
+    }
+    let get_blk: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_PED_EVENT_BLOCKING_COMP) };
+    let comp = unsafe { get_blk(handle) };
+    if !is_valid_ptr(comp) {
+        return false;
+    }
+    let set_blk: unsafe extern "win64" fn(usize, u8, u32, f32, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_EVENT_BLOCKING) };
+    unsafe { set_blk(comp, u8::from(block), 1, -1.0, 0) };
+    true
+}
+
+/// Applies GTA 6's full native companion treatment to `ped`:
+/// 1) `REL_PLAYER_ALLY` (`0xA448_EF1C`) relationship group (both current + default),
+/// 2) `PED_CONFIG_FLAG_PLAYER_ALLY_COMPANION` (`222`), matching `0x1439A702C..0x1439A704E`,
+/// 3) persistent `BlockNonTemporaryEvents` (`source = 1`, infinite duration) so companions never
+///    flee, panic, or pull out phones to record/call 911 around the player.
+/// Returns `(rel_before, rel_after, block_ok)` for runtime log verification.
+pub unsafe fn configure_companion_ped_locked(ped: usize, enable_event_block: bool) -> (u32, u32, bool) {
+    let before = ped_relationship_group_hash(ped).unwrap_or(0);
+    unsafe {
+        let _ = set_ped_relationship_group_hash_locked(ped, REL_PLAYER_ALLY_HASH, true);
+        let _ = set_ped_config_flag_locked(ped, PED_CONFIG_FLAG_PLAYER_ALLY_COMPANION, true);
+    }
+    let block_ok = unsafe { set_ped_blocking_non_temp_events_locked(ped, enable_event_block) };
+    let after = ped_relationship_group_hash(ped).unwrap_or(0);
+    (before, after, block_ok)
 }
 
 /// Read-only check whether `ped` currently has an active primary task of `task_id`

@@ -1,0 +1,169 @@
+{
+  "id": "lucia_furniture_pleasure",
+  "name": "Lucia Couch Pleasure (8 Positions)",
+  "version": 1,
+  "anchor_type": "couch",
+  "stages": [
+    {
+      "id": "01_couch_cunnilingus",
+      "label": "Couch Seated Cunnilingus",
+      "file": "01_couch_cunnilingus.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0138,
+        0.2197,
+        0.2056
+      ],
+      "actor1_offset": [
+        0.0001,
+        0.2131,
+        0.1871
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "02_couch_romantic_kiss",
+      "label": "Couch Lap Kiss & Embrace",
+      "file": "02_couch_romantic_kiss.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "top",
+      "actor0_offset": [
+        0.0,
+        0.01,
+        0.1406
+      ],
+      "actor1_offset": [
+        0.0276,
+        -0.0293,
+        0.1574
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "03_couch_femdom_ride_slow",
+      "label": "Couch Dominant Ride (Slow)",
+      "file": "03_couch_femdom_ride_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0004,
+        -0.4819,
+        0.0522
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.4097,
+        0.2011
+      ],
+      "penis_bend_deg": -16.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "04_couch_femdom_ride_fast",
+      "label": "Couch Dominant Ride (Fast)",
+      "file": "04_couch_femdom_ride_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0004,
+        -0.4769,
+        0.065
+      ],
+      "actor1_offset": [
+        0.0012,
+        -0.3958,
+        0.1798
+      ],
+      "penis_bend_deg": -12.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "05_couch_romantic_cg",
+      "label": "Couch Romantic Cowgirl",
+      "file": "05_couch_romantic_cg.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.1288,
+        0.0904
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0547,
+        0.1358
+      ],
+      "penis_bend_deg": 12.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "06_couch_reverse_cg",
+      "label": "Couch Reverse Cowgirl",
+      "file": "06_couch_reverse_cg.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0,
+        -0.5268,
+        0.1631
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.5574,
+        0.0148
+      ],
+      "penis_bend_deg": -18.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "07_couch_clit_reverse_cg",
+      "label": "Couch Reverse CG & Clit",
+      "file": "07_couch_clit_reverse_cg.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.1116,
+        0.0873
+      ],
+      "actor1_offset": [
+        -0.0054,
+        0.1039,
+        0.1807
+      ],
+      "penis_bend_deg": 14.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "08_couch_sofa_romantic",
+      "label": "Sofa Romantic Ride",
+      "file": "08_couch_sofa_romantic.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.1341,
+        0.1199
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0422,
+        0.1754
+      ],
+      "penis_bend_deg": 14.0,
+      "oral_role": "none"
+    }
+  ]
+}

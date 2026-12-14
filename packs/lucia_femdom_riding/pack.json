@@ -1,0 +1,253 @@
+{
+  "id": "lucia_femdom_riding",
+  "name": "Lucia Femdom & Riding (12 Positions)",
+  "version": 1,
+  "anchor_type": "bed",
+  "stages": [
+    {
+      "id": "01_femdom_facesit_control",
+      "label": "Facesitting Head Control",
+      "file": "01_femdom_facesit_control.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0056,
+        -0.0621,
+        0.0735
+      ],
+      "actor1_offset": [
+        0.0043,
+        -0.0435,
+        0.0452
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "02_femdom_facesit_ride",
+      "label": "Dominant Facesitting",
+      "file": "02_femdom_facesit_ride.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.004,
+        -0.1393,
+        -0.0224
+      ],
+      "actor1_offset": [
+        -0.0048,
+        -0.2162,
+        0.0568
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "03_femdom_facesit_hair",
+      "label": "Facesitting Hair Pull",
+      "file": "03_femdom_facesit_hair.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0043,
+        -0.154,
+        -0.0144
+      ],
+      "actor1_offset": [
+        -0.0023,
+        -0.3159,
+        0.0645
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "04_femdom_facesit_worship",
+      "label": "Facesitting Worship",
+      "file": "04_femdom_facesit_worship.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0001,
+        -0.5357,
+        0.0076
+      ],
+      "actor1_offset": [
+        -0.0001,
+        -0.6575,
+        0.1038
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "05_femdom_69",
+      "label": "Dominant 69",
+      "file": "05_femdom_69.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0029,
+        0.001,
+        -0.0131
+      ],
+      "actor1_offset": [
+        0.0089,
+        -0.0403,
+        0.1097
+      ],
+      "penis_bend_deg": -14.0,
+      "oral_role": "mutual_69",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "06_femdom_cowgirl_slow",
+      "label": "Femdom Cowgirl (Slow)",
+      "file": "06_femdom_cowgirl_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0003,
+        0.08,
+        -0.0365
+      ],
+      "actor1_offset": [
+        0.0004,
+        0.0019,
+        0.0357
+      ],
+      "penis_bend_deg": 14.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "07_femdom_cowgirl_fast",
+      "label": "Femdom Cowgirl (Fast)",
+      "file": "07_femdom_cowgirl_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0002,
+        0.0717,
+        -0.0141
+      ],
+      "actor1_offset": [
+        -0.0001,
+        0.0407,
+        0.0957
+      ],
+      "penis_bend_deg": 14.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "08_femdom_cowgirl_kiss",
+      "label": "Femdom Cowgirl Kiss",
+      "file": "08_femdom_cowgirl_kiss.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.057,
+        -0.0396
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0447,
+        0.1348
+      ],
+      "penis_bend_deg": 10.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "09_femdom_dom_riding",
+      "label": "Dominant Riding",
+      "file": "09_femdom_dom_riding.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.0674,
+        0.002
+      ],
+      "actor1_offset": [
+        -0.0,
+        -0.1096,
+        0.1565
+      ],
+      "penis_bend_deg": -8.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "10_amazon_press_slow",
+      "label": "Amazon Position (Slow)",
+      "file": "10_amazon_press_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0066,
+        0.0813,
+        -0.0332
+      ],
+      "actor1_offset": [
+        -0.0191,
+        0.0946,
+        0.0681
+      ],
+      "penis_bend_deg": -6.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "11_amazon_press_fast",
+      "label": "Amazon Position (Fast)",
+      "file": "11_amazon_press_fast.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0003,
+        0.0262,
+        -0.0768
+      ],
+      "actor1_offset": [
+        0.0004,
+        0.0767,
+        0.1094
+      ],
+      "penis_bend_deg": -18.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "12_femdom_amazon_deep",
+      "label": "Femdom Amazon Deep",
+      "file": "12_femdom_amazon_deep.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0035,
+        -0.1964,
+        -0.0827
+      ],
+      "actor1_offset": [
+        0.0002,
+        -0.1158,
+        0.0838
+      ],
+      "penis_bend_deg": -18.0,
+      "oral_role": "none"
+    }
+  ]
+}

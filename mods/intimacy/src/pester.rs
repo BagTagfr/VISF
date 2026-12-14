@@ -26,16 +26,15 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, O
 use crate::bootycall::CompanionSpec;
 use crate::math::Vec3;
 use crate::rva::{
-    RVA_CREATE_PAR_DATAMODEL_NODE, RVA_PAR_ATTR_BINDING_RW, RVA_PAR_ATTR_BINDING_RW_VTABLE,
+    ActiveProtagonist, RVA_CREATE_PAR_DATAMODEL_NODE, RVA_PAR_ATTR_BINDING_RW, RVA_PAR_ATTR_BINDING_RW_VTABLE,
     RVA_PAR_DATAMODEL_BIND, RVA_PAR_MANAGER_PTR, RVA_PAR_REGISTER_STATIC, RVA_UI_DATAMODEL_BUILD_PATH,
     RVA_UI_DATAMODEL_MGR_PTR, RVA_UI_DATAMODEL_NOTIFY_PROP, RVA_UI_DATAMODEL_REGISTER_ROOT,
-    RVA_UI_ITEM_CREATOR_CREATE_ITEM, RVA_UI_PATH_DATA_CONTEXT_VTABLE, base, is_cellphone_active,
-    is_jason_ped, is_on_mission, is_ped_live, is_valid_ptr, local_player_ped, rd,
-    request_cellphone_transition,
+    RVA_UI_ITEM_CREATOR_CREATE_ITEM, RVA_UI_PATH_DATA_CONTEXT_VTABLE, active_protagonist, base, is_cellphone_active,
+    is_on_mission, is_ped_live, is_valid_ptr, local_player_ped, rd, request_cellphone_transition,
 };
 use crate::undress::{
     FemaleNudeProfile, ITEM_GENITALS_DEEP_BROWN, ITEM_GENITALS_FAIR_ASIAN, ITEM_GENITALS_LIGHT_CAU,
-    ITEM_GENITALS_OLIVE_LATINA, ITEM_GENITALS_VICKI_TAN,
+    ITEM_GENITALS_OLIVE_LATINA, ITEM_GENITALS_VICKI_TAN, MaleNudeProfile,
 };
 
 // =================================================================================================
@@ -62,6 +61,8 @@ pub const SPOT_OCEAN_BEACH_POS: Vec3 = Vec3::new(1564.53, 216.90, 3.10);
 const TEX_APP_ICON_DATING: u64 = 0x59F8_0CD8_5776_D231;
 /// Jason's contact avatar (`CONTACT_JASON`, 128×128) for Match screen rear avatar.
 const TEX_CONTACT_JASON: u64 = 0x5D6B_EE33_AE68_1F21;
+/// Lucia's contact avatar (`CONTACT_LUCIA`, 128×128, chunk 2559 in stock `ttdb_ui.ttpf`) for Match screen rear avatar.
+const TEX_CONTACT_LUCIA: u64 = 0x36EE_9397_EF89_C669;
 
 // 20 dedicated 512×1024 BC1_64K slots patched with our AI-generated Vice City Pester portraits
 // (`GRID_SML_P_CARD_ANTH_S1_C01_BACK` .. `GRID_SML_P_CARD_BASEB_T1_C08_V01_BACK`).
@@ -142,6 +143,7 @@ impl PesterProfile {
             is_mandy_bootycall: false,
             rate_usd: 0, // Free Pester dating match!
             nude_profile: self.nude_profile,
+            male_nude_profile: None,
         }
     }
 }
@@ -528,6 +530,299 @@ pub const PESTER_PROFILES: [PesterProfile; PROFILE_COUNT] = [
         chat_reply_spot_cstr: c"Come scoop me outside Zenith Gym Downtown — see you soon!",
     },
 ];
+
+// =================================================================================================
+// Lucia's 12-Man Vice City Gym & Ocean Beach Pester Roster (Real `a_m_x_*` `mr1` Models)
+// =================================================================================================
+
+pub const MALE_PROFILE_COUNT: usize = 12;
+
+// Verified stock male `CONTACT_*` portraits in `ttdb_ui.ttpf` (`mm3_64` seed=0):
+const TEX_PESTER_M_MATEO: u64 = 0xC19C_356A_95CF_B8EC; // contact_cesar
+const TEX_PESTER_M_DEVON: u64 = 0x8A7E_BB31_A66F_5013; // contact_kordell
+const TEX_PESTER_M_LUKE: u64 = 0x0D99_3CE6_8188_A297; // contact_danny
+const TEX_PESTER_M_RAFA: u64 = 0xD182_B8F6_821F_BE9B; // contact_yago
+const TEX_PESTER_M_DARIUS: u64 = 0x9C05_25B9_1669_3BEA; // contact_tyrone
+const TEX_PESTER_M_KENJI: u64 = 0x7E42_37A6_EA01_B407; // contact_kai
+const TEX_PESTER_M_COLE: u64 = 0x4A8E_76C1_7338_CF83; // contact_zach
+const TEX_PESTER_M_SANTI: u64 = 0x6A59_47F1_F51D_2737; // contact_santino
+const TEX_PESTER_M_MARCUS: u64 = 0x8354_75D2_46C0_D639; // contact_jalen
+const TEX_PESTER_M_NICO: u64 = 0xA626_B444_5A94_76A5; // contact_mattia
+const TEX_PESTER_M_TARIQ: u64 = 0x23B6_670B_CC44_84D0; // contact_karim
+const TEX_PESTER_M_DYLAN: u64 = 0xD5D1_4631_0BE1_155C; // contact_levi
+
+pub const PESTER_MALE_PROFILES: [PesterProfile; MALE_PROFILE_COUNT] = [
+    // [0] Mateo — Latino, Ocean Beach Swim (`a_m_x_aa_local_swim_mixed_high_00`, outfit 0x78E36BA3)
+    PesterProfile {
+        display_name: "Mateo",
+        display_name_cstr: c"Mateo",
+        card_name_cstr: c"Mateo, 26",
+        occupation_cstr: c"Surf Instructor  |  Ocean Beach",
+        bio_cstr: c"Morning waves, sunset drinks, and late-night company. Swipe right if you don't mind saltwater and strong hands.",
+        matched_cstr: c"You and Mateo matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x7138_15A9_15DB_4A0A, // a_m_x_aa_local_swim_mixed_high_00
+        outfit_id: Some(0x78E3_6BA3),
+        portrait_tex_id: TEX_PESTER_M_MATEO,
+        pickup_pos: SPOT_OCEAN_BEACH_POS,
+        pickup_area_name: "Ocean Beach Promenade",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hola guapa ;) Mateo from Pester! Just got off the water at Ocean Beach — wanna link up?",
+        chat_resp_cstr: c"Meet up with Mateo!",
+        chat_reply_crib_cstr: c"Grabbing a towel and heading straight to your place ;)",
+        chat_reply_spot_cstr: c"Come scoop me on Ocean Beach Promenade — I'm right by the boardwalk!",
+    },
+    // [1] Devon — Black, Ajax Gym (`a_m_x_aa_activewear_sport_mixed_mid_00`, outfit 0x1F9D7095)
+    PesterProfile {
+        display_name: "Devon",
+        display_name_cstr: c"Devon",
+        card_name_cstr: c"Devon, 27",
+        occupation_cstr: c"Personal Trainer  |  Ajax Gym",
+        bio_cstr: c"6'2\" Vice Beach trainer. I'll push you past your limits in the gym and keep you up all night after.",
+        matched_cstr: c"You and Devon matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x4554_DD75_44D4_916D, // a_m_x_aa_activewear_sport_mixed_mid_00
+        outfit_id: Some(0x1F9D_7095),
+        portrait_tex_id: TEX_PESTER_M_DEVON,
+        pickup_pos: GYM_AJAX_POS,
+        pickup_area_name: "Ajax Gym on Vice Beach",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey gorgeous ;) Devon from Pester. Just wrapped up my last session at Ajax Gym — free tonight?",
+        chat_resp_cstr: c"Meet up with Devon!",
+        chat_reply_crib_cstr: c"On my way to your place right now babe ;)",
+        chat_reply_spot_cstr: c"Pull up outside Ajax Gym on Vice Beach — I'll hop right in.",
+    },
+    // [2] Luke — Caucasian, Venus Fitness (`a_m_x_aa_tourist_swim_mixed_high_00`, outfit 0xF5A157D8)
+    PesterProfile {
+        display_name: "Luke",
+        display_name_cstr: c"Luke",
+        card_name_cstr: c"Luke, 25",
+        occupation_cstr: c"Lifeguard  |  South Beach",
+        bio_cstr: c"Sun-tanned, laid-back, and off shift at sundown. Looking for a fiery Vice City local to show me around.",
+        matched_cstr: c"You and Luke matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x6711_F5AB_D530_E273, // a_m_x_aa_tourist_swim_mixed_high_00
+        outfit_id: Some(0xF5A1_57D8),
+        portrait_tex_id: TEX_PESTER_M_LUKE,
+        pickup_pos: GYM_VENUS_POS,
+        pickup_area_name: "Venus Fitness on South Beach",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey ;) Luke from Pester! Just finished up near Venus Fitness — want some company?",
+        chat_resp_cstr: c"Meet up with Luke!",
+        chat_reply_crib_cstr: c"Heading over to your crib now ;)",
+        chat_reply_spot_cstr: c"I'm out front of Venus Fitness on South Beach — come grab me!",
+    },
+    // [3] Rafa — Latino, Dynamix Fitness (`a_m_x_aa_activewear_sport_mixed_mid_00`, outfit 0xA2A7F6AC)
+    PesterProfile {
+        display_name: "Rafa",
+        display_name_cstr: c"Rafa",
+        card_name_cstr: c"Rafa, 28",
+        occupation_cstr: c"Boxing Coach  |  Dynamix Fitness",
+        bio_cstr: c"Crosstown boxer with heavy hands and a soft spot for Latina trouble. Let's skip the small talk.",
+        matched_cstr: c"You and Rafa matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x4554_DD75_44D4_916D,
+        outfit_id: Some(0xA2A7_F6AC),
+        portrait_tex_id: TEX_PESTER_M_RAFA,
+        pickup_pos: GYM_DYNAMIX_POS,
+        pickup_area_name: "Dynamix Fitness in Crosstown",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Que pasa mami ;) Rafa from Pester. Just wrapped sparring at Dynamix — wanna link?",
+        chat_resp_cstr: c"Meet up with Rafa!",
+        chat_reply_crib_cstr: c"Headed straight to your door right now ;)",
+        chat_reply_spot_cstr: c"Pull up outside Dynamix Fitness in Crosstown — waiting on you.",
+    },
+    // [4] Darius — Black, Hip-Hop Nightlife (`a_m_x_aa_hiphop_nightlife_mixed_mid_00`, outfit 0xCEAA4480)
+    PesterProfile {
+        display_name: "Darius",
+        display_name_cstr: c"Darius",
+        card_name_cstr: c"Darius, 29",
+        occupation_cstr: c"Music Producer  |  Downtown",
+        bio_cstr: c"Late studio nights, fast cars, and zero drama. Swipe right if you want a real man who knows how to please you.",
+        matched_cstr: c"You and Darius matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x5811_C765_9F82_FBAB, // a_m_x_aa_hiphop_nightlife_mixed_mid_00
+        outfit_id: Some(0xCEAA_4480),
+        portrait_tex_id: TEX_PESTER_M_DARIUS,
+        pickup_pos: GYM_ZENITH_POS,
+        pickup_area_name: "Zenith Gym in Downtown Vice City",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey fine thing ;) Darius from Pester. Just left the studio Downtown — wanna chill?",
+        chat_resp_cstr: c"Meet up with Darius!",
+        chat_reply_crib_cstr: c"Sliding over to your place right now ;)",
+        chat_reply_spot_cstr: c"Catch me right outside Zenith Gym Downtown.",
+    },
+    // [5] Kenji — Asian, Local Swim (`a_m_x_aa_local_swim_mixed_high_00`, outfit 0x239FC11D)
+    PesterProfile {
+        display_name: "Kenji",
+        display_name_cstr: c"Kenji",
+        card_name_cstr: c"Kenji, 26",
+        occupation_cstr: c"Yacht Captain  |  Vice Beach",
+        bio_cstr: c"Spent all day on the bay, now looking for somebody to spend the night with. Good vibes only.",
+        matched_cstr: c"You and Kenji matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x7138_15A9_15DB_4A0A,
+        outfit_id: Some(0x239F_C11D),
+        portrait_tex_id: TEX_PESTER_M_KENJI,
+        pickup_pos: SPOT_OCEAN_BEACH_POS,
+        pickup_area_name: "Ocean Beach Promenade",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey ;) Kenji from Pester! Just docked by Ocean Beach — want to hang out?",
+        chat_resp_cstr: c"Meet up with Kenji!",
+        chat_reply_crib_cstr: c"Walking over to your crib now ;)",
+        chat_reply_spot_cstr: c"I'm right on Ocean Beach Promenade — pull up!",
+    },
+    // [6] Cole — Caucasian, Local Swim Mid (`a_m_x_aa_local_swim_mixed_mid_00`, outfit 0x95D25BB2)
+    PesterProfile {
+        display_name: "Cole",
+        display_name_cstr: c"Cole",
+        card_name_cstr: c"Cole, 27",
+        occupation_cstr: c"Jet Ski Guide  |  South Beach",
+        bio_cstr: c"Sun, adrenaline, and zero strings attached. Tell me where to meet and I'm there.",
+        matched_cstr: c"You and Cole matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x0054_1A38_2367_6E19, // a_m_x_aa_local_swim_mixed_mid_00
+        outfit_id: Some(0x95D2_5BB2),
+        portrait_tex_id: TEX_PESTER_M_COLE,
+        pickup_pos: GYM_VENUS_POS,
+        pickup_area_name: "Venus Fitness on South Beach",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey gorgeous ;) Cole from Pester. Off the water early — wanna meet up?",
+        chat_resp_cstr: c"Meet up with Cole!",
+        chat_reply_crib_cstr: c"On my way to your place right now ;)",
+        chat_reply_spot_cstr: c"Come scoop me outside Venus Fitness South Beach.",
+    },
+    // [7] Santi — Latino, Tourist Nightlife (`a_m_x_aa_tourist_nightlife_mixed_mid_00`, outfit 0xD5933EE5)
+    PesterProfile {
+        display_name: "Santi",
+        display_name_cstr: c"Santi",
+        card_name_cstr: c"Santi, 30",
+        occupation_cstr: c"Club Promoter  |  Vice Beach",
+        bio_cstr: c"VIP tables all night, private afterparties till sunrise. Let's make bad decisions together.",
+        matched_cstr: c"You and Santi matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x91D8_F38C_8213_4E06, // a_m_x_aa_tourist_nightlife_mixed_mid_00
+        outfit_id: Some(0xD593_3EE5),
+        portrait_tex_id: TEX_PESTER_M_SANTI,
+        pickup_pos: GYM_AJAX_POS,
+        pickup_area_name: "Ajax Gym on Vice Beach",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hola linda ;) Santi from Pester. Ready to ditch the crowd and head to yours?",
+        chat_resp_cstr: c"Meet up with Santi!",
+        chat_reply_crib_cstr: c"Heading right over to your place now ;)",
+        chat_reply_spot_cstr: c"Meet me right outside Ajax Gym on Vice Beach.",
+    },
+    // [8] Marcus — Black, Hip-Hop Nightlife (`a_m_x_aa_hiphop_nightlife_mixed_mid_00`, outfit 0xDCF8E11D)
+    PesterProfile {
+        display_name: "Marcus",
+        display_name_cstr: c"Marcus",
+        card_name_cstr: c"Marcus, 28",
+        occupation_cstr: c"Bartender  |  Crosstown",
+        bio_cstr: c"I pour stiff drinks and I don't miss. Swipe right if you want to get spoiled tonight.",
+        matched_cstr: c"You and Marcus matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x5811_C765_9F82_FBAB,
+        outfit_id: Some(0xDCF8_E11D),
+        portrait_tex_id: TEX_PESTER_M_MARCUS,
+        pickup_pos: GYM_DYNAMIX_POS,
+        pickup_area_name: "Dynamix Fitness in Crosstown",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"What's up beautiful ;) Marcus from Pester. Just got off shift — wanna link up?",
+        chat_resp_cstr: c"Meet up with Marcus!",
+        chat_reply_crib_cstr: c"On my way to your door now ;)",
+        chat_reply_spot_cstr: c"Pull up outside Dynamix Fitness Crosstown.",
+    },
+    // [9] Nico — Caucasian/Med, Tourist Nightlife (`a_m_x_aa_tourist_nightlife_mixed_mid_00`, outfit 0xA3C15B42)
+    PesterProfile {
+        display_name: "Nico",
+        display_name_cstr: c"Nico",
+        card_name_cstr: c"Nico, 29",
+        occupation_cstr: c"Model & Photographer  |  Ocean Beach",
+        bio_cstr: c"In Vice City for the week and looking for a gorgeous woman to keep me busy.",
+        matched_cstr: c"You and Nico matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x91D8_F38C_8213_4E06,
+        outfit_id: Some(0xA3C1_5B42),
+        portrait_tex_id: TEX_PESTER_M_NICO,
+        pickup_pos: SPOT_OCEAN_BEACH_POS,
+        pickup_area_name: "Ocean Beach Promenade",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey ;) Nico from Pester! Walking Ocean Beach right now — want to meet up?",
+        chat_resp_cstr: c"Meet up with Nico!",
+        chat_reply_crib_cstr: c"Heading straight to your place now ;)",
+        chat_reply_spot_cstr: c"Come scoop me on Ocean Beach Promenade.",
+    },
+    // [10] Tariq — Middle Eastern/Tan, Activewear (`a_m_x_aa_activewear_sport_mixed_mid_00`, outfit 0x7C45A9E8)
+    PesterProfile {
+        display_name: "Tariq",
+        display_name_cstr: c"Tariq",
+        card_name_cstr: c"Tariq, 31",
+        occupation_cstr: c"Architect  |  Downtown",
+        bio_cstr: c"Work hard, lift heavy, play harder. Let's grab a drink or head straight back to your place.",
+        matched_cstr: c"You and Tariq matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x4554_DD75_44D4_916D,
+        outfit_id: Some(0x7C45_A9E8),
+        portrait_tex_id: TEX_PESTER_M_TARIQ,
+        pickup_pos: GYM_ZENITH_POS,
+        pickup_area_name: "Zenith Gym in Downtown Vice City",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey stunning ;) Tariq from Pester. Just wrapped up at Zenith Gym — free now?",
+        chat_resp_cstr: c"Meet up with Tariq!",
+        chat_reply_crib_cstr: c"Headed straight over to your place now ;)",
+        chat_reply_spot_cstr: c"Pull up outside Zenith Gym Downtown — I'll step right out.",
+    },
+    // [11] Dylan — Caucasian, Tourist Swim (`a_m_x_aa_tourist_swim_mixed_high_00`, outfit 0x23DD344F)
+    PesterProfile {
+        display_name: "Dylan",
+        display_name_cstr: c"Dylan",
+        card_name_cstr: c"Dylan, 24",
+        occupation_cstr: c"Pro Wakeboarder  |  Vice Beach",
+        bio_cstr: c"Endless stamina and always down for spontaneous nights. Message me first ;)",
+        matched_cstr: c"You and Dylan matched on Pester! Press A / Enter to message him on WhatUp!",
+        model_key: 0x6711_F5AB_D530_E273,
+        outfit_id: Some(0x23DD_344F),
+        portrait_tex_id: TEX_PESTER_M_DYLAN,
+        pickup_pos: GYM_AJAX_POS,
+        pickup_area_name: "Ajax Gym on Vice Beach",
+        nude_profile: FemaleNudeProfile::lucia_default(),
+        chat_opening_cstr: c"Hey ;) Dylan from Pester! Just got off the beach — want to spend tonight together?",
+        chat_resp_cstr: c"Meet up with Dylan!",
+        chat_reply_crib_cstr: c"On my way to your crib right now ;)",
+        chat_reply_spot_cstr: c"Come pick me up outside Ajax Gym on Vice Beach!",
+    },
+];
+
+const PESTER_MALE_NUDE_PROFILES: [MaleNudeProfile; MALE_PROFILE_COUNT] = [
+    MaleNudeProfile::tan_latino(),  // [0] Mateo
+    MaleNudeProfile::deep_brown(),  // [1] Devon
+    MaleNudeProfile::caucasian(),   // [2] Luke
+    MaleNudeProfile::tan_latino(),  // [3] Rafa
+    MaleNudeProfile::deep_brown(),  // [4] Darius
+    MaleNudeProfile::fair_asian(),  // [5] Kenji
+    MaleNudeProfile::caucasian(),   // [6] Cole
+    MaleNudeProfile::tan_latino(),  // [7] Santi
+    MaleNudeProfile::deep_brown(),  // [8] Marcus
+    MaleNudeProfile::caucasian(),   // [9] Nico
+    MaleNudeProfile::tan_latino(),  // [10] Tariq
+    MaleNudeProfile::caucasian(),   // [11] Dylan
+];
+
+static LUCIA_MODE: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn is_lucia_mode() -> bool {
+    LUCIA_MODE.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn active_profiles() -> &'static [PesterProfile] {
+    if is_lucia_mode() {
+        &PESTER_MALE_PROFILES
+    } else {
+        &PESTER_PROFILES
+    }
+}
+
+pub fn active_profile_to_companion_spec(idx: usize) -> CompanionSpec {
+    let lucia = is_lucia_mode();
+    let list = active_profiles();
+    let i = idx.min(list.len() - 1);
+    let mut spec = list[i].to_companion_spec(i);
+    if lucia {
+        spec.male_nude_profile = Some(PESTER_MALE_NUDE_PROFILES[i]);
+    }
+    spec
+}
 
 // =================================================================================================
 // DataModel Hashes & Transitions (Verified Against `data.rpf/7586dd004de05e68.rpf`)
@@ -1070,8 +1365,9 @@ pub fn active_match_prompt_label() -> Option<String> {
     if !wants_match_message_prompt() {
         return None;
     }
-    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (PROFILE_COUNT - 1) as i32) as usize;
-    let p = &PESTER_PROFILES[idx];
+    let list = active_profiles();
+    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
+    let p = &list[idx];
     Some(format!("Message {} on WhatUp!", p.display_name))
 }
 
@@ -1111,11 +1407,11 @@ pub fn step_match_message_input(now_ms: u64, any_held: bool, any_pressed: bool, 
     false
 }
 
-/// Registers all static Pester profile labels via `bbc_mods::pause_entries`.
-pub fn register_labels() {
-    bbc_mods::pause_entries::set_label(TXT_PESTER_APP_NAME, Some(c"Pester"));
-    bbc_mods::pause_entries::set_label(TXT_PESTER_BACK, Some(c"Back"));
-    for (i, p) in PESTER_PROFILES.iter().enumerate() {
+fn sync_roster_for_protagonist(is_lucia: bool) {
+    LUCIA_MODE.store(is_lucia, Ordering::Release);
+    ACTIVE_PROFILE_IDX.store(0, Ordering::Release);
+    let list = if is_lucia { &PESTER_MALE_PROFILES[..] } else { &PESTER_PROFILES[..] };
+    for (i, p) in list.iter().enumerate() {
         let idx = i as u32;
         bbc_mods::pause_entries::set_label(TXT_PESTER_NAME_BASE + idx, Some(p.display_name_cstr));
         bbc_mods::pause_entries::set_label(TXT_PESTER_CARD_NAME_BASE + idx, Some(p.card_name_cstr));
@@ -1123,6 +1419,14 @@ pub fn register_labels() {
         bbc_mods::pause_entries::set_label(TXT_PESTER_BIO_BASE + idx, Some(p.bio_cstr));
         bbc_mods::pause_entries::set_label(TXT_PESTER_MATCHED_BASE + idx, Some(p.matched_cstr));
     }
+    load_profile_into_card(0);
+}
+
+/// Registers all static Pester profile labels via `bbc_mods::pause_entries`.
+pub fn register_labels() {
+    bbc_mods::pause_entries::set_label(TXT_PESTER_APP_NAME, Some(c"Pester"));
+    bbc_mods::pause_entries::set_label(TXT_PESTER_BACK, Some(c"Back"));
+    sync_roster_for_protagonist(is_lucia_mode());
 }
 
 fn close_pester_state() {
@@ -1396,8 +1700,10 @@ pub unsafe fn maybe_redirect_dating_path(path_ptr: usize) -> bool {
 }
 
 fn load_profile_into_card(idx: usize) {
-    let idx = idx % PROFILE_COUNT;
-    let p = &PESTER_PROFILES[idx];
+    let list = active_profiles();
+    let idx = idx % list.len();
+    let p = &list[idx];
+    let rear_tex = if is_lucia_mode() { TEX_CONTACT_LUCIA } else { TEX_CONTACT_JASON };
     ACTIVE_PROFILE_IDX.store(idx as i32, Ordering::Release);
     unsafe {
         let root = &mut *ROOT_DATA.get();
@@ -1408,7 +1714,7 @@ fn load_profile_into_card(idx: usize) {
         root.dating.matched_text = TXT_PESTER_MATCHED_BASE + idx as u32;
         root.dating.profile_tiled_tex_id = p.portrait_tex_id;
         root.dating.front_profile_tiled_tex_id = p.portrait_tex_id;
-        root.dating.rear_profile_tiled_tex_id = TEX_CONTACT_JASON;
+        root.dating.rear_profile_tiled_tex_id = rear_tex;
     }
     PENDING_CARD_NOTIFY.store(true, Ordering::Release);
 }
@@ -1485,13 +1791,14 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
             if ensure_registered_ui_thread() {
                 TILE_FOCUSED.store(false, Ordering::Release);
                 crate::fappages::set_custom_home_banner(None);
-                let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (PROFILE_COUNT - 1) as i32) as usize;
+                let list = active_profiles();
+                let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
                 load_profile_into_card(cur);
                 VIEW_STATE.store(PesterView::Swiping as u8, Ordering::Release);
                 let ok = request_cellphone_transition(TRANS_TO_APP_DATING);
                 tracing::info!(
                     "intimacy/pester: launched Pester dating app on profile #{cur} '{}' via to_app_dating (ok={ok})",
-                    PESTER_PROFILES[cur].display_name
+                    list[cur].display_name
                 );
                 return true;
             }
@@ -1501,15 +1808,16 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
 
     // 2. Inside Pester Swipe Deck (`app_dating_main`)
     if view == PesterView::Swiping as u8 {
-        let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (PROFILE_COUNT - 1) as i32) as usize;
+        let list = active_profiles();
+        let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
         match classify_swipe_event(event_hash, hash_param) {
             SwipeAction::Dislike => {
-                let next = (cur + 1) % PROFILE_COUNT;
+                let next = (cur + 1) % list.len();
                 load_profile_into_card(next);
                 tracing::info!(
                     "intimacy/pester: DISLIKE '{}' -> showing profile #{next} '{}'",
-                    PESTER_PROFILES[cur].display_name,
-                    PESTER_PROFILES[next].display_name
+                    list[cur].display_name,
+                    list[next].display_name
                 );
                 return true;
             }
@@ -1526,7 +1834,7 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
                 let ok = request_cellphone_transition(TRANS_TO_DATING_APP_MATCH);
                 tracing::info!(
                     "intimacy/pester: IT'S A MATCH with #{cur} '{}' -> to_dating_app_match (ok={ok})",
-                    PESTER_PROFILES[cur].display_name
+                    list[cur].display_name
                 );
                 return true;
             }
@@ -1552,15 +1860,16 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
         if is_exit_event_hash(hash_param) || is_exit_event_hash(event_hash) {
             MSG_INPUT_ARMED.store(false, Ordering::Release);
             SWIPE_RETURNED_AT_MS.store(crate::now_ms(), Ordering::Release);
-            let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (PROFILE_COUNT - 1) as i32) as usize;
-            let next = (cur + 1) % PROFILE_COUNT;
+            let list = active_profiles();
+            let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
+            let next = (cur + 1) % list.len();
             load_profile_into_card(next);
             VIEW_STATE.store(PesterView::Swiping as u8, Ordering::Release);
             // Verified in `d24831fcada6f813.zmt`: `app_dating_match`'s LinkMap maps `to_dating_app_match` -> `^` (`app_dating_main`).
             let ok = request_cellphone_transition(TRANS_TO_DATING_APP_MATCH);
             tracing::info!(
                 "intimacy/pester: back from match screen -> returning to swipe deck on #{next} '{}' (ok={ok})",
-                PESTER_PROFILES[next].display_name
+                list[next].display_name
             );
             return true;
         }
@@ -1571,17 +1880,18 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
 }
 
 /// Called from `lib.rs::tick_frame` when the player activates `"Message <Name> on WhatUp!"`
-/// on `SCRN_App_Dating_Match`. Closes Pester cleanly and opens her free WhatUp! chatroom!
+/// on `SCRN_App_Dating_Match`. Closes Pester cleanly and opens their free WhatUp! chatroom!
 pub fn on_match_message_triggered() {
     if VIEW_STATE.load(Ordering::Acquire) != PesterView::Matched as u8 {
         return;
     }
-    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (PROFILE_COUNT - 1) as i32) as usize;
+    let list = active_profiles();
+    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
     close_pester_state();
     crate::phone::open_pester_match_chat(idx);
     tracing::info!(
         "intimacy/pester: 'Message on WhatUp!' triggered for match #{idx} '{}' -> opening native WhatUp! chat",
-        PESTER_PROFILES[idx].display_name
+        list[idx].display_name
     );
 }
 
@@ -1594,7 +1904,20 @@ pub fn tick() {
     }
 
     let player_ped = local_player_ped().filter(|&p| is_ped_live(p));
-    let unlocked = player_ped.is_some_and(|ped| is_jason_ped(ped) && !is_on_mission());
+    let protag = player_ped.and_then(|_| active_protagonist());
+    let unlocked = protag.is_some() && !is_on_mission();
+    if let Some(p) = protag {
+        let want_lucia = p == ActiveProtagonist::Lucia;
+        if want_lucia != LUCIA_MODE.load(Ordering::Acquire) {
+            close_pester_state();
+            sync_roster_for_protagonist(want_lucia);
+            tracing::info!(
+                "intimacy/pester: switched active roster -> {} ({} profiles)",
+                if want_lucia { "Lucia (Men)" } else { "Jason (Women)" },
+                active_profiles().len(),
+            );
+        }
+    }
     let prev = UNLOCKED_CACHED.swap(unlocked, Ordering::AcqRel);
     if unlocked != prev {
         tracing::info!("intimacy/pester: gate state -> unlocked={unlocked}");
@@ -1698,6 +2021,19 @@ mod tests {
             assert_eq!(spec.rate_usd, 0, "Pester date {} must be free ($0)", p.display_name);
             assert!(!spec.is_mandy_bootycall);
             assert!(!spec.requires_pipework);
+        }
+        assert_eq!(PESTER_MALE_PROFILES.len(), MALE_PROFILE_COUNT);
+        let mut seen_male_outfits = std::collections::HashSet::new();
+        for (i, p) in PESTER_MALE_PROFILES.iter().enumerate() {
+            assert_ne!(p.model_key, 0, "male profile {i} missing model_key");
+            assert_ne!(p.portrait_tex_id, 0, "male profile {i} missing portrait");
+            assert!(p.outfit_id.is_some(), "male profile {i} missing outfit_id");
+            assert!(
+                seen_male_outfits.insert((p.model_key, p.outfit_id.unwrap())),
+                "duplicate male ped/outfit on profile {i}"
+            );
+            let prof = PESTER_MALE_NUDE_PROFILES[i];
+            assert!(!prof.is_jason && prof.genitals != 0, "male profile {i} missing male genital profile");
         }
     }
 }

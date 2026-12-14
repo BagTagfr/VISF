@@ -25,6 +25,7 @@ pub const TXT_CRIB_BODY: u32 = 0xBEBE_5005;
 pub const TXT_ESCORT_TITLE: u32 = 0xBEBE_5006;
 pub const TXT_ESCORT_BODY: u32 = 0xBEBE_5007;
 pub const TXT_CHOICE_KEEP_OUTFIT: u32 = 0xBEBE_5008;
+pub const TXT_CHOICE_KEEP_OUTFITS_MALE: u32 = 0xBEBE_5009;
 
 // Verified `UI_EVENT_CHANNEL_FEED` (`channel == 0`) button event hashes (`0x1427E6650`, `0x1428B9857`).
 const UI_CHANNEL_FEED: u32 = 0;
@@ -62,6 +63,7 @@ pub fn register_labels() {
     );
     bbc_mods::pause_entries::set_label(TXT_CHOICE_BIKINI, Some(c"Have Sex (Her Bikini)"));
     bbc_mods::pause_entries::set_label(TXT_CHOICE_KEEP_OUTFIT, Some(c"Have Sex (Her Outfit)"));
+    bbc_mods::pause_entries::set_label(TXT_CHOICE_KEEP_OUTFITS_MALE, Some(c"Have Sex (Keep Outfits)"));
     bbc_mods::pause_entries::set_label(TXT_CHOICE_NUDE, Some(c"Have Sex (Completely Nude)"));
     bbc_mods::pause_entries::set_label(TXT_CHOICE_DECLINE, Some(c"Not Now"));
     bbc_mods::pause_entries::set_label(TXT_ESCORT_TITLE, Some(c"FAPPAGES"));
@@ -106,7 +108,7 @@ pub fn open_kitchen_choice_modal(from_mission: bool) {
 }
 
 /// Queues opening GTA 6's native Modal Choice Dialog for any companion safehouse hangout (`from_mission = false`).
-pub fn open_companion_crib_choice_modal(display_name: &str, is_mandy: bool) {
+pub fn open_companion_crib_choice_modal(display_name: &str, is_mandy: bool, is_male_partner: bool) {
     if is_mandy {
         open_crib_choice_modal();
         return;
@@ -117,22 +119,26 @@ pub fn open_companion_crib_choice_modal(display_name: &str, is_mandy: bool) {
     if let Ok(title) = std::ffi::CString::new(display_name.to_uppercase()) {
         bbc_mods::pause_entries::set_label(TXT_ESCORT_TITLE, Some(Box::leak(title.into_boxed_c_str())));
     }
+    let pronoun = if is_male_partner { "him" } else { "her" };
     if let Ok(body) = std::ffi::CString::new(format!(
-        "{display_name} leans in close at your place. How do you want to spend time with her?"
+        "{display_name} leans in close at your place. How do you want to spend time with {pronoun}?"
     )) {
         bbc_mods::pause_entries::set_label(TXT_ESCORT_BODY, Some(Box::leak(body.into_boxed_c_str())));
     }
+    let accept_lbl = if is_male_partner { TXT_CHOICE_KEEP_OUTFITS_MALE } else { TXT_CHOICE_KEEP_OUTFIT };
     PENDING_CHOICE.store(CHOICE_NONE, Ordering::Release);
     MODAL_FROM_MISSION.store(false, Ordering::Release);
     MODAL_PENDING_OPEN.store(true, Ordering::Release);
     crate::undress::request_open_modal(
         TXT_ESCORT_TITLE,
         TXT_ESCORT_BODY,
-        TXT_CHOICE_KEEP_OUTFIT,
+        accept_lbl,
         TXT_CHOICE_NUDE,
         TXT_CHOICE_DECLINE,
     );
-    tracing::info!("intimacy: queued native GTA 6 escort crib modal choice dialog ({display_name})");
+    tracing::info!(
+        "intimacy: queued native GTA 6 companion crib modal choice dialog ({display_name}, male={is_male_partner})"
+    );
 }
 
 /// Queues opening GTA 6's native Modal Choice Dialog for Mandy's safehouse hangout (`from_mission = false`).

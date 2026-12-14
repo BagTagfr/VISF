@@ -1,0 +1,131 @@
+{
+  "id": "lucia_table_pleasure",
+  "name": "Lucia Table & Counter Pleasure (6 Positions)",
+  "version": 1,
+  "anchor_type": "table",
+  "stages": [
+    {
+      "id": "01_table_romantic_kiss",
+      "label": "Counter Romantic Kiss",
+      "file": "01_table_romantic_kiss.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "top",
+      "actor0_offset": [
+        -0.1152,
+        0.0,
+        -0.016
+      ],
+      "actor1_offset": [
+        -0.1239,
+        -0.0032,
+        -0.0017
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "02_table_fingering",
+      "label": "Counter Fingering",
+      "file": "02_table_fingering.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0017,
+        0.0,
+        0.2939
+      ],
+      "actor1_offset": [
+        -0.0017,
+        0.0,
+        0.2939
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "03_table_cunnilingus",
+      "label": "Counter Cunnilingus",
+      "file": "03_table_cunnilingus.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0095,
+        0.1073,
+        0.3538
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0,
+        0.2463
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "04_table_cunnilingus_fng",
+      "label": "Table Cunnilingus & Fingering",
+      "file": "04_table_cunnilingus_fng.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0042,
+        0.1236,
+        0.2039
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0,
+        0.1325
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "05_table_edge_cunnilingus",
+      "label": "Table Edge Cunnilingus",
+      "file": "05_table_edge_cunnilingus.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0903,
+        0.0416,
+        -0.0161
+      ],
+      "actor1_offset": [
+        0.0523,
+        0.0,
+        -0.0389
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "06_table_romantic_miss",
+      "label": "Table Romantic Missionary",
+      "file": "06_table_romantic_miss.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0023,
+        0.0,
+        0.1375
+      ],
+      "actor1_offset": [
+        -0.0073,
+        -0.1093,
+        -0.0012
+      ],
+      "penis_bend_deg": -2.0,
+      "oral_role": "none"
+    }
+  ]
+}

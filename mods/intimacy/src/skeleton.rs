@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::math::{Quat, Vec3, joaat32, pack_world_pos};
-use crate::pack::ActorClip;
+use crate::pack::{ActorClip, OralRole};
 use crate::rva::{
     ENT_FWD_OFF, ENT_POS_OFF, ENT_RIGHT_OFF, ENT_UP_OFF, RVA_COMPUTE_BONE_OBJ, RVA_SMH_COMPUTE_BBOX,
     RVA_SMH_PACK_BBOX, base, bone_index_from_tag, entity_skeleton, is_ped_live, is_valid_ptr, rd,
@@ -40,6 +40,7 @@ static BUTT_PHYSICS_ENABLED: AtomicBool = AtomicBool::new(true);
 static ACTOR_PED: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static ACTOR_SKEL: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static ACTOR_HEAD_IDX: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+static ACTOR_PELVIS_IDX: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 const MAX_GROOMS_PER_ACTOR: usize = 32;
 static ACTIVE_GROOMS: [[AtomicUsize; MAX_GROOMS_PER_ACTOR]; 2] = [
     [const { AtomicUsize::new(0) }; MAX_GROOMS_PER_ACTOR],
@@ -51,6 +52,9 @@ static ORAL_MOUTH_OPEN_BITS: AtomicU32 = AtomicU32::new(0);
 static ORAL_MOUTH_TARGET_W: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static ORAL_MOUTH_TARGET_VALID: AtomicBool = AtomicBool::new(false);
 static ORAL_LOCK_LOG_BUDGET: AtomicU64 = AtomicU64::new(0);
+static ORAL_VAGINA_TARGET_W: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static ORAL_VAGINA_TARGET_VALID: AtomicBool = AtomicBool::new(false);
+static MALE_ORAL_TRACK_LOG_BUDGET: AtomicU64 = AtomicU64::new(0);
 static POSE_HITS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static UPDATE_HITS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static UNREMAPPED_PARENTS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -64,7 +68,7 @@ static SMH_SIM_LOG_BUDGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0
 static SMH_SIM_RESETS: AtomicU64 = AtomicU64::new(0);
 static SECMO_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
 static EXPR_HITS: AtomicU64 = AtomicU64::new(0);
-static EXPR_DOF_MATCHES: AtomicU64 = AtomicU64::new(0);
+static EXPR_DOF_MATCHES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static BLEND_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn track_active_groom(actor_idx: usize, groom: usize) {
@@ -206,6 +210,10 @@ const HELPER_RESET_BONES: &[&str] = &[
 ];
 
 const SKEL_HEAD_TAG: u32 = 0x34C5_3E77;
+/// Verified `joaat32("SKEL_Pelvis")` (`math.rs`).
+const SKEL_PELVIS_TAG: u32 = 0x8133_DE19;
+/// Verified `bodygenitalsgen_fr1_008` vaginal entrance in `SKEL_Pelvis` local space (`core_restofworld.rpf @ 0xb01010`).
+const FR1_VAGINA_IN_PELVIS: Vec3 = Vec3::new(0.1333, 0.0150, 0.0);
 const FB_JAW_TAG: u32 = 0x067C_5ECA;
 const BM_CHIN_TAG: u32 = 0xFBE4_A1C8;
 const BM_L_CHEEK_TAG: u32 = 0x318E_D271;
@@ -506,6 +514,7 @@ struct OralMouthRig {
     part1_sample_names: Vec<String>,
 }
 
+#[allow(dead_code)]
 impl OralMouthRig {
     fn empty() -> Self {
         Self {
@@ -568,6 +577,7 @@ struct DriverState {
     penis_bend_deg: f32,
     prev_oral_mouth_open: f32,
     oral_mouth_open: f32,
+    oral_role: OralRole,
     last_dt_secs: f32,
     sim_frame: u64,
     breast_phys: BreastPhysicsState,
@@ -595,6 +605,7 @@ static DRIVER: Mutex<DriverState> = Mutex::new(DriverState {
     penis_bend_deg: 0.0,
     prev_oral_mouth_open: 0.0,
     oral_mouth_open: 0.0,
+    oral_role: OralRole::None,
     last_dt_secs: 0.016,
     sim_frame: 0,
     breast_phys: BreastPhysicsState::new(),
@@ -960,7 +971,7 @@ pub fn log_diagnostics(tag: &str) {
             usize::from(slot.oral_rig.fb_jaw.is_some()),
             slot.oral_rig.part1_bones.len(),
             EXPR_HITS.load(Ordering::Relaxed),
-            EXPR_DOF_MATCHES.load(Ordering::Relaxed),
+            EXPR_DOF_MATCHES[idx].load(Ordering::Relaxed),
             POSE_HITS[idx].load(Ordering::Relaxed),
             UPDATE_HITS[idx].load(Ordering::Relaxed),
             UNREMAPPED_PARENTS[idx].load(Ordering::Relaxed),
@@ -1055,6 +1066,7 @@ pub fn set_stage(
     actor_clips: &[ActorClip],
     stage_penis_bend_deg: f32,
     oral_mouth_open: f32,
+    oral_role: OralRole,
     crossfade: bool,
 ) -> bool {
     if actor_clips.len() < 2 {
@@ -1091,13 +1103,19 @@ pub fn set_stage(
     st.stage_penis_bend_deg = stage_penis_bend_deg;
     st.prev_oral_mouth_open = if crossfade { cur_oral } else { oral_mouth_open };
     st.oral_mouth_open = oral_mouth_open;
+    st.oral_role = oral_role;
     st.blend = if crossfade { 0.0 } else { 1.0 };
     let initial_open = if crossfade { cur_oral } else { oral_mouth_open };
     ORAL_MOUTH_OPEN_BITS.store(initial_open.to_bits(), Ordering::Release);
-    if oral_mouth_open > 0.005 {
+    if oral_mouth_open > 0.005 && oral_role.female_gives_oral() {
         ORAL_LOCK_LOG_BUDGET.store(3, Ordering::Relaxed);
     } else {
         ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
+    }
+    if oral_mouth_open > 0.005 && oral_role.male_gives_oral() {
+        MALE_ORAL_TRACK_LOG_BUDGET.store(3, Ordering::Relaxed);
+    } else {
+        ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
     }
     if !crossfade {
         st.breast_phys.reset();
@@ -1145,7 +1163,7 @@ pub fn set_stage(
         let breast_rig = if i == 1 { resolve_breast_rig(skels[i]) } else { [None, None] };
         let butt_rig = if i == 1 { resolve_butt_rig(skels[i]) } else { ButtRig::empty() };
         let limb_helpers = resolve_limb_helpers(skels[i]);
-        let oral_rig = if i == 1 { resolve_oral_mouth_rig(skels[i]) } else { OralMouthRig::empty() };
+        let oral_rig = resolve_oral_mouth_rig(skels[i]);
         st.actors[i] = Some(ActorPoseSlot {
             ped: peds[i],
             skel: skels[i],
@@ -1167,6 +1185,8 @@ pub fn set_stage(
         ACTOR_SKEL[i].store(skels[i], Ordering::Release);
         let head_idx = bone_index_from_tag(skels[i], SKEL_HEAD_TAG).unwrap_or(-1);
         ACTOR_HEAD_IDX[i].store(head_idx, Ordering::Release);
+        let pelvis_idx = bone_index_from_tag(skels[i], SKEL_PELVIS_TAG).unwrap_or(-1);
+        ACTOR_PELVIS_IDX[i].store(pelvis_idx, Ordering::Release);
     }
     st.blend_duration = if crossfade {
         (0.35 + max_root_jump * 0.45).clamp(0.35, 0.90)
@@ -1200,7 +1220,8 @@ pub fn set_stage(
         SMH_SIM_RESETS.store(0, Ordering::Relaxed);
         SECMO_SUPPRESSED.store(0, Ordering::Relaxed);
         EXPR_HITS.store(0, Ordering::Relaxed);
-        EXPR_DOF_MATCHES.store(0, Ordering::Relaxed);
+        EXPR_DOF_MATCHES[0].store(0, Ordering::Relaxed);
+        EXPR_DOF_MATCHES[1].store(0, Ordering::Relaxed);
     }
 
     ACTIVE.store(true, Ordering::Release);
@@ -1370,8 +1391,11 @@ pub fn clear() {
     ACTOR_SKEL[1].store(0, Ordering::Release);
     ACTOR_HEAD_IDX[0].store(-1, Ordering::Release);
     ACTOR_HEAD_IDX[1].store(-1, Ordering::Release);
+    ACTOR_PELVIS_IDX[0].store(-1, Ordering::Release);
+    ACTOR_PELVIS_IDX[1].store(-1, Ordering::Release);
     ORAL_MOUTH_OPEN_BITS.store(0, Ordering::Release);
     ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
+    ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
     if let Ok(mut st) = DRIVER.lock() {
         st.actors = [None, None];
         st.prev_stage_lift_z = 0.0;
@@ -1379,6 +1403,7 @@ pub fn clear() {
         st.stage_penis_bend_deg = 0.0;
         st.prev_oral_mouth_open = 0.0;
         st.oral_mouth_open = 0.0;
+        st.oral_role = OralRole::None;
         st.breast_phys.reset();
         st.butt_phys.reset();
     }
@@ -1559,10 +1584,25 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
     let u0 = unsafe { rebuild_object_matrices_range(skel, 0, split) };
     if idx == 1 {
         if let Ok(mut st) = DRIVER.lock() {
-            unsafe { publish_oral_mouth_target(skel, &st) };
+            if st.oral_role.female_gives_oral() {
+                unsafe { publish_oral_mouth_target(skel, &st) };
+            } else {
+                ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
+            }
+            if st.oral_role.male_gives_oral() {
+                unsafe { publish_oral_vagina_target(skel, &st) };
+            } else {
+                ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
+            }
             if BREAST_PHYSICS_ENABLED.load(Ordering::Relaxed) || BUTT_PHYSICS_ENABLED.load(Ordering::Relaxed) {
                 unsafe { apply_breast_physics(skel, &mut st) };
                 unsafe { apply_butt_physics(skel, &mut st) };
+            }
+        }
+    } else if idx == 0 && ORAL_VAGINA_TARGET_VALID.load(Ordering::Acquire) {
+        if let Ok(st) = DRIVER.lock() {
+            if st.oral_role.male_gives_oral() {
+                unsafe { apply_male_oral_head_track(skel, &st, split) };
             }
         }
     }
@@ -1573,7 +1613,9 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
     }
     if idx == 0 && ORAL_MOUTH_TARGET_VALID.load(Ordering::Acquire) {
         if let Ok(st) = DRIVER.lock() {
-            unsafe { apply_oral_penis_lock(skel, &st) };
+            if st.oral_role.female_gives_oral() {
+                unsafe { apply_oral_penis_lock(skel, &st) };
+            }
         }
     }
 }
@@ -1722,13 +1764,17 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
     // For Mandy & hero peds, `hook_expr_process_all` (`0x14011B580`) drives Rockstar's native
     // `FaceEngine` expressions (`FacialTranslation` -> lips, jaw, teeth, tongue, AND GPU MorphShapes)
     // directly so bones and morph blendshapes stay 100% synchronized.
-    if actor_idx == 1 && EXPR_DOF_MATCHES.load(Ordering::Relaxed) == 0 {
+    let actor_giving_oral = (actor_idx == 1 && st.oral_role.female_gives_oral())
+        || (actor_idx == 0 && st.oral_role.male_gives_oral());
+    if actor_giving_oral && EXPR_DOF_MATCHES[actor_idx].load(Ordering::Relaxed) == 0 {
         let mouth_open = st.prev_oral_mouth_open + (st.oral_mouth_open - st.prev_oral_mouth_open) * smoothstep(blend);
         if mouth_open > 0.005 {
             unsafe {
                 apply_oral_mouth_pose(
                     actor,
                     mouth_open,
+                    actor_idx == 0 && st.oral_role.male_gives_oral(),
+                    st.time_secs,
                     pose_buf,
                     remap_base,
                     total_bones,
@@ -1778,6 +1824,8 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
 unsafe fn apply_oral_mouth_pose(
     actor: &ActorPoseSlot,
     open: f32,
+    is_male_oral: bool,
+    anim_t: f32,
     pose_buf: usize,
     remap_base: usize,
     total_bones: i32,
@@ -1833,12 +1881,18 @@ unsafe fn apply_oral_mouth_pose(
         }
     }
 
-    // 4) Relax tongue slightly downward (`FB_Tongue01..03`).
+    // 4) Position tongue (`FB_Tongue01..03`): relax downward during female-to-male oral,
+    //    or pulse rhythmically forward (+Y) during male-to-female cunnilingus / facesitting.
+    let lick_fwd = if is_male_oral {
+        (0.004 + 0.007 * (0.5 + 0.5 * (anim_t * 7.5).sin())) * w
+    } else {
+        0.0
+    };
     for tg in &rig.tongues {
         if let Some(slot) = slot_of(tg.bone_idx) {
             let dst = pose_buf + slot * 0x30;
             let t_w = unsafe { rd::<f32>(dst + 0x1C) }.unwrap_or(0.0);
-            let t_new = tg.t_def.add(Vec3::new(-0.004 * w, 0.0, 0.0));
+            let t_new = tg.t_def.add(Vec3::new(-0.004 * w, lick_fwd, 0.0));
             unsafe {
                 std::ptr::write_unaligned((dst + 0x10) as *mut [f32; 4], [t_new.x, t_new.y, t_new.z, t_w]);
             }
@@ -1866,13 +1920,16 @@ pub extern "system" fn hook_expr_process_all(
             let a1 = ACTOR_SKEL[1].load(Ordering::Relaxed);
             if skel == a0 {
                 let now = crate::now_ms();
-                let _ = unsafe { crate::face::inject_actor_facial_dofs(frame_proxy, 0, now) };
+                let hits = unsafe { crate::face::inject_actor_facial_dofs(frame_proxy, 0, now) };
+                if hits > 0 {
+                    EXPR_DOF_MATCHES[0].fetch_add(hits as u64, Ordering::Relaxed);
+                }
             } else if skel == a1 {
                 let now = crate::now_ms();
                 let hits = unsafe { crate::face::inject_actor_facial_dofs(frame_proxy, 1, now) };
                 EXPR_HITS.fetch_add(1, Ordering::Relaxed);
                 if hits > 0 {
-                    EXPR_DOF_MATCHES.fetch_add(hits as u64, Ordering::Relaxed);
+                    EXPR_DOF_MATCHES[1].fetch_add(hits as u64, Ordering::Relaxed);
                 }
             }
         }
@@ -2545,6 +2602,174 @@ unsafe fn apply_oral_penis_lock(skel: usize, st: &DriverState) {
         let corr_deg = 2.0 * dq_obj.w.abs().min(1.0).acos().to_degrees();
         tracing::info!(
             "intimacy[oral_lock] locked shaft -> mouth (dist={:.3}m, corr={:.1}deg, open={:.2})",
+            dist_sq.sqrt(),
+            corr_deg,
+            open
+        );
+    }
+}
+
+/// Computes actor 1's (female / Lucia's) live world-space vaginal entrance (`FR1_VAGINA_IN_PELVIS` in
+/// `SKEL_Pelvis` local space, verified from `core_restofworld.rpf @ 0xb01010`) and publishes it lock-free
+/// so actor 0's head gently tracks toward it during cunnilingus / facesitting / mutual 69.
+unsafe fn publish_oral_vagina_target(skel: usize, st: &DriverState) {
+    let open = f32::from_bits(ORAL_MOUTH_OPEN_BITS.load(Ordering::Relaxed));
+    if open <= 0.005 {
+        ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
+        return;
+    }
+    let Some(actor) = st.actors[1].as_ref() else { return };
+    if actor.skel != skel {
+        return;
+    }
+    let pelvis_idx = ACTOR_PELVIS_IDX[1].load(Ordering::Relaxed);
+    if pelvis_idx < 0 {
+        return;
+    }
+    let (Some(pose_buf), Some(total_bones), Some(active_slots)) = (
+        unsafe { rd::<usize>(skel) },
+        unsafe { rd::<i32>(skel + 0x1D4) },
+        unsafe { rd::<i32>(skel + 0x1D8) },
+    ) else {
+        return;
+    };
+    if !is_valid_ptr(pose_buf) || pelvis_idx >= total_bones || active_slots <= 0 {
+        return;
+    }
+    let n = active_slots as usize;
+    let obj_base = pose_buf + n * 0x30 + 0x30;
+    let remap_base = pose_buf + n * 0x60 + 0x30;
+    let slot = unsafe { rd::<i16>(remap_base + (pelvis_idx as usize) * 2) }.unwrap_or(-1);
+    if slot < 0 || (slot as i32) >= active_slots {
+        return;
+    }
+    let pp = obj_base + (slot as usize) * 0x30;
+    let pq_r = unsafe { rd::<[f32; 4]>(pp) }.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let pt_r = unsafe { rd::<[f32; 3]>(pp + 0x10) }.unwrap_or([0.0; 3]);
+    let pq = Quat::new(pq_r[0], pq_r[1], pq_r[2], pq_r[3]).normalize();
+    let pt = Vec3::new(pt_r[0], pt_r[1], pt_r[2]);
+    let vag_obj = pt.add(pq.rotate_vec(FR1_VAGINA_IN_PELVIS));
+
+    let sblend = smoothstep(st.blend);
+    let interp_off = actor.prev_root_offset.lerp(actor.clip.root_offset, sblend);
+    let interp_yaw = actor.prev_root_yaw + (actor.clip.root_yaw - actor.prev_root_yaw) * sblend;
+    let world_pos = st.anchor.add(interp_off.add(actor.nudge_xyz).rotate_z(st.anchor_yaw));
+    let world_yaw = st.anchor_yaw + interp_yaw + actor.nudge_yaw;
+    let vag_w = world_pos.add(vag_obj.rotate_z(world_yaw));
+    if vag_w.x.is_finite() && vag_w.y.is_finite() && vag_w.z.is_finite() {
+        ORAL_VAGINA_TARGET_W[0].store(vag_w.x.to_bits(), Ordering::Relaxed);
+        ORAL_VAGINA_TARGET_W[1].store(vag_w.y.to_bits(), Ordering::Relaxed);
+        ORAL_VAGINA_TARGET_W[2].store(vag_w.z.to_bits(), Ordering::Relaxed);
+        ORAL_VAGINA_TARGET_VALID.store(true, Ordering::Release);
+    }
+}
+
+/// Gently aims actor 0's (male partner's) `SKEL_Head` face (+Y) toward actor 1's live `FR1_VAGINA_IN_PELVIS`
+/// target during `OralRole::MaleToFemale` / `Mutual69` stages (clamped to ±22 deg so neck anatomy stays
+/// completely natural). Runs right before `part1+` rebuild so all facial/jaw/tongue/eye/hair bones follow
+/// in lockstep with zero lag.
+unsafe fn apply_male_oral_head_track(skel: usize, st: &DriverState, part0_split: i32) {
+    if !ORAL_VAGINA_TARGET_VALID.load(Ordering::Acquire) {
+        return;
+    }
+    let open = f32::from_bits(ORAL_MOUTH_OPEN_BITS.load(Ordering::Relaxed));
+    if open <= 0.005 {
+        return;
+    }
+    let Some(actor) = st.actors[0].as_ref() else { return };
+    if actor.skel != skel {
+        return;
+    }
+    let head_idx = ACTOR_HEAD_IDX[0].load(Ordering::Relaxed);
+    if head_idx < 0 {
+        return;
+    }
+    let (Some(pose_buf), Some(total_bones), Some(active_slots)) = (
+        unsafe { rd::<usize>(skel) },
+        unsafe { rd::<i32>(skel + 0x1D4) },
+        unsafe { rd::<i32>(skel + 0x1D8) },
+    ) else {
+        return;
+    };
+    if !is_valid_ptr(pose_buf) || head_idx >= total_bones || active_slots <= 0 {
+        return;
+    }
+    let n = active_slots as usize;
+    let obj_base = pose_buf + n * 0x30 + 0x30;
+    let remap_base = pose_buf + n * 0x60 + 0x30;
+    let slot_of = |bidx: i32| -> Option<usize> {
+        if bidx < 0 || bidx >= total_bones {
+            return None;
+        }
+        let s = unsafe { rd::<i16>(remap_base + (bidx as usize) * 2) }.unwrap_or(-1);
+        if s >= 0 && (s as i32) < active_slots { Some(s as usize) } else { None }
+    };
+    let Some(head_slot) = slot_of(head_idx) else { return };
+
+    let hp = obj_base + head_slot * 0x30;
+    let hq_r = unsafe { rd::<[f32; 4]>(hp) }.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let ht_r = unsafe { rd::<[f32; 3]>(hp + 0x10) }.unwrap_or([0.0; 3]);
+    let hq = Quat::new(hq_r[0], hq_r[1], hq_r[2], hq_r[3]).normalize();
+    let ht = Vec3::new(ht_r[0], ht_r[1], ht_r[2]);
+
+    let sblend = smoothstep(st.blend);
+    let interp_off = actor.prev_root_offset.lerp(actor.clip.root_offset, sblend);
+    let interp_yaw = actor.prev_root_yaw + (actor.clip.root_yaw - actor.prev_root_yaw) * sblend;
+    let world_pos0 = st.anchor.add(interp_off.add(actor.nudge_xyz).rotate_z(st.anchor_yaw));
+    let world_yaw0 = st.anchor_yaw + interp_yaw + actor.nudge_yaw;
+
+    let vag_w = Vec3::new(
+        f32::from_bits(ORAL_VAGINA_TARGET_W[0].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_VAGINA_TARGET_W[1].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_VAGINA_TARGET_W[2].load(Ordering::Relaxed)),
+    );
+    let head_w = world_pos0.add(ht.rotate_z(world_yaw0));
+    let target_w = vag_w.sub(head_w);
+    let dist_sq = target_w.len_sq();
+    // Only engage when actor0's head is within plausible cunnilingus / facesitting proximity (5 cm .. 45 cm).
+    if !(0.0025..=0.2025).contains(&dist_sq) {
+        return;
+    }
+
+    let target_dir_obj = target_w.rotate_z(-world_yaw0).normalize();
+    let cur_fwd_obj = hq.rotate_vec(Vec3::new(0.0, 1.0, 0.0)).normalize();
+    let w_blend = (open.clamp(0.0, 1.0) * 0.85).clamp(0.0, 0.85);
+    let dq_obj = Quat::IDENTITY.slerp(
+        quat_from_to_clamped(cur_fwd_obj, target_dir_obj, 22.0f32.to_radians()),
+        w_blend,
+    );
+
+    let part0_count = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
+    let sd0 = unsafe { rd::<usize>(skel + 0x18) }.unwrap_or(0);
+    let part0_parents = if is_valid_ptr(sd0) { unsafe { rd::<usize>(sd0 + 0x40) }.unwrap_or(0) } else { 0 };
+    let extra_parents = unsafe { rd::<usize>(skel + 0x198) }.unwrap_or(0);
+    let parent_idx = unsafe { get_bone_parent(head_idx, part0_count, part0_parents, extra_parents) };
+    let Some(pslot) = slot_of(parent_idx) else { return };
+    let pp = obj_base + pslot * 0x30;
+    let pq_r = unsafe { rd::<[f32; 4]>(pp) }.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let pq = Quat::new(pq_r[0], pq_r[1], pq_r[2], pq_r[3]).normalize();
+
+    let head_loc_ptr = pose_buf + head_slot * 0x30;
+    let hlq_r = unsafe { rd::<[f32; 4]>(head_loc_ptr) }.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let hlq_old = Quat::new(hlq_r[0], hlq_r[1], hlq_r[2], hlq_r[3]).normalize();
+    let dq_parent = pq.conj().mul(dq_obj).mul(pq).normalize();
+    let hlq_new = dq_parent.mul(hlq_old).normalize();
+    let oq_new = pq.mul(hlq_new).normalize();
+    unsafe {
+        std::ptr::write_unaligned(head_loc_ptr as *mut [f32; 4], [hlq_new.x, hlq_new.y, hlq_new.z, hlq_new.w]);
+        std::ptr::write_unaligned(hp as *mut [f32; 4], [oq_new.x, oq_new.y, oq_new.z, oq_new.w]);
+        if head_idx + 1 < part0_split {
+            let _ = rebuild_object_matrices_range(skel, head_idx + 1, part0_split);
+        }
+    }
+
+    let should_log = MALE_ORAL_TRACK_LOG_BUDGET
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_sub(1))
+        .is_ok();
+    if should_log {
+        let corr_deg = 2.0 * dq_obj.w.abs().min(1.0).acos().to_degrees();
+        tracing::info!(
+            "intimacy[male_oral] tracking actor0 head -> FR1_VAGINA_IN_PELVIS (dist={:.3}m, corr={:.1}deg, open={:.2})",
             dist_sq.sqrt(),
             corr_deg,
             open

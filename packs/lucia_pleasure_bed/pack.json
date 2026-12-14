@@ -1,0 +1,293 @@
+{
+  "id": "lucia_pleasure_bed",
+  "name": "Lucia Pleasure & Foreplay (14 Positions)",
+  "version": 1,
+  "anchor_type": "bed",
+  "stages": [
+    {
+      "id": "01_standing_kiss_breasts",
+      "label": "Romantic Kiss & Breast Caress",
+      "file": "01_standing_kiss_breasts.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "top",
+      "actor0_offset": [
+        0.0024,
+        -0.3136,
+        0.102
+      ],
+      "actor1_offset": [
+        0.0095,
+        -0.2898,
+        0.1032
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "02_foreplay_clit_caress",
+      "label": "Clit & Breast Foreplay",
+      "file": "02_foreplay_clit_caress.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.0634,
+        0.1052
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0634,
+        0.1052
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "03_nipple_licking",
+      "label": "Nipple Licking & Breast Play",
+      "file": "03_nipple_licking.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0,
+        0.2507,
+        0.0329
+      ],
+      "actor1_offset": [
+        -0.0,
+        0.2507,
+        0.0329
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "04_romantic_fingering",
+      "label": "Romantic Kiss & Fingering",
+      "file": "04_romantic_fingering.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.2843,
+        -0.0142,
+        0.6512
+      ],
+      "actor1_offset": [
+        0.2843,
+        -0.0142,
+        0.6512
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "05_deep_fingering",
+      "label": "Deep Vaginal Fingering",
+      "file": "05_deep_fingering.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.2637,
+        -0.0869,
+        0.0899
+      ],
+      "actor1_offset": [
+        -0.2637,
+        -0.0869,
+        0.0899
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "06_cunnilingus_foreplay",
+      "label": "Cunnilingus & Fingering",
+      "file": "06_cunnilingus_foreplay.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.3573,
+        -0.1118,
+        0.0943
+      ],
+      "actor1_offset": [
+        -0.2859,
+        -0.0004,
+        0.087
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "07_cunnilingus_clit",
+      "label": "Cunnilingus & Clit Tease",
+      "file": "07_cunnilingus_clit.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0007,
+        0.044,
+        0.0872
+      ],
+      "actor1_offset": [
+        0.0007,
+        0.0806,
+        -0.0782
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "08_kneel_cunnilingus_slow",
+      "label": "Kneeling Cunnilingus (Slow)",
+      "file": "08_kneel_cunnilingus_slow.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        0.1789,
+        0.0712
+      ],
+      "actor1_offset": [
+        0.0,
+        0.0978,
+        0.0421
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "09_kneel_cunnilingus_deep",
+      "label": "Kneeling Cunnilingus (Deep)",
+      "file": "09_kneel_cunnilingus_deep.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0001,
+        0.1431,
+        0.0451
+      ],
+      "actor1_offset": [
+        0.0001,
+        0.0923,
+        0.0429
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "10_facesitting_pleasure",
+      "label": "Facesitting Pleasure",
+      "file": "10_facesitting_pleasure.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0001,
+        -0.6217,
+        -0.058
+      ],
+      "actor1_offset": [
+        -0.0001,
+        -0.6397,
+        0.0496
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "11_romantic_cowgirl",
+      "label": "Romantic Cowgirl",
+      "file": "11_romantic_cowgirl.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0,
+        0.1539,
+        -0.0357
+      ],
+      "actor1_offset": [
+        0.0009,
+        0.11,
+        0.1046
+      ],
+      "penis_bend_deg": 10.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "12_passionate_missionary",
+      "label": "Passionate Missionary",
+      "file": "12_passionate_missionary.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0001,
+        -0.2633,
+        0.122
+      ],
+      "actor1_offset": [
+        -0.0001,
+        -0.257,
+        -0.0608
+      ],
+      "penis_bend_deg": -8.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "13_spooning_clit_rub",
+      "label": "Spooning & Clit Rub",
+      "file": "13_spooning_clit_rub.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.1565,
+        -0.0684,
+        0.0476
+      ],
+      "actor1_offset": [
+        0.156,
+        -0.028,
+        0.0307
+      ],
+      "penis_bend_deg": 14.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "14_romantic_carry",
+      "label": "Romantic Carry Embrace",
+      "file": "14_romantic_carry.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0003,
+        0.5215,
+        0.1034
+      ],
+      "actor1_offset": [
+        0.0002,
+        0.3227,
+        0.0831
+      ],
+      "penis_bend_deg": -16.0,
+      "oral_role": "none"
+    }
+  ]
+}

@@ -19,6 +19,39 @@ pub enum StripLevel {
     Full,
 }
 
+/// Direction of oral contact for a stage (`pack.json` optional `"oral_role"` field).
+/// Defaults cleanly to `FemaleToMale` when `oral_mouth_open > 0.005` on existing packs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OralRole {
+    None = 0,
+    FemaleToMale = 1,
+    MaleToFemale = 2,
+    Mutual69 = 3,
+}
+
+impl OralRole {
+    #[inline]
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::FemaleToMale,
+            2 => Self::MaleToFemale,
+            3 => Self::Mutual69,
+            _ => Self::None,
+        }
+    }
+
+    #[inline]
+    pub fn female_gives_oral(self) -> bool {
+        matches!(self, Self::FemaleToMale | Self::Mutual69)
+    }
+
+    #[inline]
+    pub fn male_gives_oral(self) -> bool {
+        matches!(self, Self::MaleToFemale | Self::Mutual69)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BoneTrack {
     pub bone_hash: u32,
@@ -54,6 +87,7 @@ pub struct Stage {
     pub strip: StripLevel,
     pub penis_bend_deg: f32,
     pub oral_mouth_open: f32,
+    pub oral_role: OralRole,
     pub clip: PanimClip,
 }
 
@@ -469,16 +503,33 @@ pub fn load_pack_dir(dir: &Path) -> Result<AnimPack, String> {
         let label = json_str_field(obj, "label").unwrap_or_else(|| sid.clone());
         let default_speed = json_f32_field(obj, "default_speed").unwrap_or(1.0).clamp(0.25, 3.0);
         let penis_bend_deg = json_f32_field(obj, "penis_bend_deg").unwrap_or(0.0).clamp(-45.0, 45.0);
-        let default_oral = {
-            let sid_l = sid.to_ascii_lowercase();
-            let lbl_l = label.to_ascii_lowercase();
-            if sid_l.contains("oral") || lbl_l.contains("oral") || sid_l.contains("blowjob") || lbl_l.contains("blowjob") {
-                1.0
-            } else {
-                0.0
-            }
-        };
+        let sid_l = sid.to_ascii_lowercase();
+        let lbl_l = label.to_ascii_lowercase();
+        let inferred_m2f = sid_l.contains("cunnilingus")
+            || lbl_l.contains("cunnilingus")
+            || sid_l.contains("facesit")
+            || lbl_l.contains("facesit")
+            || sid_l.contains("face_sit")
+            || lbl_l.contains("face sit")
+            || sid_l.contains("licking_pussy")
+            || lbl_l.contains("eating out")
+            || lbl_l.contains("pussy lick");
+        let inferred_69 = sid_l.contains("69") || lbl_l.contains("69") || sid_l.contains("sixtynine");
+        let inferred_f2m = !inferred_m2f
+            && !inferred_69
+            && (sid_l.contains("oral") || lbl_l.contains("oral") || sid_l.contains("blowjob") || lbl_l.contains("blowjob"));
+        let default_oral = if inferred_f2m || inferred_m2f || inferred_69 { 1.0 } else { 0.0 };
         let oral_mouth_open = json_f32_field(obj, "oral_mouth_open").unwrap_or(default_oral).clamp(0.0, 1.5);
+        let oral_role = match json_str_field(obj, "oral_role").as_deref() {
+            Some("none") => OralRole::None,
+            Some("female_to_male") => OralRole::FemaleToMale,
+            Some("male_to_female") => OralRole::MaleToFemale,
+            Some("mutual_69") => OralRole::Mutual69,
+            _ if inferred_69 => OralRole::Mutual69,
+            _ if inferred_m2f => OralRole::MaleToFemale,
+            _ if oral_mouth_open > 0.005 => OralRole::FemaleToMale,
+            _ => OralRole::None,
+        };
         let strip = match json_str_field(obj, "strip").as_deref() {
             Some("none") => StripLevel::None,
             Some("bottoms") => StripLevel::BottomsOnly,
@@ -486,7 +537,7 @@ pub fn load_pack_dir(dir: &Path) -> Result<AnimPack, String> {
             Some("top") => StripLevel::Top,
             _ => StripLevel::Full,
         };
-        stages.push(Stage { id: sid, label, default_speed, strip, penis_bend_deg, oral_mouth_open, clip });
+        stages.push(Stage { id: sid, label, default_speed, strip, penis_bend_deg, oral_mouth_open, oral_role, clip });
     }
     if stages.is_empty() {
         return Err(format!("{}: no valid stages loaded", manifest_path.display()));
@@ -535,8 +586,15 @@ pub fn load_all_packs() -> Vec<AnimPack> {
             searched,
         );
     } else {
-        // Put `mandy_bedroom_core` first so Billyy's 11-position bedroom pack is default Pack 0.
-        packs.sort_by_key(|p| if p.id == "mandy_bedroom_core" { 0u8 } else { 1u8 });
+        // Keep `mandy_bedroom_core` as Jason's default Pack 0, and order Lucia's primary pleasure
+        // pack ahead of `lucia_femdom_riding` so Lucia starts on romantic foreplay/cunnilingus first.
+        packs.sort_by_key(|p| match p.id.as_str() {
+            "mandy_bedroom_core" => 0u8,
+            "lucia_pleasure_bed" => 1u8,
+            "lucia_femdom_riding" => 2u8,
+            id if id.starts_with("lucia_") => 3u8,
+            _ => 4u8,
+        });
     }
     packs
 }
@@ -626,5 +684,36 @@ mod tests {
         let found = first_populated_packs_dir(&cands);
         assert_eq!(found.as_deref(), Some(populated.as_path()));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bundled_packs_parse_with_exact_oral_roles() {
+        let packs_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packs");
+        if !packs_root.is_dir() {
+            return;
+        }
+        let mut total_stages = 0usize;
+        let mut m2f_count = 0usize;
+        let mut mutual_count = 0usize;
+        for entry in fs::read_dir(&packs_root).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.join("pack.json").is_file() {
+                let pack = load_pack_dir(&p).unwrap_or_else(|e| panic!("failed to load {}: {e}", p.display()));
+                assert!(!pack.stages.is_empty(), "empty pack {}", pack.id);
+                for st in &pack.stages {
+                    assert_eq!(st.clip.actors.len(), 2, "stage {}/{} must have 2 actors", pack.id, st.id);
+                    if st.oral_role == OralRole::MaleToFemale {
+                        assert!(st.oral_mouth_open > 0.5, "m2f stage {}/{} missing oral_mouth_open", pack.id, st.id);
+                        m2f_count += 1;
+                    } else if st.oral_role == OralRole::Mutual69 {
+                        mutual_count += 1;
+                    }
+                    total_stages += 1;
+                }
+            }
+        }
+        assert!(total_stages >= 135, "expected >= 135 stages (89 classic + 46 Lucia), got {total_stages}");
+        assert!(m2f_count >= 14, "expected >= 14 male_to_female oral stages, got {m2f_count}");
+        assert!(mutual_count >= 2, "expected >= 2 mutual_69 stages, got {mutual_count}");
     }
 }

@@ -22,6 +22,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use crate::pack::OralRole;
 use crate::rva::{
     RVA_PLAY_PED_SPEECH, RVA_SPEECH_GET_BANK_ID, RVA_SPEECH_GET_WAVE_SLOT, RVA_SPEECH_HANDLE_CTOR,
     RVA_SPEECH_HANDLE_DTOR, RVA_SPEECH_HANDLE_RESOLVE, RVA_SPEECH_INIT_PARAMS_CTOR, RVA_SPEECH_INIT_PARAMS_DTOR,
@@ -214,6 +215,7 @@ struct AudioState {
     actor0: usize,
     actor1: usize,
     mood: VocalMood,
+    oral_role: OralRole,
     speed: f32,
     next_actor0_ms: u64,
     next_actor1_ms: u64,
@@ -244,6 +246,7 @@ impl AudioState {
             actor0: 0,
             actor1: 0,
             mood: VocalMood::ForeplayKiss,
+            oral_role: OralRole::None,
             speed: 1.0,
             next_actor0_ms: 0,
             next_actor1_ms: 0,
@@ -304,22 +307,36 @@ impl AudioState {
                 (ctx, scale(d))
             }
             (VocalMood::Oral, true) => {
-                // Consistent breathy female reactions while kneeling (not a 3.5s silence gap)
-                let ctx = if roll < 88 { CTX_MOAN_INTIMATE } else { CTX_KISS };
-                let d = self.rand_range_ms(1450, 2350);
-                (ctx, scale(d))
+                if self.oral_role == OralRole::MaleToFemale {
+                    // Female (Lucia) receiving cunnilingus / facesitting: unobstructed lead moans!
+                    let ctx = if roll < 92 { CTX_MOAN_INTIMATE } else { CTX_LAUGH_INTIMATE };
+                    let d = self.rand_range_ms(850, 1450);
+                    (ctx, scale(d))
+                } else {
+                    // Consistent breathy female reactions while kneeling (not a 3.5s silence gap)
+                    let ctx = if roll < 88 { CTX_MOAN_INTIMATE } else { CTX_KISS };
+                    let d = self.rand_range_ms(1450, 2350);
+                    (ctx, scale(d))
+                }
             }
             (VocalMood::Oral, false) => {
-                // Jason lead reactions during oral
-                let ctx = if roll < 65 {
-                    CTX_MOAN_INTIMATE
-                } else if roll < 85 {
-                    CTX_SIGH_LOW
+                if self.oral_role == OralRole::MaleToFemale {
+                    // Male giving cunnilingus / facesitting: softer, less frequent low breaths/kisses.
+                    let ctx = if roll < 55 { CTX_KISS } else { CTX_SIGH_LOW };
+                    let d = self.rand_range_ms(2200, 3400);
+                    (ctx, scale(d))
                 } else {
-                    CTX_SIGH_HIGH
-                };
-                let d = self.rand_range_ms(1350, 2250);
-                (ctx, scale(d))
+                    // Male lead reactions while receiving oral
+                    let ctx = if roll < 65 {
+                        CTX_MOAN_INTIMATE
+                    } else if roll < 85 {
+                        CTX_SIGH_LOW
+                    } else {
+                        CTX_SIGH_HIGH
+                    };
+                    let d = self.rand_range_ms(1350, 2250);
+                    (ctx, scale(d))
+                }
             }
             (VocalMood::SlowSex, true) => {
                 let ctx = if roll < 90 {
@@ -426,6 +443,7 @@ pub fn start_scene_audio(
     stage_id: &str,
     stage_label: &str,
     oral_mouth_open: f32,
+    oral_role: OralRole,
     speed: f32,
     now_ms: u64,
 ) {
@@ -436,6 +454,7 @@ pub fn start_scene_audio(
         s.actor0 = actor0;
         s.actor1 = actor1;
         s.mood = mood;
+        s.oral_role = oral_role;
         s.speed = speed.clamp(0.4, 2.5);
         s.rng ^= now_ms.wrapping_mul(0x517C_C1B7_2722_0A95);
         // Fire female vocalization as soon as the pinned VOFX banks finish loading (~60-80ms),
@@ -466,14 +485,22 @@ pub fn start_scene_audio(
 }
 
 /// Updates mood/pacing when switching positions mid-scene (cuts stale vocalizations smoothly on next tick).
-pub fn update_stage(stage_id: &str, stage_label: &str, oral_mouth_open: f32, speed: f32, now_ms: u64) {
+pub fn update_stage(
+    stage_id: &str,
+    stage_label: &str,
+    oral_mouth_open: f32,
+    oral_role: OralRole,
+    speed: f32,
+    now_ms: u64,
+) {
     let mood = VocalMood::classify(stage_id, stage_label, oral_mouth_open);
     if let Ok(mut s) = STATE.lock() {
         if !s.active {
             return;
         }
-        let mood_changed = s.mood != mood;
+        let mood_changed = s.mood != mood || s.oral_role != oral_role;
         s.mood = mood;
+        s.oral_role = oral_role;
         s.speed = speed.clamp(0.4, 2.5);
         // Pull actor1 in promptly on any position change (never leave her waiting out a stale 2-3s timer).
         let cap1 = now_ms.saturating_add(220);

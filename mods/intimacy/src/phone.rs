@@ -22,15 +22,17 @@ use std::ffi::CStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use crate::math::Vec3;
 use crate::rva::{
-    MissionProbeSnapshot, RVA_CREATE_PAR_DATAMODEL_NODE, RVA_HASH64_NS, RVA_PAR_ATTR_BINDING_RW,
+    JASON_MODEL_KEY, MissionProbeSnapshot, RVA_CREATE_PAR_DATAMODEL_NODE, RVA_HASH64_NS, RVA_PAR_ATTR_BINDING_RW,
     RVA_PAR_ATTR_BINDING_RW_VTABLE, RVA_PAR_DATAMODEL_BIND, RVA_PAR_MANAGER_PTR, RVA_PAR_REGISTER_STATIC,
     RVA_UI_DATAMODEL_BUILD_PATH, RVA_UI_DATAMODEL_MGR_PTR, RVA_UI_DATAMODEL_NOTIFY_PROP,
     RVA_UI_DATAMODEL_REGISTER_ROOT, RVA_UI_GET_CONTAINER_IFACE_ID, RVA_UI_ITEM_CREATOR_CLEAR_ITEMS,
     RVA_UI_ITEM_CREATOR_CREATE_ITEM, RVA_UI_PATH_DATA_CONTEXT_VTABLE, base, is_cellphone_active,
-    is_jason_ped, is_on_mission, is_ped_live, is_pipework_completed, is_valid_ptr, local_player_ped,
+    is_jason_ped, is_lucia_ped, is_on_mission, is_ped_live, is_pipework_completed, is_valid_ptr, local_player_ped,
     play_text_alert_sound, probe_mission_candidates, rd, request_cellphone_transition,
 };
+use crate::undress::{FemaleNudeProfile, MaleNudeProfile};
 
 pub static ORIG_UI_ITEM_CREATOR_FULL_REFRESH: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_UI_ITEM_CREATOR_COLL_CHANGED: AtomicUsize = AtomicUsize::new(0);
@@ -122,10 +124,209 @@ const HASH_FIELD_BODIES: [u32; 4] = [
 ];
 const HASH_FIELD_RESP0: u32 = 0x0D3A_0CD6; // CS_JOAAT("_resp0")
 
+const fn joaat_cs_const(s: &str) -> u32 {
+    let bytes = s.as_bytes();
+    let mut h = 0u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        h = h.wrapping_add(bytes[i] as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h = h.wrapping_add(h << 15);
+    h
+}
+
+pub const STORY_MALE_COUNT: usize = 6;
+const HASH_FIELD_STORY_CONTACTS: [u32; STORY_MALE_COUNT] = [
+    joaat_cs_const("_storyContact0"),
+    joaat_cs_const("_storyContact1"),
+    joaat_cs_const("_storyContact2"),
+    joaat_cs_const("_storyContact3"),
+    joaat_cs_const("_storyContact4"),
+    joaat_cs_const("_storyContact5"),
+];
+const HASH_FIELD_STORY_CONVS: [u32; STORY_MALE_COUNT] = [
+    joaat_cs_const("_storyConv0"),
+    joaat_cs_const("_storyConv1"),
+    joaat_cs_const("_storyConv2"),
+    joaat_cs_const("_storyConv3"),
+    joaat_cs_const("_storyConv4"),
+    joaat_cs_const("_storyConv5"),
+];
+
 // Unique `_objectId` / `_uId` identifiers (never collide with stock GTA 6 hashes)
 pub const MANDY_OBJ_ID: u32 = 0x4D41_4E44; // "MAND"
+pub const STORY_MALE_OBJ_ID_BASE: u32 = 0x4C55_4330; // "LUC0" .. "LUC5"
 pub const MANDY_RESP_INVITE_UID: u32 = 0x4D41_5231; // "MAR1"
 const MANDY_MSG_UID_BASE: u32 = 0x4D41_4D30; // "MAM0"
+
+// Disjoint custom label hash range for Lucia's 6 story male contacts (`0xBEBE_5500..553F`)
+const TXT_STORY_MALE_NAME_BASE: u32 = 0xBEBE_5500; // +0..5
+const TXT_STORY_MALE_PREVIEW_BASE: u32 = 0xBEBE_5510; // +0..5
+
+// Verified stock `CONTACT_*` avatars in `ttdb_ui.ttpf` (`mm3_64` seed=0):
+const TEX_CONTACT_RAUL: u64 = 0x3FC3_CFB1_629F_4537;
+const TEX_CONTACT_BOOBIE: u64 = 0xE02F_129F_C333_E4E6;
+const TEX_CONTACT_DREQUAN: u64 = 0x4D3B_B9A7_594A_DA64;
+const TEX_CONTACT_BRIAN: u64 = 0x52C5_8681_45F2_89AF;
+const TEX_CONTACT_DEFAULT: u64 = 0x5463_2661_C874_78B8;
+const TEX_CONTACT_JASON_AVATAR: u64 = 0x5D6B_EE33_AE68_1F21;
+
+// Verified Leonida story male pickup coordinates (`common.rpf@132000`):
+const POS_RAULS_HOUSEBOAT: Vec3 = Vec3::new(1304.50, -59.50, 2.40);
+const POS_BRIANS_BOATWORKS: Vec3 = Vec3::new(-2519.24, -5888.08, 3.70);
+const POS_RUSTY_ANCHOR: Vec3 = Vec3::new(-2246.22, -5274.10, 4.10);
+
+#[derive(Clone, Copy)]
+pub struct StoryMaleContact {
+    pub display_name: &'static str,
+    pub display_name_cstr: &'static CStr,
+    pub preview_cstr: &'static CStr,
+    pub model_key: u64,
+    pub avatar_tex_id: u64,
+    pub pickup_pos: Vec3,
+    pub pickup_area_name: &'static str,
+    pub male_nude_profile: MaleNudeProfile,
+    pub chat_opening_cstr: &'static CStr,
+    pub chat_resp_cstr: &'static CStr,
+    pub chat_lucia_msg_cstr: &'static CStr,
+    pub chat_reply_crib_cstr: &'static CStr,
+    pub chat_reply_spot_cstr: &'static CStr,
+}
+
+impl StoryMaleContact {
+    pub const fn name_label_hash(&self, idx: usize) -> u32 {
+        TXT_STORY_MALE_NAME_BASE + idx as u32
+    }
+
+    pub const fn to_companion_spec(&self, idx: usize) -> crate::bootycall::CompanionSpec {
+        crate::bootycall::CompanionSpec {
+            display_name: self.display_name,
+            model_key: self.model_key,
+            outfit_id: None,
+            prompt_name_hash: self.name_label_hash(idx),
+            pickup_pos: self.pickup_pos,
+            pickup_area_name: self.pickup_area_name,
+            requires_pipework: false,
+            is_mandy_bootycall: false,
+            rate_usd: 0,
+            nude_profile: FemaleNudeProfile::lucia_default(),
+            male_nude_profile: Some(self.male_nude_profile),
+        }
+    }
+}
+
+pub const STORY_MALE_CONTACTS: [StoryMaleContact; STORY_MALE_COUNT] = [
+    // [0] Raul Bautista (`cs_raul`, `mr1_lat`, 45 outfits)
+    StoryMaleContact {
+        display_name: "Raul",
+        display_name_cstr: c"Raul Bautista",
+        preview_cstr: c"No job tonight, Lucia. Come unwind with me.",
+        model_key: 0x0520_920F_DF95_1443,
+        avatar_tex_id: TEX_CONTACT_RAUL,
+        pickup_pos: POS_RAULS_HOUSEBOAT,
+        pickup_area_name: "his houseboat on the bay",
+        male_nude_profile: MaleNudeProfile::tan_latino(),
+        chat_opening_cstr: c"Lucia. Everything's quiet on the bay tonight — text me if you want to forget the score for a while.",
+        chat_resp_cstr: c"Come over to my place, Raul.",
+        chat_lucia_msg_cstr: c"Forget business tonight — want to come over to my place?",
+        chat_reply_crib_cstr: c"Say no more, chica. Heading straight to your place now.",
+        chat_reply_spot_cstr: c"Swing by my houseboat on the bay — I'll be out front.",
+    },
+    // [1] Boobie Ike (`cs_boobie_ike`, `mr1_afr`, 18 outfits, built-in `0x557E_EA34` genitals)
+    StoryMaleContact {
+        display_name: "Boobie",
+        display_name_cstr: c"Boobie Ike",
+        preview_cstr: c"VIP room's open whenever you wanna slide through ;)",
+        model_key: 0x1AC3_3233_2A7E_7C3F,
+        avatar_tex_id: TEX_CONTACT_BOOBIE,
+        pickup_pos: crate::fappages::CLUB_JACK_OF_HEARTS_POS,
+        pickup_area_name: "The Jack of Hearts in Crosstown",
+        male_nude_profile: MaleNudeProfile::deep_brown(),
+        chat_opening_cstr: c"Lucia! Boobie got the club handled tonight — hit me up if you want some real Vice City company.",
+        chat_resp_cstr: c"Slide through to my place, Boobie.",
+        chat_lucia_msg_cstr: c"Got the night free — wanna come spend it at my place?",
+        chat_reply_crib_cstr: c"Say less mama — on my way to your door right now.",
+        chat_reply_spot_cstr: c"Pull up outside Jack of Hearts Crosstown — I'll step straight out.",
+    },
+    // [2] Dre'Quan Priest (`cs_drequan`, `mr1_afr`, 36 outfits)
+    StoryMaleContact {
+        display_name: "Dre'Quan",
+        display_name_cstr: c"Dre'Quan Priest",
+        preview_cstr: c"Studio's wrapped — hit me if you're up late.",
+        model_key: 0x7BEC_E054_2858_499B,
+        avatar_tex_id: TEX_CONTACT_DREQUAN,
+        pickup_pos: crate::fappages::CLUB_JACK_OF_HEARTS_POS,
+        pickup_area_name: "The Jack of Hearts in Crosstown",
+        male_nude_profile: MaleNudeProfile::deep_brown(),
+        chat_opening_cstr: c"Yo Lucia, just wrapped at the studio. If you need a break from the madness, text me.",
+        chat_resp_cstr: c"Come hang at my place, Dre'Quan.",
+        chat_lucia_msg_cstr: c"Definitely need a break — want to come over to mine?",
+        chat_reply_crib_cstr: c"Bet. Heading straight over to your crib now ;)",
+        chat_reply_spot_cstr: c"Come scoop me outside Jack of Hearts Crosstown.",
+    },
+    // [3] Brian Heder (`cs_brian_heder`, `mr1_cau`, 20 outfits)
+    StoryMaleContact {
+        display_name: "Brian",
+        display_name_cstr: c"Brian Heder",
+        preview_cstr: c"Keys are quiet tonight. Let's have a drink.",
+        model_key: 0xB691_2A80_ED6C_91A8,
+        avatar_tex_id: TEX_CONTACT_BRIAN,
+        pickup_pos: POS_BRIANS_BOATWORKS,
+        pickup_area_name: "Brian's Boatworks in Key Lento",
+        male_nude_profile: MaleNudeProfile::caucasian(),
+        chat_opening_cstr: c"Hey Lucia. Lori's out of town and the boatyard's locked up — text me if you want some company.",
+        chat_resp_cstr: c"Come over to my place, Brian.",
+        chat_lucia_msg_cstr: c"Sounds good to me — want to come over to my place?",
+        chat_reply_crib_cstr: c"Grabbing a bottle and heading right up to your place.",
+        chat_reply_spot_cstr: c"Swing by Brian's Boatworks in Key Lento — I'll be out front.",
+    },
+    // [4] Cal Hampton (`cs_cal`, `mr1_cau`, 45 outfits)
+    StoryMaleContact {
+        display_name: "Cal",
+        display_name_cstr: c"Cal Hampton",
+        preview_cstr: c"Off the scanners for once... wanna hang?",
+        model_key: 0x78B2_6FDE_4636_0CD8,
+        avatar_tex_id: TEX_CONTACT_DEFAULT,
+        pickup_pos: POS_RUSTY_ANCHOR,
+        pickup_area_name: "The Rusty Anchor in Key Lento",
+        male_nude_profile: MaleNudeProfile::caucasian(),
+        chat_opening_cstr: c"Hey Lucia, finally stepped away from the radios. If you're bored, hit me up.",
+        chat_resp_cstr: c"Come over to my place, Cal.",
+        chat_lucia_msg_cstr: c"I could use the company — wanna come over to my place?",
+        chat_reply_crib_cstr: c"Whoa, seriously? I'm already on my way over!",
+        chat_reply_spot_cstr: c"I'm outside The Rusty Anchor in Key Lento — pick me up!",
+    },
+    // [5] Jason Duval (`player_story000_01`, `mr1_cau`, native `0x7D49_E472` genitals)
+    StoryMaleContact {
+        display_name: "Jason",
+        display_name_cstr: c"Jason",
+        preview_cstr: c"Miss you already babe. Text me when you're free ;)",
+        model_key: JASON_MODEL_KEY,
+        avatar_tex_id: TEX_CONTACT_JASON_AVATAR,
+        pickup_pos: POS_RUSTY_ANCHOR,
+        pickup_area_name: "The Rusty Anchor in Key Lento",
+        male_nude_profile: MaleNudeProfile::jason_native(),
+        chat_opening_cstr: c"Hey babe, been thinking about you all day. Text me whenever you want me all to yourself ;)",
+        chat_resp_cstr: c"Get over here, Jason ;)",
+        chat_lucia_msg_cstr: c"Stop talking and get over to my place right now ;)",
+        chat_reply_crib_cstr: c"Heading straight to your door right now babe ;)",
+        chat_reply_spot_cstr: c"Come pick me up outside The Rusty Anchor — I'm waiting.",
+    },
+];
+
+#[inline]
+fn story_male_index_from_obj_id(obj_id: u32) -> Option<usize> {
+    if obj_id >= STORY_MALE_OBJ_ID_BASE && obj_id < STORY_MALE_OBJ_ID_BASE + STORY_MALE_COUNT as u32 {
+        Some((obj_id - STORY_MALE_OBJ_ID_BASE) as usize)
+    } else {
+        None
+    }
+}
 
 // `UIScriptEventMgr` channels, engine `ev[0]` event types (`0x142A52A70`), and RBF0 `ev[2]` HashParameters
 const CHANNEL_CELLPHONE_CI: u32 = 0xC44A_10D7;
@@ -182,6 +383,7 @@ const RAW_ESCORT_RESP_AGAIN: &CStr = c"Book again / head over?";
 const RAW_PESTER_JASON_MSG: &CStr = c"Hey! Saw we matched on Pester — let's link up!";
 const RAW_PESTER_RESP_AGAIN: &CStr = c"Still down to hang out?";
 const PESTER_CHAT_OFFSET: i32 = 1000;
+const STORY_MALE_CHAT_OFFSET: i32 = 2000;
 
 struct ActivePartnerInfo {
     display_name: &'static str,
@@ -197,9 +399,25 @@ struct ActivePartnerInfo {
 }
 
 fn active_partner_info(slot_idx: i32) -> Option<ActivePartnerInfo> {
+    if slot_idx >= STORY_MALE_CHAT_OFFSET && ((slot_idx - STORY_MALE_CHAT_OFFSET) as usize) < STORY_MALE_COUNT {
+        let idx = (slot_idx - STORY_MALE_CHAT_OFFSET) as usize;
+        let sm = &STORY_MALE_CONTACTS[idx];
+        return Some(ActivePartnerInfo {
+            display_name: sm.display_name,
+            name_label_hash: sm.name_label_hash(idx),
+            portrait_tex_id: sm.avatar_tex_id,
+            chat_opening_cstr: sm.chat_opening_cstr,
+            chat_resp_cstr: sm.chat_resp_cstr,
+            chat_jason_cstr: sm.chat_lucia_msg_cstr,
+            chat_reply_crib_cstr: sm.chat_reply_crib_cstr,
+            chat_reply_spot_cstr: sm.chat_reply_spot_cstr,
+            chat_resp_again_cstr: RAW_RESP_INVITE_AGAIN,
+            companion_spec: sm.to_companion_spec(idx),
+        });
+    }
     if slot_idx >= 0 && (slot_idx as usize) < crate::fappages::AD_COUNT {
         let idx = slot_idx as usize;
-        let ad = &crate::fappages::FAPPAGES_ADS[idx];
+        let ad = &crate::fappages::active_ads()[idx];
         return Some(ActivePartnerInfo {
             display_name: ad.display_name,
             name_label_hash: ad.name_label_hash(idx),
@@ -210,12 +428,13 @@ fn active_partner_info(slot_idx: i32) -> Option<ActivePartnerInfo> {
             chat_reply_crib_cstr: ad.chat_reply_crib_cstr,
             chat_reply_spot_cstr: ad.chat_reply_club_cstr,
             chat_resp_again_cstr: RAW_ESCORT_RESP_AGAIN,
-            companion_spec: ad.to_companion_spec(idx),
+            companion_spec: crate::fappages::active_ad_to_companion_spec(idx),
         });
     }
-    if slot_idx >= PESTER_CHAT_OFFSET && ((slot_idx - PESTER_CHAT_OFFSET) as usize) < crate::pester::PROFILE_COUNT {
+    let pester_list = crate::pester::active_profiles();
+    if slot_idx >= PESTER_CHAT_OFFSET && ((slot_idx - PESTER_CHAT_OFFSET) as usize) < pester_list.len() {
         let idx = (slot_idx - PESTER_CHAT_OFFSET) as usize;
-        let p = &crate::pester::PESTER_PROFILES[idx];
+        let p = &pester_list[idx];
         return Some(ActivePartnerInfo {
             display_name: p.display_name,
             name_label_hash: p.name_label_hash(idx),
@@ -226,7 +445,7 @@ fn active_partner_info(slot_idx: i32) -> Option<ActivePartnerInfo> {
             chat_reply_crib_cstr: p.chat_reply_crib_cstr,
             chat_reply_spot_cstr: p.chat_reply_spot_cstr,
             chat_resp_again_cstr: RAW_PESTER_RESP_AGAIN,
-            companion_spec: p.to_companion_spec(idx),
+            companion_spec: crate::pester::active_profile_to_companion_spec(idx),
         });
     }
     None
@@ -279,6 +498,7 @@ impl ChatState {
 // --- Runtime state ---
 static BOOTYCALL_ENABLED: AtomicBool = AtomicBool::new(true);
 static UNLOCKED_CACHED: AtomicBool = AtomicBool::new(false);
+static LUCIA_UNLOCKED_CACHED: AtomicBool = AtomicBool::new(false);
 static LAST_PIPEWORK_DONE: AtomicBool = AtomicBool::new(false);
 static LAST_UNLOCK_POLL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_GATE_SIG: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -361,8 +581,10 @@ pub fn take_companion_invite_accepted() -> Option<crate::bootycall::CompanionSpe
 #[inline]
 fn is_escort_chat_active() -> bool {
     let idx = ACTIVE_ESCORT_IDX.load(Ordering::Acquire);
-    if idx >= PESTER_CHAT_OFFSET {
-        ((idx - PESTER_CHAT_OFFSET) as usize) < crate::pester::PROFILE_COUNT
+    if idx >= STORY_MALE_CHAT_OFFSET {
+        ((idx - STORY_MALE_CHAT_OFFSET) as usize) < STORY_MALE_COUNT && should_expose_lucia_contacts()
+    } else if idx >= PESTER_CHAT_OFFSET {
+        ((idx - PESTER_CHAT_OFFSET) as usize) < crate::pester::active_profiles().len()
             && crate::pester::should_expose_pester()
     } else if idx >= 0 {
         (idx as usize) < crate::fappages::AD_COUNT && crate::fappages::should_expose_fappages()
@@ -393,11 +615,11 @@ fn restore_mandy_chat_identity() {
 /// via classic Backpage "Text to Book" flow (reusing VISF's live-verified WhatUp! chatroom engine).
 pub fn open_escort_booking_chat(ad_idx: usize) {
     let idx = ad_idx.min(crate::fappages::AD_COUNT - 1);
-    let ad = &crate::fappages::FAPPAGES_ADS[idx];
+    let ad = &crate::fappages::active_ads()[idx];
     let name_hash = ad.name_label_hash(idx);
     let near_crib = local_player_ped()
         .and_then(crate::rva::entity_world_pos)
-        .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+        .is_some_and(|p| crate::bootycall::select_spawn_mode_live(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
     let reply_cstr = if near_crib { ad.chat_reply_crib_cstr } else { ad.chat_reply_club_cstr };
 
     bbc_mods::pause_entries::set_label(TXT_ESCORT_OPENING, Some(ad.chat_opening_cstr));
@@ -443,12 +665,13 @@ pub fn open_escort_booking_chat(ad_idx: usize) {
 
 /// Opens a live native WhatUp! chatroom for a matched Pester date (`profile_idx`, free meetup!).
 pub fn open_pester_match_chat(profile_idx: usize) {
-    let idx = profile_idx.min(crate::pester::PROFILE_COUNT - 1);
-    let p = &crate::pester::PESTER_PROFILES[idx];
+    let list = crate::pester::active_profiles();
+    let idx = profile_idx.min(list.len() - 1);
+    let p = &list[idx];
     let name_hash = p.name_label_hash(idx);
     let near_crib = local_player_ped()
         .and_then(crate::rva::entity_world_pos)
-        .is_some_and(|pos| crate::bootycall::select_spawn_mode(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+        .is_some_and(|pos| crate::bootycall::select_spawn_mode_live(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
     let reply_cstr = if near_crib { p.chat_reply_crib_cstr } else { p.chat_reply_spot_cstr };
 
     bbc_mods::pause_entries::set_label(TXT_ESCORT_OPENING, Some(p.chat_opening_cstr));
@@ -490,6 +713,64 @@ pub fn open_pester_match_chat(profile_idx: usize) {
         "intimacy/phone: opened Pester WhatUp! chat for '{}' (idx={idx}, near_crib={near_crib}, exit_dating_ok={ok})",
         p.display_name
     );
+}
+
+/// Opens a live native WhatUp! chatroom for one of Lucia's 6 story male contacts.
+fn open_story_male_chat(story_idx: usize, from_contacts: bool) {
+    let idx = story_idx.min(STORY_MALE_COUNT - 1);
+    let sm = &STORY_MALE_CONTACTS[idx];
+    let name_hash = sm.name_label_hash(idx);
+    let near_crib = local_player_ped()
+        .and_then(crate::rva::entity_world_pos)
+        .is_some_and(|pos| crate::bootycall::select_spawn_mode_live(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+    let reply_cstr = if near_crib { sm.chat_reply_crib_cstr } else { sm.chat_reply_spot_cstr };
+
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_OPENING, Some(sm.chat_opening_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_RESP, Some(sm.chat_resp_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_JASON_MSG, Some(sm.chat_lucia_msg_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_REPLY, Some(reply_cstr));
+    bbc_mods::pause_entries::set_label(TXT_ESCORT_RESP_AGAIN, Some(RAW_RESP_INVITE_AGAIN));
+
+    ACTIVE_ESCORT_IDX.store(STORY_MALE_CHAT_OFFSET + idx as i32, Ordering::Release);
+    CHAT_STATE.store(ChatState::ReadyToInvite as u8, Ordering::Release);
+    TYPING_DONE_AT_MS.store(0, Ordering::Release);
+    ENTERED_CHAT_FROM_CONTACTS.store(from_contacts, Ordering::Release);
+    MANDY_CHAT_OPEN.store(true, Ordering::Release);
+    LAST_FOCUSED_OBJ_ID.store(MANDY_RESP_INVITE_UID, Ordering::Release);
+
+    unsafe {
+        let root = &mut *ROOT_DATA.get();
+        root.story_contacts[idx].new_contact_visible = 0;
+        root.story_convs[idx].has_unread = 0;
+        root.chat.header_label = name_hash;
+        root.chat.icon_tex_id = sm.avatar_tex_id;
+        root.chat.group_member_count = 0;
+        root.chat.conversation_view_is_typing = 0;
+        root.chat.accept_prompt_label = TXT_PROMPT_SEND;
+        root.chat.accept_prompt_visibility = 1;
+        root.chat.back_prompt_label = TXT_PROMPT_BACK;
+        root.chat.enable_inputs = 1;
+        for m in root.msgs.iter_mut() {
+            m.sender_name = name_hash;
+            m.sender_tex_id = sm.avatar_tex_id;
+        }
+    }
+    sync_chat_header_props(false, true);
+    if from_contacts {
+        let ok = request_cellphone_transition(TRANS_TO_APP_TEXT_MESSENGER);
+        PENDING_TRANSITION_AT_MS.store(crate::now_ms().saturating_add(160), Ordering::Release);
+        PENDING_TRANSITION_HASH.store(TRANS_TO_TEXT_MESSENGER_CHATROOM, Ordering::Release);
+        tracing::info!(
+            "intimacy/phone: Lucia selected story contact '{}' in Contacts -> transitioning to WhatUp! chatroom (step1_ok={ok})",
+            sm.display_name
+        );
+    } else {
+        let ok = request_cellphone_transition(TRANS_TO_TEXT_MESSENGER_CHATROOM);
+        tracing::info!(
+            "intimacy/phone: Lucia selected story contact '{}' in WhatUp! -> opening native chatroom (ok={ok})",
+            sm.display_name
+        );
+    }
 }
 
 /// Called after a safehouse hangout scene with a Fappages escort finishes cleanly.
@@ -557,6 +838,11 @@ fn should_expose_mandy() -> bool {
     enabled() && crate::is_enabled() && UNLOCKED_CACHED.load(Ordering::Acquire)
 }
 
+#[inline]
+fn should_expose_lucia_contacts() -> bool {
+    enabled() && crate::is_enabled() && LUCIA_UNLOCKED_CACHED.load(Ordering::Acquire)
+}
+
 /// Registers all native WhatUp! / Contacts text labels via `bbc_mods::pause_entries::set_label`.
 pub fn register_labels() {
     bbc_mods::pause_entries::set_label(TXT_PREVIEW_IDLE, Some(c"Text me anytime you want some company ;)"));
@@ -571,6 +857,10 @@ pub fn register_labels() {
     bbc_mods::pause_entries::set_label(TXT_MSG_FOLLOWUP, Some(RAW_MSG_FOLLOWUP));
     bbc_mods::pause_entries::set_label(TXT_PROMPT_SEND, Some(c"Send"));
     bbc_mods::pause_entries::set_label(TXT_PROMPT_BACK, Some(c"Back"));
+    for (i, sm) in STORY_MALE_CONTACTS.iter().enumerate() {
+        bbc_mods::pause_entries::set_label(TXT_STORY_MALE_NAME_BASE + i as u32, Some(sm.display_name_cstr));
+        bbc_mods::pause_entries::set_label(TXT_STORY_MALE_PREVIEW_BASE + i as u32, Some(sm.preview_cstr));
+    }
 }
 
 // =================================================================================================
@@ -780,6 +1070,7 @@ struct UiScriptEvent {
 
 // --- 1. `list_item_contact` (`phone/app_contacts/controls/list_item_contact`) ---
 #[repr(C, align(8))]
+#[derive(Copy, Clone)]
 struct MandyContactData {
     object_id: u32,
     contact_name_label: u32,
@@ -820,6 +1111,7 @@ impl MandyContactBlob {
 
 // --- 2. `list_item_conversation` (`phone/app_text_messenger/controls/list_item_conversation`) ---
 #[repr(C, align(8))]
+#[derive(Copy, Clone)]
 struct MandyConvData {
     object_id: u32,
     header_label: u32,
@@ -1081,13 +1373,15 @@ struct MandyRootData {
     msgs: [MandyMsgData; 4],
     bodies: [MandyBodyData; 4],
     resp0: MandyRespData,
+    story_contacts: [MandyContactData; STORY_MALE_COUNT],
+    story_convs: [MandyConvData; STORY_MALE_COUNT],
 }
 
 #[repr(C, packed)]
 struct MandyRootBlob {
     blob_flags: u8,
     member_count: u16,
-    rel_offsets: [u16; 12],
+    rel_offsets: [u16; 24],
     m_contact: ParMemberStructData,
     m_conv: ParMemberStructData,
     m_chat: ParMemberStructData,
@@ -1100,13 +1394,18 @@ struct MandyRootBlob {
     m_body2: ParMemberStructData,
     m_body3: ParMemberStructData,
     m_resp0: ParMemberStructData,
+    m_story_contacts: [ParMemberStructData; STORY_MALE_COUNT],
+    m_story_convs: [ParMemberStructData; STORY_MALE_COUNT],
 }
 
 impl MandyRootBlob {
     const fn new() -> Self {
+        let sc_base = core::mem::offset_of!(Self, m_story_contacts);
+        let sv_base = core::mem::offset_of!(Self, m_story_convs);
+        let ps_sz = core::mem::size_of::<ParMemberStructData>();
         Self {
             blob_flags: 0,
-            member_count: 12,
+            member_count: 24,
             rel_offsets: [
                 core::mem::offset_of!(Self, m_contact) as u16,
                 core::mem::offset_of!(Self, m_conv) as u16,
@@ -1120,6 +1419,18 @@ impl MandyRootBlob {
                 core::mem::offset_of!(Self, m_body2) as u16,
                 core::mem::offset_of!(Self, m_body3) as u16,
                 core::mem::offset_of!(Self, m_resp0) as u16,
+                (sc_base + 0 * ps_sz) as u16,
+                (sc_base + 1 * ps_sz) as u16,
+                (sc_base + 2 * ps_sz) as u16,
+                (sc_base + 3 * ps_sz) as u16,
+                (sc_base + 4 * ps_sz) as u16,
+                (sc_base + 5 * ps_sz) as u16,
+                (sv_base + 0 * ps_sz) as u16,
+                (sv_base + 1 * ps_sz) as u16,
+                (sv_base + 2 * ps_sz) as u16,
+                (sv_base + 3 * ps_sz) as u16,
+                (sv_base + 4 * ps_sz) as u16,
+                (sv_base + 5 * ps_sz) as u16,
             ],
             m_contact: ParMemberStructData::new_embedded(HASH_FIELD_CONTACT),
             m_conv: ParMemberStructData::new_embedded(HASH_FIELD_CONV),
@@ -1133,8 +1444,78 @@ impl MandyRootBlob {
             m_body2: ParMemberStructData::new_embedded(HASH_FIELD_BODIES[2]),
             m_body3: ParMemberStructData::new_embedded(HASH_FIELD_BODIES[3]),
             m_resp0: ParMemberStructData::new_embedded(HASH_FIELD_RESP0),
+            m_story_contacts: [
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONTACTS[0]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONTACTS[1]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONTACTS[2]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONTACTS[3]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONTACTS[4]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONTACTS[5]),
+            ],
+            m_story_convs: [
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONVS[0]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONVS[1]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONVS[2]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONVS[3]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONVS[4]),
+                ParMemberStructData::new_embedded(HASH_FIELD_STORY_CONVS[5]),
+            ],
         }
     }
+}
+
+const fn init_story_contacts() -> [MandyContactData; STORY_MALE_COUNT] {
+    let mut out = [MandyContactData {
+        object_id: 0,
+        contact_name_label: 0,
+        contact_icon_tex_id: 0,
+        new_contact_visible: 0,
+        _pad: [0; 7],
+    }; STORY_MALE_COUNT];
+    let mut i = 0;
+    while i < STORY_MALE_COUNT {
+        out[i] = MandyContactData {
+            object_id: STORY_MALE_OBJ_ID_BASE + i as u32,
+            contact_name_label: TXT_STORY_MALE_NAME_BASE + i as u32,
+            contact_icon_tex_id: STORY_MALE_CONTACTS[i].avatar_tex_id,
+            new_contact_visible: 1,
+            _pad: [0; 7],
+        };
+        i += 1;
+    }
+    out
+}
+
+const fn init_story_convs() -> [MandyConvData; STORY_MALE_COUNT] {
+    let mut out = [MandyConvData {
+        object_id: 0,
+        header_label: 0,
+        body_label: 0,
+        _pad0: 0,
+        icon_tex_id: 0,
+        header_raw_text: core::ptr::null(),
+        body_raw_text: core::ptr::null(),
+        has_unread: 0,
+        show_app_icon: 0,
+        _pad1: [0; 6],
+    }; STORY_MALE_COUNT];
+    let mut i = 0;
+    while i < STORY_MALE_COUNT {
+        out[i] = MandyConvData {
+            object_id: STORY_MALE_OBJ_ID_BASE + i as u32,
+            header_label: TXT_STORY_MALE_NAME_BASE + i as u32,
+            body_label: TXT_STORY_MALE_PREVIEW_BASE + i as u32,
+            _pad0: 0,
+            icon_tex_id: STORY_MALE_CONTACTS[i].avatar_tex_id,
+            header_raw_text: STORY_MALE_CONTACTS[i].display_name_cstr.as_ptr(),
+            body_raw_text: STORY_MALE_CONTACTS[i].preview_cstr.as_ptr(),
+            has_unread: 1,
+            show_app_icon: 0,
+            _pad1: [0; 6],
+        };
+        i += 1;
+    }
+    out
 }
 
 // Compile-time ABI assertions against `game_scarlett_master.exe` 1.0.2.1
@@ -1228,6 +1609,8 @@ static ROOT_DATA: SyncCell<MandyRootData> = SyncCell::new(MandyRootData {
         response_text: TXT_RESP_INVITE,
         response_raw_text: RAW_RESP_INVITE.as_ptr(),
     },
+    story_contacts: init_story_contacts(),
+    story_convs: init_story_convs(),
 });
 
 static CONTACT_BLOB: SyncCell<MandyContactBlob> = SyncCell::new(MandyContactBlob::new());
@@ -1331,7 +1714,7 @@ static CHAT_STATIC: SyncCell<ParStructureStaticData<9>> = SyncCell::new(ParStruc
     ],
 });
 
-static ROOT_STATIC: SyncCell<ParStructureStaticData<12>> = SyncCell::new(ParStructureStaticData {
+static ROOT_STATIC: SyncCell<ParStructureStaticData<24>> = SyncCell::new(ParStructureStaticData {
     par_struct: 0,
     blob_ptr: 0,
     struct_name_hash: HASH_ROOT_MANDY,
@@ -1350,6 +1733,18 @@ static ROOT_STATIC: SyncCell<ParStructureStaticData<12>> = SyncCell::new(ParStru
         (core::mem::offset_of!(MandyRootData, bodies) + 2 * core::mem::size_of::<MandyBodyData>()) as u32,
         (core::mem::offset_of!(MandyRootData, bodies) + 3 * core::mem::size_of::<MandyBodyData>()) as u32,
         core::mem::offset_of!(MandyRootData, resp0) as u32,
+        (core::mem::offset_of!(MandyRootData, story_contacts) + 0 * core::mem::size_of::<MandyContactData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_contacts) + 1 * core::mem::size_of::<MandyContactData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_contacts) + 2 * core::mem::size_of::<MandyContactData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_contacts) + 3 * core::mem::size_of::<MandyContactData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_contacts) + 4 * core::mem::size_of::<MandyContactData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_contacts) + 5 * core::mem::size_of::<MandyContactData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_convs) + 0 * core::mem::size_of::<MandyConvData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_convs) + 1 * core::mem::size_of::<MandyConvData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_convs) + 2 * core::mem::size_of::<MandyConvData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_convs) + 3 * core::mem::size_of::<MandyConvData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_convs) + 4 * core::mem::size_of::<MandyConvData>()) as u32,
+        (core::mem::offset_of!(MandyRootData, story_convs) + 5 * core::mem::size_of::<MandyConvData>()) as u32,
     ],
 });
 
@@ -1570,6 +1965,16 @@ fn ensure_registered_ui_thread() -> bool {
         core::ptr::write_unaligned(core::ptr::addr_of_mut!((*rb).m_body2.structure_ptr), body_ps as u64);
         core::ptr::write_unaligned(core::ptr::addr_of_mut!((*rb).m_body3.structure_ptr), body_ps as u64);
         core::ptr::write_unaligned(core::ptr::addr_of_mut!((*rb).m_resp0.structure_ptr), resp_ps as u64);
+        for i in 0..STORY_MALE_COUNT {
+            core::ptr::write_unaligned(
+                core::ptr::addr_of_mut!((*rb).m_story_contacts[i].structure_ptr),
+                contact_ps as u64,
+            );
+            core::ptr::write_unaligned(
+                core::ptr::addr_of_mut!((*rb).m_story_convs[i].structure_ptr),
+                conv_ps as u64,
+            );
+        }
 
         let Some(root_ps) = register_par_structure(b, ROOT_STATIC.get(), rb as *mut u8, rw_attr_ptr) else {
             REGISTERING.store(false, Ordering::Release);
@@ -1894,7 +2299,7 @@ unsafe fn populate_mandy_chatroom(b: usize, creator: usize, container: usize) {
         if let Some(p) = partner {
             let near_crib = local_player_ped()
                 .and_then(crate::rva::entity_world_pos)
-                .is_some_and(|pos| crate::bootycall::select_spawn_mode(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+                .is_some_and(|pos| crate::bootycall::select_spawn_mode_live(pos) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
             let reply_cstr = if near_crib { p.chat_reply_crib_cstr } else { p.chat_reply_spot_cstr };
             (
                 TXT_ESCORT_OPENING,
@@ -2105,41 +2510,71 @@ pub unsafe extern "win64" fn hook_ui_item_creator_full_refresh(
         return ret;
     }
 
-    if !should_expose_mandy() || !ensure_registered_ui_thread() {
+    let expose_mandy = should_expose_mandy();
+    let expose_lucia = should_expose_lucia_contacts();
+    if (!expose_mandy && !expose_lucia) || !ensure_registered_ui_thread() {
         return ret;
     }
 
-    // Append Mandy at the end of `UiContactsApp._contactsDataList` (preserves all vanilla indices!)
+    // Append Mandy (Jason) or 6 Story Males (Lucia) at the end of `UiContactsApp._contactsDataList`
     if root_hash == HASH_UI_CONTACTS_APP && prop_hash == HASH_CONTACTS_DATA_LIST {
         let sw = get_ui_datamodel_mgr(b).and_then(|m| find_root_in_swisstable_readonly(m, HASH_ROOT_MANDY));
         if let Some(container) = unsafe { query_target_container(b, target_ui_obj) } {
             let count_before = unsafe { rd::<u32>(container + 0x16C).unwrap_or(0) };
             IN_REFRESH_HOOK.with(|c| c.set(true));
             unsafe {
-                insert_native_ui_item(b, creator, container, HASH_FIELD_CONTACT, 0, count_before);
+                if expose_lucia {
+                    for i in 0..STORY_MALE_COUNT {
+                        insert_native_ui_item(
+                            b,
+                            creator,
+                            container,
+                            HASH_FIELD_STORY_CONTACTS[i],
+                            0,
+                            count_before + i as u32,
+                        );
+                    }
+                } else {
+                    insert_native_ui_item(b, creator, container, HASH_FIELD_CONTACT, 0, count_before);
+                }
             }
             IN_REFRESH_HOOK.with(|c| c.set(false));
             let count_after = unsafe { rd::<u32>(container + 0x16C).unwrap_or(0) };
             tracing::info!(
-                "intimacy/phone: injected Mandy into native Contacts list (count {count_before} -> {count_after}, swiss={sw:?})"
+                "intimacy/phone: injected {} into native Contacts list (count {count_before} -> {count_after}, swiss={sw:?})",
+                if expose_lucia { "6 Lucia story males" } else { "Mandy" }
             );
         } else {
             tracing::warn!("intimacy/phone: Contacts OnFullRefresh matched, but query_target_container returned None");
         }
     }
-    // Append Mandy at the end of `UiTextMessengerApp._conversationsDataList` (preserves all vanilla indices!)
+    // Append Mandy (Jason) or 6 Story Males (Lucia) at the end of `UiTextMessengerApp._conversationsDataList`
     else if root_hash == HASH_UI_TEXT_MESSENGER_APP && prop_hash == HASH_CONVERSATIONS_DATA_LIST {
         let sw = get_ui_datamodel_mgr(b).and_then(|m| find_root_in_swisstable_readonly(m, HASH_ROOT_MANDY));
         if let Some(container) = unsafe { query_target_container(b, target_ui_obj) } {
             let count_before = unsafe { rd::<u32>(container + 0x16C).unwrap_or(0) };
             IN_REFRESH_HOOK.with(|c| c.set(true));
             unsafe {
-                insert_native_ui_item(b, creator, container, HASH_FIELD_CONV, 0, count_before);
+                if expose_lucia {
+                    for i in 0..STORY_MALE_COUNT {
+                        insert_native_ui_item(
+                            b,
+                            creator,
+                            container,
+                            HASH_FIELD_STORY_CONVS[i],
+                            0,
+                            count_before + i as u32,
+                        );
+                    }
+                } else {
+                    insert_native_ui_item(b, creator, container, HASH_FIELD_CONV, 0, count_before);
+                }
             }
             IN_REFRESH_HOOK.with(|c| c.set(false));
             let count_after = unsafe { rd::<u32>(container + 0x16C).unwrap_or(0) };
             tracing::info!(
-                "intimacy/phone: injected Mandy into native WhatUp! conversation list (count {count_before} -> {count_after}, swiss={sw:?})"
+                "intimacy/phone: injected {} into native WhatUp! conversation list (count {count_before} -> {count_after}, swiss={sw:?})",
+                if expose_lucia { "6 Lucia story males" } else { "Mandy" }
             );
         } else {
             tracing::warn!("intimacy/phone: WhatUp! OnFullRefresh matched, but query_target_container returned None");
@@ -2248,8 +2683,14 @@ fn is_exit_event(event_hash: u32) -> bool {
 enum PhoneEventAction {
     PassThrough,
     OpenMandyChat,
+    OpenStoryMaleChat(usize),
     SendMandyInvite,
     ExitMandyChatPassThrough,
+}
+
+#[inline]
+fn is_custom_contact_obj_id(obj_id: u32) -> bool {
+    obj_id == MANDY_OBJ_ID || story_male_index_from_obj_id(obj_id).is_some()
 }
 
 fn classify_cellphone_event(
@@ -2266,7 +2707,7 @@ fn classify_cellphone_event(
     // 1. Focus tracking (`uiFocusedScriptEventBehavior` -> `ev[0] == 0x9847_50E7`, `ev[2] == HashParameter`).
     //    Never clear `last_focused` on `ITEM_UNFOCUSED` or screen hotkey events (`ACCEPT`/`EXIT`).
     if event_hash == EV_TYPE_ITEM_FOCUSED {
-        if hash_param == MANDY_OBJ_ID || hash_param == MANDY_RESP_INVITE_UID {
+        if is_custom_contact_obj_id(hash_param) || hash_param == MANDY_RESP_INVITE_UID {
             return (PhoneEventAction::PassThrough, Some(hash_param));
         }
         if hash_param != 0 && !is_accept_or_open_event(hash_param) && !is_exit_event(hash_param) {
@@ -2278,7 +2719,7 @@ fn classify_cellphone_event(
         return (PhoneEventAction::PassThrough, None);
     }
 
-    // 2. Back / Exit from Mandy's chatroom (`ev[2]` or `ev[0]` matches `EXIT` / `TEMP_EXIT_SCREEN`).
+    // 2. Back / Exit from Mandy's / companion chatroom (`ev[2]` or `ev[0]` matches `EXIT` / `TEMP_EXIT_SCREEN`).
     if mandy_chat_open && (is_exit_event(hash_param) || is_exit_event(event_hash)) {
         return (PhoneEventAction::ExitMandyChatPassThrough, Some(0));
     }
@@ -2293,8 +2734,13 @@ fn classify_cellphone_event(
         if mandy_chat_open && target == MANDY_RESP_INVITE_UID {
             return (PhoneEventAction::SendMandyInvite, None);
         }
-        if !mandy_chat_open && target == MANDY_OBJ_ID {
-            return (PhoneEventAction::OpenMandyChat, None);
+        if !mandy_chat_open {
+            if target == MANDY_OBJ_ID {
+                return (PhoneEventAction::OpenMandyChat, None);
+            }
+            if let Some(idx) = story_male_index_from_obj_id(target) {
+                return (PhoneEventAction::OpenStoryMaleChat(idx), None);
+            }
         }
         return (PhoneEventAction::PassThrough, None);
     }
@@ -2302,7 +2748,7 @@ fn classify_cellphone_event(
     // 4. Screen-level Accept / Open WhatUp / Call hotkey (`text_messenger_main`, `text_messenger_chatroom`,
     //    Contacts action sheet -> `ev[0] == HOTKEY 0x4A86_5EDE`, `ev[2] == ACCEPT / OPEN_WHATUP / CALL`).
     if is_accept_or_open_event(hash_param) || is_accept_or_open_event(event_hash) {
-        let target = if hash_param == MANDY_OBJ_ID || hash_param == MANDY_RESP_INVITE_UID {
+        let target = if is_custom_contact_obj_id(hash_param) || hash_param == MANDY_RESP_INVITE_UID {
             hash_param
         } else {
             last_focused
@@ -2310,8 +2756,13 @@ fn classify_cellphone_event(
         if mandy_chat_open && target == MANDY_RESP_INVITE_UID {
             return (PhoneEventAction::SendMandyInvite, None);
         }
-        if !mandy_chat_open && target == MANDY_OBJ_ID {
-            return (PhoneEventAction::OpenMandyChat, None);
+        if !mandy_chat_open {
+            if target == MANDY_OBJ_ID {
+                return (PhoneEventAction::OpenMandyChat, None);
+            }
+            if let Some(idx) = story_male_index_from_obj_id(target) {
+                return (PhoneEventAction::OpenStoryMaleChat(idx), None);
+            }
         }
     }
 
@@ -2357,7 +2808,8 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
     }
 
     let last_focused = LAST_FOCUSED_OBJ_ID.load(Ordering::Acquire);
-    let exposed_for_chat = should_expose_mandy() || (chat_open && is_escort_chat_active());
+    let exposed_for_chat =
+        should_expose_mandy() || should_expose_lucia_contacts() || (chat_open && is_escort_chat_active());
     let (action, new_focus) = classify_cellphone_event(
         ev.event_hash,
         ev.hash_param,
@@ -2370,7 +2822,7 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
     }
 
     let logged = LOGGED_PHONE_EVENTS.load(Ordering::Relaxed);
-    if logged < 60 && should_expose_mandy() {
+    if logged < 60 && (should_expose_mandy() || should_expose_lucia_contacts()) {
         LOGGED_PHONE_EVENTS.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
             "intimacy/phone: CELLPHONE event ch={channel_hash:#010x} ev={:#010x} int={} hash={:#010x} ctx={:#010x} focus={last_focused:#010x} chat_open={chat_open} -> {action:?}",
@@ -2436,6 +2888,12 @@ pub unsafe extern "win64" fn hook_ui_script_event_push(
             }
             IN_EVENT_HOOK.with(|c| c.set(false));
         }
+        PhoneEventAction::OpenStoryMaleChat(idx) => {
+            IN_EVENT_HOOK.with(|c| c.set(true));
+            let from_contacts = IN_CONTACTS_SCREEN.load(Ordering::Acquire);
+            open_story_male_chat(idx, from_contacts);
+            IN_EVENT_HOOK.with(|c| c.set(false));
+        }
         PhoneEventAction::SendMandyInvite => {
             if ChatState::from_u8(CHAT_STATE.load(Ordering::Acquire)) == ChatState::MandyTyping {
                 return;
@@ -2480,17 +2938,33 @@ pub fn tick() {
                 tracing::info!("intimacy/phone: pre-Pipework save detected -> reset Mandy chat state");
             }
             let jason_active = is_jason_ped(ped);
+            let lucia_active = is_lucia_ped(ped);
             let on_mission = is_on_mission();
             let unlocked = pipework_done && jason_active && !on_mission;
+            let lucia_unlocked = lucia_active && !on_mission;
             let prev = UNLOCKED_CACHED.swap(unlocked, Ordering::AcqRel);
-            let gate_sig = ((pipework_done as u64) << 3)
-                | ((jason_active as u64) << 2)
-                | ((on_mission as u64) << 1)
-                | (unlocked as u64);
+            let prev_lucia = LUCIA_UNLOCKED_CACHED.swap(lucia_unlocked, Ordering::AcqRel);
+            let gate_sig = ((pipework_done as u64) << 5)
+                | ((jason_active as u64) << 4)
+                | ((lucia_active as u64) << 3)
+                | ((on_mission as u64) << 2)
+                | ((unlocked as u64) << 1)
+                | (lucia_unlocked as u64);
             if LAST_GATE_SIG.swap(gate_sig, Ordering::AcqRel) != gate_sig {
                 tracing::info!(
-                    "intimacy/phone: gate state -> unlocked={unlocked} (pipework_done={pipework_done}, jason={jason_active}, on_mission={on_mission})"
+                    "intimacy/phone: gate state -> jason_unlocked={unlocked} lucia_unlocked={lucia_unlocked} (pipework_done={pipework_done}, jason={jason_active}, lucia={lucia_active}, on_mission={on_mission})"
                 );
+            }
+            if prev != unlocked || prev_lucia != lucia_unlocked {
+                if (!unlocked && prev) || (!lucia_unlocked && prev_lucia) {
+                    MANDY_CHAT_OPEN.store(false, Ordering::Release);
+                    if ACTIVE_ESCORT_IDX.swap(-1, Ordering::AcqRel) >= 0 {
+                        restore_mandy_chat_identity();
+                    }
+                    TYPING_DONE_AT_MS.store(0, Ordering::Release);
+                    TYPING_ESCORT_IDX.store(-1, Ordering::Release);
+                    LAST_FOCUSED_OBJ_ID.store(0, Ordering::Release);
+                }
             }
             if let Some(snap) = probe_mission_candidates() {
                 if let Ok(mut last) = LAST_MISSION_PROBE.lock() {
@@ -2521,9 +2995,11 @@ pub fn tick() {
                 MANDY_CHAT_OPEN.store(false, Ordering::Release);
             }
         } else {
-            // World teardown / save load: immediately gate Mandy off and drop pending UI actions.
-            if UNLOCKED_CACHED.swap(false, Ordering::AcqRel) {
-                tracing::info!("intimacy/phone: player ped absent -> gated Mandy off during world load");
+            // World teardown / save load: immediately gate contacts off and drop pending UI actions.
+            let was_j = UNLOCKED_CACHED.swap(false, Ordering::AcqRel);
+            let was_l = LUCIA_UNLOCKED_CACHED.swap(false, Ordering::AcqRel);
+            if was_j || was_l {
+                tracing::info!("intimacy/phone: player ped absent -> gated contacts off during world load");
             }
             MANDY_CHAT_OPEN.store(false, Ordering::Release);
             if ACTIVE_ESCORT_IDX.swap(-1, Ordering::AcqRel) >= 0 {
@@ -2596,7 +3072,7 @@ pub fn tick() {
                 }
                 let near_crib = local_player_ped()
                     .and_then(crate::rva::entity_world_pos)
-                    .is_some_and(|p| crate::bootycall::select_spawn_mode(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
+                    .is_some_and(|p| crate::bootycall::select_spawn_mode_live(p) == crate::bootycall::SpawnMode::WalkUpAtJasonsCrib);
                 let reply_cstr = if near_crib { partner.chat_reply_crib_cstr } else { partner.chat_reply_spot_cstr };
                 bbc_mods::pause_entries::set_label(TXT_ESCORT_REPLY, Some(reply_cstr));
                 unsafe {
@@ -2791,10 +3267,26 @@ mod tests {
             classify_cellphone_event(EV_TYPE_HOTKEY, EV_EXIT_CI, MANDY_RESP_INVITE_UID, true, true),
             (PhoneEventAction::ExitMandyChatPassThrough, Some(0))
         );
-        // 10. When not exposed (e.g. Lucia or Pipework not done or on mission): always pass through
+        // 10. When not exposed (e.g. Pipework not done or on mission): always pass through
         assert_eq!(
             classify_cellphone_event(EV_TYPE_ITEM_SELECTED, MANDY_OBJ_ID, MANDY_OBJ_ID, false, false),
             (PhoneEventAction::PassThrough, None)
         );
+        // 11. Lucia story male contacts route cleanly by index (0..STORY_MALE_COUNT)
+        for i in 0..STORY_MALE_COUNT {
+            let oid = STORY_MALE_OBJ_ID_BASE + i as u32;
+            assert_eq!(
+                classify_cellphone_event(EV_TYPE_ITEM_FOCUSED, oid, 0, false, true),
+                (PhoneEventAction::PassThrough, Some(oid))
+            );
+            assert_eq!(
+                classify_cellphone_event(EV_TYPE_ITEM_SELECTED, oid, oid, false, true),
+                (PhoneEventAction::OpenStoryMaleChat(i), None)
+            );
+            assert_eq!(
+                classify_cellphone_event(EV_TYPE_HOTKEY, EV_ACCEPT_CI, oid, false, true),
+                (PhoneEventAction::OpenStoryMaleChat(i), None)
+            );
+        }
     }
 }

@@ -13,6 +13,7 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::audio::{CTX_KISS, CTX_LAUGH_INTIMATE, VocalMood};
+use crate::pack::OralRole;
 use crate::rva::{is_valid_ptr, rd};
 
 /// Verified `crFrame` track type hashes (`0x144DA6750` & `anim.rpf` decoded clips).
@@ -197,6 +198,8 @@ static CUR_MOOD: AtomicU8 = AtomicU8::new(MOOD_KISS);
 static PREV_MOOD: AtomicU8 = AtomicU8::new(MOOD_KISS);
 static CUR_ORAL_BITS: AtomicU32 = AtomicU32::new(0);
 static PREV_ORAL_BITS: AtomicU32 = AtomicU32::new(0);
+static CUR_ORAL_ROLE: AtomicU8 = AtomicU8::new(OralRole::None as u8);
+static PREV_ORAL_ROLE: AtomicU8 = AtomicU8::new(OralRole::None as u8);
 static SPEED_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0f32
 static ANIM_TIME_BITS: AtomicU32 = AtomicU32::new(0);
 static TRANSITION_MS: AtomicU64 = AtomicU64::new(0);
@@ -207,13 +210,16 @@ static EXPR_ACTOR_LOG_BUDGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::ne
 const STAGE_BLEND_MS: f32 = 450.0;
 
 /// Arms facial expression tracking for a newly started intimacy scene.
-pub fn start_scene(stage_id: &str, stage_label: &str, oral_mouth_open: f32, speed: f32, now_ms: u64) {
+pub fn start_scene(stage_id: &str, stage_label: &str, oral_mouth_open: f32, oral_role: OralRole, speed: f32, now_ms: u64) {
     let m = mood_to_u8(VocalMood::classify(stage_id, stage_label, oral_mouth_open));
     let o = oral_mouth_open.clamp(0.0, 1.25).to_bits();
+    let r = oral_role as u8;
     PREV_MOOD.store(m, Ordering::Relaxed);
     CUR_MOOD.store(m, Ordering::Relaxed);
     PREV_ORAL_BITS.store(o, Ordering::Relaxed);
     CUR_ORAL_BITS.store(o, Ordering::Relaxed);
+    PREV_ORAL_ROLE.store(r, Ordering::Relaxed);
+    CUR_ORAL_ROLE.store(r, Ordering::Relaxed);
     SPEED_BITS.store(speed.clamp(0.4, 2.5).to_bits(), Ordering::Relaxed);
     ANIM_TIME_BITS.store(0, Ordering::Relaxed);
     TRANSITION_MS.store(now_ms, Ordering::Release);
@@ -224,13 +230,16 @@ pub fn start_scene(stage_id: &str, stage_label: &str, oral_mouth_open: f32, spee
 }
 
 /// Smoothly transitions both actors' facial expressions when the user switches stages.
-pub fn update_stage(stage_id: &str, stage_label: &str, oral_mouth_open: f32, speed: f32, now_ms: u64) {
+pub fn update_stage(stage_id: &str, stage_label: &str, oral_mouth_open: f32, oral_role: OralRole, speed: f32, now_ms: u64) {
     let new_m = mood_to_u8(VocalMood::classify(stage_id, stage_label, oral_mouth_open));
     let new_o = oral_mouth_open.clamp(0.0, 1.25).to_bits();
+    let new_r = oral_role as u8;
     let old_m = CUR_MOOD.swap(new_m, Ordering::AcqRel);
     let old_o = CUR_ORAL_BITS.swap(new_o, Ordering::AcqRel);
+    let old_r = CUR_ORAL_ROLE.swap(new_r, Ordering::AcqRel);
     PREV_MOOD.store(old_m, Ordering::Relaxed);
     PREV_ORAL_BITS.store(old_o, Ordering::Relaxed);
+    PREV_ORAL_ROLE.store(old_r, Ordering::Relaxed);
     SPEED_BITS.store(speed.clamp(0.4, 2.5).to_bits(), Ordering::Relaxed);
     TRANSITION_MS.store(now_ms, Ordering::Release);
     EXPR_ACTOR_LOG_BUDGET[0].store(1, Ordering::Relaxed);
@@ -251,6 +260,8 @@ pub fn set_anim_time(t_secs: f32) {
 pub fn clear() {
     CUR_ORAL_BITS.store(0, Ordering::Relaxed);
     PREV_ORAL_BITS.store(0, Ordering::Relaxed);
+    CUR_ORAL_ROLE.store(OralRole::None as u8, Ordering::Relaxed);
+    PREV_ORAL_ROLE.store(OralRole::None as u8, Ordering::Relaxed);
     TRANSITION_MS.store(0, Ordering::Release);
 }
 
@@ -297,12 +308,14 @@ fn eval_mood_pose(
     actor_idx: usize,
     mood: u8,
     oral_open: f32,
+    oral_role: OralRole,
     anim_t: f32,
     speed: f32,
     vocal_env: f32,
     vocal_ctx: u32,
 ) -> FacePose {
     let is_female = actor_idx == 1;
+    let is_giving_oral = (is_female && oral_role.female_gives_oral()) || (!is_female && oral_role.male_gives_oral());
     let spd_norm = ((speed - 0.6) / 1.4).clamp(0.0, 1.0);
 
     // Rhythm waves: primary thrust/breath oscillation + slower organic variation wave
@@ -344,8 +357,8 @@ fn eval_mood_pose(
                 lip_seal: 0.72,
             }
         }
-        MOOD_ORAL if is_female && oral_open > 0.005 => {
-            // Stage 2 (Mandy): Keep her exact proven oral mouth/jaw seal untouched while animating eyes & brows!
+        MOOD_ORAL if is_giving_oral && is_female && oral_open > 0.005 => {
+            // Female giving oral (blowjob / 69): keep exact proven oral mouth/jaw seal untouched while animating eyes & brows!
             let w = oral_open.clamp(0.0, 1.25);
             let mut eye = -(0.34 + 0.30 * beat + 0.16 * slow);
             eye = eye.min(-blink);
@@ -371,8 +384,37 @@ fn eval_mood_pose(
                 lip_seal: 0.0,
             }
         }
+        MOOD_ORAL if is_giving_oral && !is_female && oral_open > 0.005 => {
+            // Male giving oral (cunnilingus / facesitting / 69): active rhythmic mouth/jaw/lip motion.
+            let w = oral_open.clamp(0.0, 1.25);
+            let lick = 0.72 + 0.28 * beat;
+            let mut eye = -(0.42 + 0.28 * beat + 0.14 * slow);
+            eye = eye.min(-blink);
+            FacePose {
+                jaw_y: (-0.42 * w * lick).clamp(-1.0, 0.0),
+                eye_lid: eye.clamp(-1.0, 0.0),
+                eye_squint: 0.18 + 0.16 * beat,
+                brow_inner: 0.14 + 0.12 * beat,
+                brow_furrow: 0.22 + 0.14 * beat,
+                cheek_lift: 0.14 + 0.10 * beat,
+                nose_tension: 0.06 + 0.05 * beat,
+                lip_funnel: (0.58 * w * lick).clamp(-1.0, 1.0),
+                lip_push: (0.30 * w * lick).clamp(-1.0, 1.0),
+                lip_pucker: (0.24 * w * lick).clamp(-1.0, 1.0),
+                lip_smile: 0.0,
+                mouth_stretch_l: (0.12 * w).clamp(-1.0, 1.0),
+                mouth_stretch_r: (0.12 * w).clamp(-1.0, 1.0),
+                upper_lip_part: (0.18 * w * lick).clamp(-1.0, 1.0),
+                lower_lip_part: (0.28 * w * lick).clamp(-1.0, 1.0),
+                mouth_shape_a: (0.20 * w * lick).clamp(-1.0, 1.0),
+                mouth_shape_b: (0.18 * w * lick).clamp(-1.0, 1.0),
+                lip_bite: 0.0,
+                lip_seal: 0.0,
+            }
+        }
         MOOD_ORAL => {
-            // Stage 2 (Jason receiving): half-lidded eyes closing on pleasure waves, parted breathing, expressive brows.
+            // Partner receiving oral (Jason during blowjob, or Lucia during cunnilingus / facesitting):
+            // half-lidded eyes closing on pleasure waves, parted breathing synced to live vocal moans, lip bite.
             let peak = (0.45 * beat + 0.55 * moan_env).clamp(0.0, 1.0);
             let bite = lip_bite_wave(anim_t, 11.5, 4.0) * (1.0 - moan_env).clamp(0.0, 1.0);
             let mut eye = -(0.38 + 0.26 * slow + 0.34 * peak);
@@ -491,13 +533,15 @@ fn evaluate_actor_pose(actor_idx: usize, now_ms: u64) -> FacePose {
     let prev_m = PREV_MOOD.load(Ordering::Relaxed);
     let cur_o = f32::from_bits(CUR_ORAL_BITS.load(Ordering::Relaxed));
     let prev_o = f32::from_bits(PREV_ORAL_BITS.load(Ordering::Relaxed));
+    let cur_r = OralRole::from_u8(CUR_ORAL_ROLE.load(Ordering::Relaxed));
+    let prev_r = OralRole::from_u8(PREV_ORAL_ROLE.load(Ordering::Relaxed));
     let speed = f32::from_bits(SPEED_BITS.load(Ordering::Relaxed)).clamp(0.4, 2.5);
     let anim_t = f32::from_bits(ANIM_TIME_BITS.load(Ordering::Relaxed));
     let t_enter = TRANSITION_MS.load(Ordering::Acquire);
     let (vocal_env, vocal_ctx) = crate::audio::vocal_pulse(actor_idx, now_ms);
 
-    let target = eval_mood_pose(actor_idx, cur_m, cur_o, anim_t, speed, vocal_env, vocal_ctx);
-    if prev_m == cur_m && (prev_o - cur_o).abs() < 0.005 {
+    let target = eval_mood_pose(actor_idx, cur_m, cur_o, cur_r, anim_t, speed, vocal_env, vocal_ctx);
+    if prev_m == cur_m && prev_r == cur_r && (prev_o - cur_o).abs() < 0.005 {
         return target;
     }
     let elapsed_ms = now_ms.saturating_sub(t_enter) as f32;
@@ -505,7 +549,7 @@ fn evaluate_actor_pose(actor_idx: usize, now_ms: u64) -> FacePose {
         return target;
     }
     let alpha = smoothstep01(elapsed_ms / STAGE_BLEND_MS);
-    let prev = eval_mood_pose(actor_idx, prev_m, prev_o, anim_t, speed, vocal_env, vocal_ctx);
+    let prev = eval_mood_pose(actor_idx, prev_m, prev_o, prev_r, anim_t, speed, vocal_env, vocal_ctx);
     FacePose::lerp(prev, target, alpha)
 }
 
@@ -627,7 +671,7 @@ mod tests {
 
     #[test]
     fn oral_mandy_preserves_exact_jaw_and_lip_seal_values() {
-        let p = eval_mood_pose(1, MOOD_ORAL, 1.0, 0.5, 1.0, 0.0, 0);
+        let p = eval_mood_pose(1, MOOD_ORAL, 1.0, OralRole::FemaleToMale, 0.5, 1.0, 0.0, 0);
         assert!((p.jaw_y - (-0.58)).abs() < 1e-4);
         assert!((p.lip_funnel - 0.74).abs() < 1e-4);
         assert!((p.lip_pucker - 0.30).abs() < 1e-4);
@@ -636,15 +680,26 @@ mod tests {
     }
 
     #[test]
+    fn male_to_female_oral_drives_actor0_mouth_and_actor1_pleasure() {
+        let male = eval_mood_pose(0, MOOD_ORAL, 1.0, OralRole::MaleToFemale, 0.5, 1.0, 0.0, 0);
+        let lucia = eval_mood_pose(1, MOOD_ORAL, 1.0, OralRole::MaleToFemale, 0.5, 1.0, 0.9, crate::audio::CTX_MOAN_INTIMATE);
+        assert!(male.jaw_y < -0.25, "male giving cunnilingus should animate jaw");
+        assert!(male.lip_funnel > 0.35, "male giving cunnilingus should animate lip funnel");
+        assert!(lucia.eye_lid <= -0.5, "Lucia receiving cunnilingus should close eyes on pleasure pulse");
+    }
+
+    #[test]
     fn kiss_and_sex_poses_stay_within_safe_normalized_bounds() {
         for actor in 0..=1 {
             for mood in [MOOD_KISS, MOOD_ORAL, MOOD_SLOW, MOOD_FAST] {
-                for step in 0..20 {
-                    let t = step as f32 * 0.65;
-                    let p = eval_mood_pose(actor, mood, if mood == MOOD_ORAL { 1.0 } else { 0.0 }, t, 1.5, 0.7, 0);
-                    assert!(p.jaw_y >= -1.0 && p.jaw_y <= 1.0);
-                    for &(_, v) in p.to_scalars().iter().chain(p.to_extra_scalars().iter()) {
-                        assert!(v.is_finite() && v >= -1.0 && v <= 1.0, "out of bounds DOF {v}");
+                for role in [OralRole::None, OralRole::FemaleToMale, OralRole::MaleToFemale, OralRole::Mutual69] {
+                    for step in 0..10 {
+                        let t = step as f32 * 0.65;
+                        let p = eval_mood_pose(actor, mood, if mood == MOOD_ORAL { 1.0 } else { 0.0 }, role, t, 1.5, 0.7, 0);
+                        assert!(p.jaw_y >= -1.0 && p.jaw_y <= 1.0);
+                        for &(_, v) in p.to_scalars().iter().chain(p.to_extra_scalars().iter()) {
+                            assert!(v.is_finite() && v >= -1.0 && v <= 1.0, "out of bounds DOF {v}");
+                        }
                     }
                 }
             }
@@ -653,8 +708,8 @@ mod tests {
 
     #[test]
     fn vocal_pulse_deepens_mouth_and_eyelids_during_sex() {
-        let quiet = eval_mood_pose(1, MOOD_SLOW, 0.0, 1.2, 1.0, 0.0, 0);
-        let moaning = eval_mood_pose(1, MOOD_SLOW, 0.0, 1.2, 1.0, 1.0, crate::audio::CTX_MOAN_INTIMATE);
+        let quiet = eval_mood_pose(1, MOOD_SLOW, 0.0, OralRole::None, 1.2, 1.0, 0.0, 0);
+        let moaning = eval_mood_pose(1, MOOD_SLOW, 0.0, OralRole::None, 1.2, 1.0, 1.0, crate::audio::CTX_MOAN_INTIMATE);
         assert!(moaning.jaw_y < quiet.jaw_y, "moan pulse should part jaw wider");
         assert!(moaning.eye_lid < quiet.eye_lid, "moan pulse should close eyelids further");
     }

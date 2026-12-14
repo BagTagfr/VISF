@@ -1,0 +1,129 @@
+{
+  "id": "lucia_wall_pleasure",
+  "name": "Lucia Wall Pleasure (6 Positions)",
+  "version": 1,
+  "anchor_type": "wall",
+  "stages": [
+    {
+      "id": "01_wall_kiss_breasts",
+      "label": "Wall Kiss & Breast Play",
+      "file": "01_wall_kiss_breasts.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "top",
+      "actor0_offset": [
+        0.028,
+        -0.1621,
+        0.1212
+      ],
+      "actor1_offset": [
+        -0.0003,
+        -0.1445,
+        0.1252
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "02_wall_clit_tease",
+      "label": "Wall Clit Stimulation",
+      "file": "02_wall_clit_tease.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.1066,
+        -0.077,
+        0.1135
+      ],
+      "actor1_offset": [
+        0.1066,
+        -0.077,
+        0.1135
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "03_wall_fingering",
+      "label": "Wall Standing Fingering",
+      "file": "03_wall_fingering.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        0.0,
+        -0.1251,
+        0.1444
+      ],
+      "actor1_offset": [
+        0.0,
+        -0.1251,
+        0.1444
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "04_wall_cunnilingus",
+      "label": "Wall Standing Cunnilingus",
+      "file": "04_wall_cunnilingus.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0377,
+        -0.1004,
+        0.0842
+      ],
+      "actor1_offset": [
+        -0.0648,
+        -0.1471,
+        0.1143
+      ],
+      "penis_bend_deg": 0.0,
+      "oral_role": "male_to_female",
+      "oral_mouth_open": 1.0
+    },
+    {
+      "id": "05_wall_carry_romantic",
+      "label": "Wall Romantic Carry",
+      "file": "05_wall_carry_romantic.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0054,
+        -0.1996,
+        0.1119
+      ],
+      "actor1_offset": [
+        -0.0001,
+        -0.0577,
+        0.0505
+      ],
+      "penis_bend_deg": 8.0,
+      "oral_role": "none"
+    },
+    {
+      "id": "06_wall_seduction_kiss",
+      "label": "Wall Passionate Kiss & Ride",
+      "file": "06_wall_seduction_kiss.panim",
+      "loop": true,
+      "default_speed": 1.0,
+      "strip": "full",
+      "actor0_offset": [
+        -0.0019,
+        0.0089,
+        0.1292
+      ],
+      "actor1_offset": [
+        -0.0025,
+        -0.0909,
+        0.06
+      ],
+      "penis_bend_deg": 12.0,
+      "oral_role": "none"
+    }
+  ]
+}

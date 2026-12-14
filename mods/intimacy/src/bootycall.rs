@@ -24,22 +24,25 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 
 use crate::math::Vec3;
 use crate::rva::{
-    DEFAULT_NAVMESH_FINAL_HEADING, GroupId16, MANDY_MODEL_KEY, MANDY_PIPEWORK_OUTFIT_ID, MANDY_PROMPT_NAME_HASH,
-    PinnedPedModelReq, TASK_ID_CONTROL_MOVEMENT, add_native_blip_modifier_locked, clear_native_blip_route_locked,
-    clear_ped_tasks_immediately_locked, create_native_blip_at_coords_locked, default_model_look, entity_handle,
-    entity_world_pos, find_model_look_by_outfit, get_ped_group_index_locked, has_look_loaded, is_jason_ped,
-    is_on_mission,
+    ActiveProtagonist, DEFAULT_NAVMESH_FINAL_HEADING, GroupId16, MANDY_MODEL_KEY, MANDY_PIPEWORK_OUTFIT_ID,
+    MANDY_PROMPT_NAME_HASH, PinnedPedModelReq, TASK_ID_CONTROL_MOVEMENT, active_protagonist,
+    add_native_blip_modifier_locked, clear_native_blip_route_locked, clear_ped_tasks_immediately_locked,
+    configure_companion_ped_locked, create_native_blip_at_coords_locked, default_model_look,
+    entity_handle, entity_world_pos, find_model_look_by_outfit, get_interior_at_coords,
+    get_ped_group_index_locked, has_look_loaded, interior_proxy_info, is_on_mission,
     is_ped_dead_or_dying, is_ped_in_group_of_locked, is_ped_live, is_ped_model, is_ped_task_active,
-    is_pipework_completed, local_player_ped, ped_current_vehicle, queue_destroy_entity_locked,
-    remove_native_blip_locked, remove_ped_from_group_locked, set_group_formation_locked,
+    is_pipework_completed, local_player_ped, ped_current_vehicle, probe_floor_stand_pos,
+    queue_destroy_entity_locked, remove_native_blip_locked, remove_ped_from_group_locked,
+    scan_same_floor_doors, set_entity_coords_locked, set_group_formation_locked,
     set_group_separation_range_locked, set_native_blip_coords_locked, set_native_blip_route_locked,
-    set_native_gps_blip_locked, set_ped_as_group_member_locked, set_ped_never_leaves_group_locked,
-    set_ped_prompt_name_hash_locked, spawn_world_ped_stock_locked, task_follow_nav_mesh_to_coord_locked,
-    task_leave_vehicle_locked, task_wander_standard_locked,
+    set_native_gps_blip_locked, set_ped_as_group_member_locked,
+    set_ped_blocking_non_temp_events_locked, set_ped_never_leaves_group_locked,
+    set_ped_prompt_name_hash_locked, spawn_world_ped_stock_locked,
+    task_follow_nav_mesh_to_coord_locked, task_leave_vehicle_locked, task_wander_standard_locked,
 };
-use crate::undress::FemaleNudeProfile;
+use crate::undress::{FemaleNudeProfile, MaleNudeProfile};
 
-/// Describes any companion summoned through VISF (Mandy Bootycall OR any Fappages stripper/escort).
+/// Describes any companion summoned through VISF (Mandy, Story Males, Fappages strippers, or Pester dates).
 #[derive(Clone, Copy, Debug)]
 pub struct CompanionSpec {
     pub display_name: &'static str,
@@ -50,12 +53,19 @@ pub struct CompanionSpec {
     pub pickup_area_name: &'static str,
     pub requires_pipework: bool,
     pub is_mandy_bootycall: bool,
-    /// Cash fee in USD deducted from Jason's real GTA 6 Green Wallet on dismissal (`0` for Mandy).
+    /// Cash fee in USD deducted from the player's real GTA 6 Green Wallet on dismissal (`0` for story/Pester).
     pub rate_usd: u32,
     pub nude_profile: FemaleNudeProfile,
+    /// When `Some`, this companion is a male (`mr1`) ped and uses `MaleNudeProfile` instead of `nude_profile`.
+    pub male_nude_profile: Option<MaleNudeProfile>,
 }
 
 impl CompanionSpec {
+    #[inline]
+    pub const fn is_male(&self) -> bool {
+        self.male_nude_profile.is_some()
+    }
+
     /// Mandy's exact verified Pipework / Key Lento Bootycall profile (100% preserved).
     pub const fn mandy() -> Self {
         Self {
@@ -69,6 +79,7 @@ impl CompanionSpec {
             is_mandy_bootycall: true,
             rate_usd: 0,
             nude_profile: FemaleNudeProfile::mandy(),
+            male_nude_profile: None,
         }
     }
 }
@@ -121,7 +132,8 @@ const DISMISS_MAX_MS: u64 = 25_000;
 /// Distance Mandy walks away during dismissal before clean `QueueDestroy` (meters).
 const DISMISS_DESPAWN_DIST_M: f32 = 38.0;
 
-/// Verified player safehouses from `GTA 6\data.rpf/2e55b32423e42a7f.zmt` (`map_interiors_attr`).
+/// Verified player safehouses from `GTA 6\data.rpf/2e55b32423e42a7f.zmt` (`map_interiors_attr`)
+/// plus all 5 verified story safehouses from `levels.rpf` / `common.rpf`.
 pub const PLAYER_SAFEHOUSE_ZONES: &[(&str, [f32; 3], f32)] = &[
     ("Jason's Key Lento Safehouse (Main)", [-2350.60, -5530.50, 7.90], 24.0),
     ("Jason's Key Lento Safehouse (East)", [-2325.00, -5529.00, 6.00], 14.0),
@@ -133,7 +145,41 @@ pub const PLAYER_SAFEHOUSE_ZONES: &[(&str, [f32; 3], f32)] = &[
     ("Port Gellhorn Safehouse #6", [-2884.47, 639.32, 3.95], 38.0),
     ("Keys Trailer Safehouse #7", [1582.48, -7247.69, 8.98], 35.0),
     ("Motel Safehouse #8", [606.45, -1418.48, 3.48], 32.0),
+    ("The Y Hotel Safehouse (Lobby)", [1968.26, 1580.61, 3.60], 55.0),
+    ("The Y Hotel Safehouse (2F Suite)", [1942.59, 1584.75, 72.03], 35.0),
+    ("Starlet Motel Safehouse", [-5345.00, 3454.00, 65.80], 45.0),
+    ("Billionaire Penthouse Safehouse", [0.47, -943.63, 183.33], 45.0),
+    ("Crosstown Story Apartment (nm16)", [-475.00, 1232.06, 11.10], 28.0),
 ];
+
+/// Exact 64-bit `CInteriorProxy[+0x00]` keys of player/story safehouses verified in `GTA 6\levels.rpf`.
+pub const KNOWN_SAFEHOUSE_ARCH_KEYS: &[u64] = &[
+    0x4F1C_E0D3_E649_D2BA, // ky35_hse_1_gfa_bespoke (Jason's Key Lento Safehouse)
+    0x1566_A508_06E7_DA39, // nb15b_hot_1_gfa_bespoke (The Y Hotel Safehouse Lobby)
+    0xB47B_F322_4F31_31C0, // nb15b_hot_1_f2 (The Y Hotel Safehouse 2F Suite)
+    0x2186_FA83_11CC_554B, // lo_int101_mot_1_gfa_bespoke (Starlet Motel Safehouse A)
+    0x9696_5AA3_D1BF_2DA9, // lo_int101_mot_1_gfb_bespoke (Starlet Motel Safehouse B)
+    0x11FF_7832_FCA6_0BC2, // bk04_apt_1_gfa_bespoke (Billionaire Penthouse Safehouse)
+    0xAE53_9E55_AEBE_E456, // nm16_apt_1_gfa_bespoke (Crosstown Story Apartment)
+];
+
+/// Vertical half-range for Mode B safehouse matching so street level underneath a high-rise
+/// penthouse (`Z = 183.33`) or 2F suite (`Z = 72.03`) never falsely matches the upper floor.
+const MODE_B_VERTICAL_TOLERANCE_M: f32 = 24.0;
+
+/// Duration (ms) a companion must remain stranded on a different floor/exterior while the player
+/// is inside a multi-floor safehouse interior before Mode A elevator/stair catch-up brings them
+/// to the floor's verified entrance doorway/foyer.
+const ELEVATOR_CATCHUP_DELAY_MS: u64 = 4_000;
+
+/// Maximum time (ms) a companion walks toward an apartment/hotel doorway during interior dismissal
+/// before cleanly despawning out the door.
+const INTERIOR_DISMISS_MAX_MS: u64 = 12_000;
+
+#[inline]
+pub fn is_known_safehouse_arch_key(arch_key: u64) -> bool {
+    arch_key != 0 && KNOWN_SAFEHOUSE_ARCH_KEYS.contains(&arch_key)
+}
 
 /// Verified native GTA 6 blip style, sprite & modifier hashes (`mod-burglary/src/burglary.rs` & `6d1cc0f2d54799bb.ztd`).
 const BLIP_STYLE_OBJECTIVE: u32 = joaat_ci("BLIP_STYLE_OBJECTIVE");
@@ -172,6 +218,28 @@ pub fn is_in_any_safehouse(pos: Vec3) -> bool {
     false
 }
 
+/// Live-engine safehouse check combining the 15 static `PLAYER_SAFEHOUSE_ZONES` with live
+/// `CInteriorProxy` archetype matching against all 7 `KNOWN_SAFEHOUSE_ARCH_KEYS`.
+pub fn is_in_any_safehouse_live(pos: Vec3) -> bool {
+    if is_in_any_safehouse(pos) {
+        return true;
+    }
+    let h = get_interior_at_coords(pos);
+    if h > 0 {
+        if let Some((arch_key, _, _)) = interior_proxy_info(h) {
+            if is_known_safehouse_arch_key(arch_key) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[inline]
+fn is_near_key_lento_crib(pos: Vec3) -> bool {
+    pos.dist_2d(JASON_CRIB_CENTER).min(pos.dist_2d(JASON_CRIB_EAST_DRIVEWAY)) <= MODE_B_HOME_RADIUS_M
+}
+
 /// Returns true if `pos` is specifically inside Jason's Key Lento Safehouse (main stilt house or east wing).
 #[cfg(test)]
 pub fn is_in_jasons_key_lento_safehouse(pos: Vec3) -> bool {
@@ -187,37 +255,250 @@ pub fn is_in_jasons_key_lento_safehouse(pos: Vec3) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnMode {
-    /// Mode A: Jason is away from home (> 80 m) -> Mandy waits outside her Key Lento house for pickup.
+    /// Mode A: Player is away from home (> 80 m) -> companion waits at their pickup spot.
     PickupAtMandyHouse,
-    /// Mode B: Jason is already at/near his Key Lento Safehouse (<= 80 m) -> Mandy walks up outside his crib.
+    /// Mode B: Player is already at/near a safehouse (<= 80 m) -> companion walks up to the crib/apartment.
     WalkUpAtJasonsCrib,
 }
 
-/// Pure helper selecting Mode A vs Mode B from Jason's current world position.
+/// Pure helper selecting Mode A (pickup at companion's spot) vs Mode B (walk up at the player's
+/// safehouse) across all 15 verified Leonida `PLAYER_SAFEHOUSE_ZONES` with vertical floor guard.
 pub fn select_spawn_mode(player_pos: Vec3) -> SpawnMode {
-    let d_main = player_pos.dist_2d(JASON_CRIB_CENTER);
-    let d_east = player_pos.dist_2d(JASON_CRIB_EAST_DRIVEWAY);
-    if d_main.min(d_east) <= MODE_B_HOME_RADIUS_M {
+    if is_near_key_lento_crib(player_pos) {
+        return SpawnMode::WalkUpAtJasonsCrib;
+    }
+    for &(_, c, _) in &PLAYER_SAFEHOUSE_ZONES[2..] {
+        let center = Vec3::new(c[0], c[1], c[2]);
+        if player_pos.dist_2d(center) <= MODE_B_HOME_RADIUS_M
+            && (player_pos.z - c[2]).abs() <= MODE_B_VERTICAL_TOLERANCE_M
+        {
+            return SpawnMode::WalkUpAtJasonsCrib;
+        }
+    }
+    SpawnMode::PickupAtMandyHouse
+}
+
+/// Live-engine Mode A vs Mode B selector (covers all 15 `PLAYER_SAFEHOUSE_ZONES` plus any live
+/// `CInteriorProxy` matching `KNOWN_SAFEHOUSE_ARCH_KEYS`).
+pub fn select_spawn_mode_live(player_pos: Vec3) -> SpawnMode {
+    if select_spawn_mode(player_pos) == SpawnMode::WalkUpAtJasonsCrib || is_in_any_safehouse_live(player_pos) {
         SpawnMode::WalkUpAtJasonsCrib
     } else {
         SpawnMode::PickupAtMandyHouse
     }
 }
 
-/// Pure helper picking a clean ground-level Mode B spawn point outside Jason's Key Lento crib.
-///
-/// When Jason is upstairs inside the stilt house or on the deck (`Z ~ 7.0..8.0`), spawning at
-/// `JASON_CRIB_STAIRS_FOOT` (`Z = 3.0`, directly below the deck out of camera view) lets Mandy
-/// walk right up the stairs in ~5 seconds. If Jason is already standing downstairs near the foot
-/// of the stairs, fall back to `JASON_CRIB_SOUTH_YARD` (~19 m away at ground level) so she never
-/// pops in on screen.
-pub fn choose_mode_b_spawn(player_pos: Vec3) -> Vec3 {
-    let at_ground_level = (player_pos.z - JASON_CRIB_STAIRS_FOOT.z).abs() < 2.2;
-    if at_ground_level && player_pos.dist_2d(JASON_CRIB_STAIRS_FOOT) < 10.0 {
-        JASON_CRIB_SOUTH_YARD
-    } else {
-        JASON_CRIB_STAIRS_FOOT
+/// Returns `(blip_label, gps_coords)` for the nearest Leonida safehouse to `player_pos` for Mode A
+/// post-pickup GPS routing. Uses `JASON_CRIB_DISMISS_STREET` for Jason's Key Lento Safehouse and
+/// routes multi-floor hotel suites to their street-level lobby entrance.
+pub fn nearest_safehouse_for_gps(player_pos: Vec3, owner: ActiveProtagonist) -> (&'static str, Vec3) {
+    let mut best_dist = player_pos.dist_2d(JASON_CRIB_CENTER).min(player_pos.dist_2d(JASON_CRIB_EAST_DRIVEWAY));
+    let mut best_label = match owner {
+        ActiveProtagonist::Jason => "Jason's Place",
+        ActiveProtagonist::Lucia => "Your Place",
+    };
+    let mut best_pos = JASON_CRIB_DISMISS_STREET;
+
+    for &(name, c, _) in &PLAYER_SAFEHOUSE_ZONES[2..] {
+        // Y Hotel Lobby already covers the exact street-level entrance for the 2F Suite.
+        if name.contains("2F Suite") {
+            continue;
+        }
+        let target = Vec3::new(c[0], c[1], c[2]);
+        let d = player_pos.dist_2d(target);
+        if d < best_dist {
+            best_dist = d;
+            best_label = "Your Place";
+            best_pos = target;
+        }
     }
+    (best_label, best_pos)
+}
+
+/// Pure helper picking a clean ground-level Mode B spawn point outside whichever Leonida safehouse
+/// the player is currently at or near.
+///
+/// For Jason's Key Lento Safehouse (`zones[0..2]`): preserves the exact proven `JASON_CRIB_STAIRS_FOOT` /
+/// `JASON_CRIB_SOUTH_YARD` logic. For any other verified Leonida safehouse (`zones[2..]`), prefers
+/// zones on the player's vertical band (`|dz| <= 24 m`) and spawns ~15 m outside the safehouse center
+/// opposite the player so the companion walks up cleanly out of view.
+pub fn choose_mode_b_spawn(player_pos: Vec3) -> Vec3 {
+    if is_near_key_lento_crib(player_pos) {
+        let at_ground_level = (player_pos.z - JASON_CRIB_STAIRS_FOOT.z).abs() < 2.2;
+        return if at_ground_level && player_pos.dist_2d(JASON_CRIB_STAIRS_FOOT) < 10.0 {
+            JASON_CRIB_SOUTH_YARD
+        } else {
+            JASON_CRIB_STAIRS_FOOT
+        };
+    }
+    let nearest = PLAYER_SAFEHOUSE_ZONES[2..]
+        .iter()
+        .filter(|&&(_, c, _)| (player_pos.z - c[2]).abs() <= MODE_B_VERTICAL_TOLERANCE_M)
+        .min_by(|a, b| {
+            let da = player_pos.dist_2d(Vec3::new(a.1[0], a.1[1], a.1[2]));
+            let db = player_pos.dist_2d(Vec3::new(b.1[0], b.1[1], b.1[2]));
+            da.total_cmp(&db)
+        })
+        .or_else(|| {
+            PLAYER_SAFEHOUSE_ZONES[2..].iter().min_by(|a, b| {
+                let da = player_pos.dist(Vec3::new(a.1[0], a.1[1], a.1[2]));
+                let db = player_pos.dist(Vec3::new(b.1[0], b.1[1], b.1[2]));
+                da.total_cmp(&db)
+            })
+        });
+    if let Some((_, c, _)) = nearest {
+        let center = Vec3::new(c[0], c[1], c[2]);
+        let dx = center.x - player_pos.x;
+        let dy = center.y - player_pos.y;
+        let len = (dx * dx + dy * dy).sqrt();
+        let (ux, uy) = if len > 1.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
+        let candidate = Vec3::new(center.x + ux * 15.0, center.y + uy * 15.0, c[2]);
+        if candidate.dist_2d(player_pos) >= 12.0 {
+            return candidate;
+        }
+        return Vec3::new(player_pos.x - ux * 15.0, player_pos.y - uy * 15.0, c[2]);
+    }
+    JASON_CRIB_STAIRS_FOOT
+}
+
+/// Resolves a verified same-floor doorway/foyer spawn position inside `player_int` using live
+/// `CDoorSystemData::sm_Pool` + `GetInteriorAtCoords` + `WorldProbe` floor/headroom validation:
+/// 1. Unlocked entrance door on the player's floor (one side inside `player_int`, opposite outside) ->
+///    spawns on the verified inside foyer side (`1.25 m` in) so the companion walks straight in.
+/// 2. Locked entrance/elevator door on the player's floor (e.g., high-rise penthouse elevator door) ->
+///    spawns on the verified inside foyer side (`1.35 m` in) so they arrive right out of the foyer.
+/// 3. Any unlocked interior door on the player's floor (`>= 2.8 m` from player, preferring farther).
+/// 4. Same-`CInteriorProxy` radial foyer scan (`10..2.4 m`, 16 directions, solid floor + clear headroom).
+///
+/// Returns `(spawn_pos, optional_exit_door_pos)` or `None` if no valid solid same-interior floor exists.
+fn resolve_interior_entry_point(ppos: Vec3, player_int: i32) -> Option<(Vec3, Option<Vec3>)> {
+    if player_int <= 0 {
+        return None;
+    }
+
+    let doors = scan_same_floor_doors(ppos, 28.0, 2.4);
+    let mut tier1_unlocked_entrance: Option<(f32, Vec3, Vec3)> = None;
+    let mut tier2_locked_entrance: Option<(f32, Vec3, Vec3)> = None;
+    let mut tier3_unlocked_interior: Option<(f32, Vec3, Vec3)> = None;
+
+    for (dpos, fwd, locked) in doors {
+        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+        for axis in [fwd, right] {
+            if axis.len_sq() < 0.25 {
+                continue;
+            }
+            for sign in [1.0f32, -1.0f32] {
+                let offset = if locked { 1.35 } else { 1.25 };
+                let inside_xy = Vec3::new(dpos.x + axis.x * sign * offset, dpos.y + axis.y * sign * offset, ppos.z);
+                let outside_probe = Vec3::new(dpos.x - axis.x * sign * 2.1, dpos.y - axis.y * sign * 2.1, ppos.z);
+                if get_interior_at_coords(inside_xy) != player_int {
+                    continue;
+                }
+                let Some(stand) = probe_floor_stand_pos(inside_xy.x, inside_xy.y, ppos.z) else {
+                    continue;
+                };
+                if get_interior_at_coords(stand) != player_int {
+                    continue;
+                }
+                let dist = stand.dist_2d(ppos);
+                let is_entrance = get_interior_at_coords(outside_probe) != player_int;
+                if is_entrance && dist >= 2.2 && dist <= 22.0 {
+                    if !locked {
+                        if tier1_unlocked_entrance.map_or(true, |(best_d, _, _)| dist > best_d) {
+                            tier1_unlocked_entrance = Some((dist, stand, dpos));
+                        }
+                    } else if tier2_locked_entrance.map_or(true, |(best_d, _, _)| dist > best_d) {
+                        tier2_locked_entrance = Some((dist, stand, dpos));
+                    }
+                } else if !locked && dist >= 2.8 && dist <= 18.0 {
+                    if tier3_unlocked_interior.map_or(true, |(best_d, _, _)| dist > best_d) {
+                        tier3_unlocked_interior = Some((dist, stand, dpos));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((dist, stand, door)) = tier1_unlocked_entrance {
+        tracing::info!(
+            "intimacy/bootycall: interior entry resolved via unlocked entrance door (int={player_int}, dist={dist:.1}m, pos=({:.2},{:.2},{:.2}))",
+            stand.x, stand.y, stand.z
+        );
+        return Some((stand, Some(door)));
+    }
+    if let Some((dist, stand, door)) = tier2_locked_entrance {
+        tracing::info!(
+            "intimacy/bootycall: interior entry resolved via elevator/front foyer door (int={player_int}, dist={dist:.1}m, pos=({:.2},{:.2},{:.2}))",
+            stand.x, stand.y, stand.z
+        );
+        return Some((stand, Some(door)));
+    }
+    if let Some((dist, stand, door)) = tier3_unlocked_interior {
+        tracing::info!(
+            "intimacy/bootycall: interior entry resolved via same-floor interior door (int={player_int}, dist={dist:.1}m, pos=({:.2},{:.2},{:.2}))",
+            stand.x, stand.y, stand.z
+        );
+        return Some((stand, Some(door)));
+    }
+
+    // Tier 4: No pooled doors matched — scan 16 radial directions inside the same CInteriorProxy
+    // and pick the farthest verified solid floor with clear headroom.
+    let mut best_ring: Option<(f32, Vec3)> = None;
+    for &radius in &[10.0f32, 8.0, 6.0, 4.5, 3.2, 2.4] {
+        for k in 0..16 {
+            let ang = (k as f32) * (std::f32::consts::TAU / 16.0);
+            let cx = ppos.x + ang.cos() * radius;
+            let cy = ppos.y + ang.sin() * radius;
+            if get_interior_at_coords(Vec3::new(cx, cy, ppos.z)) != player_int {
+                continue;
+            }
+            let Some(stand) = probe_floor_stand_pos(cx, cy, ppos.z) else {
+                continue;
+            };
+            if get_interior_at_coords(stand) != player_int {
+                continue;
+            }
+            let dist = stand.dist_2d(ppos);
+            if dist >= 2.2 && best_ring.map_or(true, |(best_d, _)| dist > best_d) {
+                best_ring = Some((dist, stand));
+            }
+        }
+        if best_ring.is_some() {
+            break;
+        }
+    }
+    if let Some((dist, stand)) = best_ring {
+        tracing::info!(
+            "intimacy/bootycall: interior entry resolved via same-CInteriorProxy foyer ring (int={player_int}, dist={dist:.1}m, pos=({:.2},{:.2},{:.2}))",
+            stand.x, stand.y, stand.z
+        );
+        return Some((stand, Some(stand)));
+    }
+    None
+}
+
+/// Live-engine Mode B spawn resolver:
+/// - Preserves Jason's Key Lento Safehouse outdoor stairs walk-up unchanged.
+/// - Inside any other safehouse interior (`player_int > 0`, including multi-floor apartments, Y Hotel
+///   2F Suite, and Billionaire Penthouse), resolves a verified same-floor doorway/foyer spawn point.
+/// - Outdoors near any other safehouse, picks the ground-level walk-up point and snaps Z to ground.
+fn resolve_mode_b_spawn_live(ppos: Vec3) -> (Vec3, Option<Vec3>) {
+    if is_near_key_lento_crib(ppos) {
+        return (choose_mode_b_spawn(ppos), None);
+    }
+    let player_int = get_interior_at_coords(ppos);
+    if player_int > 0 {
+        if let Some(res) = resolve_interior_entry_point(ppos, player_int) {
+            return res;
+        }
+        tracing::warn!(
+            "intimacy/bootycall: inside safehouse interior {player_int} at ({:.2},{:.2},{:.2}) but no same-floor doorway/foyer resolved — falling back to zone spawn",
+            ppos.x, ppos.y, ppos.z
+        );
+    }
+    let fallback = choose_mode_b_spawn(ppos);
+    let snapped = probe_floor_stand_pos(fallback.x, fallback.y, fallback.z).unwrap_or(fallback);
+    (snapped, None)
 }
 
 /// Pure helper deciding whether Mode A (`PickupAtMandyHouse`) should defer streaming/spawning
@@ -234,8 +515,10 @@ pub fn should_defer_pickup_spawn(mode: SpawnMode, player_pos: Vec3) -> bool {
     should_defer_pickup_spawn_for(mode, player_pos, MANDY_HOUSE_PICKUP_POS)
 }
 
-/// Pure helper deciding whether native bottom-right crib interaction prompts should be visible.
-pub fn should_show_crib_prompts(
+/// Pure helper deciding whether native bottom-right crib interaction prompts should be visible
+/// when `at_safehouse` has already been evaluated (e.g. via `is_in_any_safehouse_live`).
+pub fn should_show_crib_prompts_at(
+    at_safehouse: bool,
     player_pos: Vec3,
     mandy_pos: Vec3,
     player_in_veh: bool,
@@ -249,8 +532,31 @@ pub fn should_show_crib_prompts(
         && !phone_open
         && !modal_open
         && !scene_active
-        && is_in_any_safehouse(player_pos)
+        && at_safehouse
         && player_pos.dist(mandy_pos) <= CRIB_PROMPT_DIST_M
+}
+
+/// Pure helper deciding whether native bottom-right crib interaction prompts should be visible.
+#[cfg(test)]
+pub fn should_show_crib_prompts(
+    player_pos: Vec3,
+    mandy_pos: Vec3,
+    player_in_veh: bool,
+    mandy_in_veh: bool,
+    phone_open: bool,
+    modal_open: bool,
+    scene_active: bool,
+) -> bool {
+    should_show_crib_prompts_at(
+        is_in_any_safehouse(player_pos),
+        player_pos,
+        mandy_pos,
+        player_in_veh,
+        mandy_in_veh,
+        phone_open,
+        modal_open,
+        scene_active,
+    )
 }
 
 // ============================================================================
@@ -304,8 +610,11 @@ enum Phase {
         mandy: usize,
         mandy_handle: u32,
         started_ms: u64,
-        /// Optional navmesh waypoint (e.g. driveway road) before switching to `TASK_WANDER_STANDARD`.
+        /// Optional navmesh waypoint (e.g. driveway road or apartment doorway) during walk-out.
         nav_target: Option<Vec3>,
+        /// When true (multi-floor/interior apartment dismissal), cleanly despawn upon reaching `nav_target`
+        /// instead of switching to `TASK_WANDER_STANDARD` inside the apartment.
+        despawn_at_target: bool,
         wandering: bool,
         last_task_ms: u64,
     },
@@ -334,6 +643,7 @@ struct PendingCashVerify {
 
 struct BootycallState {
     phase: Phase,
+    owner_protagonist: ActiveProtagonist,
     active_spec: CompanionSpec,
     pending_spec: Option<CompanionSpec>,
     pending_start: bool,
@@ -344,12 +654,26 @@ struct BootycallState {
     paid: bool,
     pending_cash_verify: Option<PendingCashVerify>,
     model_req: Option<Box<PinnedPedModelReq>>,
+    /// Cached entrance doorway coordinate when the companion entered an interior apartment/suite,
+    /// used for clean doorway walk-out on `"Send Home"`.
+    apt_exit_door: Option<Vec3>,
+    /// Timestamp (ms) when a following companion first became stranded on another floor/outside
+    /// while the player is inside a multi-floor safehouse interior (`0` = not mismatched).
+    floor_mismatch_since_ms: u64,
+    /// Periodic on-foot position snapshot used to detect and cancel stray panic/flee AI
+    /// (`CTaskSmartFlee`) if a companion starts bolting away from the player (even if chased).
+    flee_sample_ms: u64,
+    flee_sample_ppos: Vec3,
+    flee_sample_mpos: Vec3,
+    flee_sample_dist: f32,
+    last_flee_recover_ms: u64,
 }
 
 impl BootycallState {
     const fn new() -> Self {
         Self {
             phase: Phase::Idle,
+            owner_protagonist: ActiveProtagonist::Jason,
             active_spec: CompanionSpec::mandy(),
             pending_spec: None,
             pending_start: false,
@@ -360,8 +684,46 @@ impl BootycallState {
             paid: false,
             pending_cash_verify: None,
             model_req: None,
+            apt_exit_door: None,
+            floor_mismatch_since_ms: 0,
+            flee_sample_ms: 0,
+            flee_sample_ppos: Vec3::ZERO,
+            flee_sample_mpos: Vec3::ZERO,
+            flee_sample_dist: 0.0,
+            last_flee_recover_ms: 0,
         }
     }
+}
+
+/// Detects whether a companion ped is actively fleeing away from the player over a sample window,
+/// even when the player chases after them. Returns `(fleeing, radial_away_m)`.
+fn is_companion_fleeing_away(
+    prev_ppos: Vec3,
+    prev_mpos: Vec3,
+    ppos: Vec3,
+    mpos: Vec3,
+    at_safehouse: bool,
+) -> (bool, f32) {
+    let dist = ppos.dist(mpos);
+    let m_delta = mpos.sub(prev_mpos);
+    let m_moved = m_delta.len_sq().sqrt();
+    if m_moved < 1.5 {
+        return (false, 0.0);
+    }
+    let sep = prev_mpos.sub(prev_ppos);
+    let sep_len = sep.len_sq().sqrt();
+    // If they started almost on top of the player, measure radial departure from `prev_ppos`.
+    let away_comp = if sep_len >= 0.5 {
+        (m_delta.x * sep.x + m_delta.y * sep.y + m_delta.z * sep.z) / sep_len
+    } else {
+        mpos.dist(prev_ppos) - sep_len
+    };
+    let fleeing = if at_safehouse {
+        dist > 4.5 && away_comp >= 2.2
+    } else {
+        dist > 12.0 && away_comp >= 5.0
+    };
+    (fleeing, away_comp)
 }
 
 static STATE: Mutex<BootycallState> = Mutex::new(BootycallState::new());
@@ -410,6 +772,16 @@ pub fn active_companion_ped() -> Option<usize> {
 #[inline]
 pub fn active_mandy_ped() -> Option<usize> {
     active_companion_ped()
+}
+
+/// Returns the display name of the currently active companion (or `"Partner"` if none is active).
+pub fn active_companion_name() -> &'static str {
+    if active_companion_ped().is_some() {
+        if let Ok(st) = STATE.lock() {
+            return st.active_spec.display_name;
+        }
+    }
+    "Partner"
 }
 
 /// Queues summoning any companion (`CompanionSpec::mandy()` or a Fappages stripper).
@@ -514,11 +886,11 @@ pub fn tick_frame(
                 FURNITURE_PROMPT_VISIBLE.store(false, Ordering::Release);
                 CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
                 crate::furniture::arm_pending_scene(target);
-                let (name, is_mandy) = STATE
+                let (name, is_mandy, is_male) = STATE
                     .lock()
-                    .map(|s| (s.active_spec.display_name, s.active_spec.is_mandy_bootycall))
-                    .unwrap_or(("Mandy", true));
-                crate::native_ui::open_companion_crib_choice_modal(name, is_mandy);
+                    .map(|s| (s.active_spec.display_name, s.active_spec.is_mandy_bootycall, s.active_spec.is_male()))
+                    .unwrap_or(("Mandy", true, false));
+                crate::native_ui::open_companion_crib_choice_modal(name, is_mandy, is_male);
                 tracing::info!(
                     "intimacy/bootycall: player selected 'Use {} with {name}' (anchor_type='{}', key={:#018x}, anchor=({:.2},{:.2},{:.2}), yaw={:.2}) -> opening native modal",
                     target.kind.prompt_noun(),
@@ -539,11 +911,11 @@ pub fn tick_frame(
         if primary_pressed {
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
             crate::furniture::clear_pending_scene();
-            let (name, is_mandy) = STATE
+            let (name, is_mandy, is_male) = STATE
                 .lock()
-                .map(|s| (s.active_spec.display_name, s.active_spec.is_mandy_bootycall))
-                .unwrap_or(("Mandy", true));
-            crate::native_ui::open_companion_crib_choice_modal(name, is_mandy);
+                .map(|s| (s.active_spec.display_name, s.active_spec.is_mandy_bootycall, s.active_spec.is_male()))
+                .unwrap_or(("Mandy", true, false));
+            crate::native_ui::open_companion_crib_choice_modal(name, is_mandy, is_male);
             tracing::info!("intimacy/bootycall: player selected 'Spend Time With {name}' -> opening native modal");
         } else if secondary_pressed {
             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
@@ -590,11 +962,16 @@ unsafe fn create_companion_pickup_blip_locked(pos: Vec3, display_name: &str) -> 
     blip_id
 }
 
-/// Adds `mandy` to `player`'s permanent native `PLAYER_GROUP` (`CPedGroup` + `CPedGroupIntelligence` +
-/// `CTaskFollowLeaderInFormation`) so GTA 6 natively drives her on-foot navmesh following and vehicle boarding.
+/// Configures `mandy` as a genuine GTA 6 player ally (`REL_PLAYER_ALLY` + companion config flag +
+/// persistent `BlockNonTemporaryEvents`) and adds them to `player`'s native `PLAYER_GROUP`
+/// (`CPedGroup` + `CPedGroupIntelligence` + `CTaskFollowLeaderInFormation`) so GTA 6 natively drives
+/// on-foot navmesh following and vehicle boarding without ambient flee/panic/911-phone reactions.
 unsafe fn join_player_group_locked(player: usize, mandy: usize, context: &str) -> Option<GroupId16> {
+    let (rel_before, rel_after, block_ok) = unsafe { configure_companion_ped_locked(mandy, true) };
     let Some(group) = (unsafe { get_ped_group_index_locked(player) }) else {
-        tracing::warn!("intimacy/bootycall: {context}: GET_PED_GROUP_INDEX(player={player:#x}) returned null");
+        tracing::warn!(
+            "intimacy/bootycall: {context}: GET_PED_GROUP_INDEX(player={player:#x}) returned null (rel=0x{rel_before:08X}->0x{rel_after:08X} block_ev={block_ok})"
+        );
         return None;
     };
     unsafe {
@@ -606,13 +983,13 @@ unsafe fn join_player_group_locked(player: usize, mandy: usize, context: &str) -
     let in_group = unsafe { is_ped_in_group_of_locked(mandy, &group, false) };
     if in_group {
         tracing::info!(
-            "intimacy/bootycall: {context}: Mandy joined Jason's native CPedGroup gid=({:#018x},{:#018x}) in_group=true",
+            "intimacy/bootycall: {context}: companion joined native CPedGroup gid=({:#018x},{:#018x}) in_group=true rel=0x{rel_before:08X}->0x{rel_after:08X} block_ev={block_ok}",
             group.0[0],
             group.0[1],
         );
     } else {
         tracing::warn!(
-            "intimacy/bootycall: {context}: SET_PED_AS_GROUP_MEMBER called on gid=({:#018x},{:#018x}) but IS_PED_IN_GROUP_OF returned false!",
+            "intimacy/bootycall: {context}: SET_PED_AS_GROUP_MEMBER called on gid=({:#018x},{:#018x}) but IS_PED_IN_GROUP_OF returned false! (rel=0x{rel_before:08X}->0x{rel_after:08X} block_ev={block_ok})",
             group.0[0],
             group.0[1],
         );
@@ -668,10 +1045,13 @@ unsafe fn cleanup_all_locked(st: &mut BootycallState, destroy_ped: bool, reason:
             if blip_id != 0 {
                 unsafe { remove_native_blip_locked(blip_id) };
             }
-            if destroy_ped && is_tracked_companion(mandy, mandy_handle, model_key) {
+            if is_tracked_companion(mandy, mandy_handle, model_key) {
                 unsafe {
-                    clear_ped_tasks_immediately_locked(mandy);
-                    queue_destroy_entity_locked(mandy);
+                    let _ = set_ped_blocking_non_temp_events_locked(mandy, false);
+                    if destroy_ped {
+                        clear_ped_tasks_immediately_locked(mandy);
+                        queue_destroy_entity_locked(mandy);
+                    }
                 }
             }
         }
@@ -684,18 +1064,24 @@ unsafe fn cleanup_all_locked(st: &mut BootycallState, destroy_ped: bool, reason:
                 unsafe { remove_native_blip_locked(crib_blip_id) };
             }
             unsafe { leave_player_group_locked(mandy, mandy_handle, model_key, group, "cleanup") };
-            if destroy_ped && is_tracked_companion(mandy, mandy_handle, model_key) {
+            if is_tracked_companion(mandy, mandy_handle, model_key) {
                 unsafe {
-                    clear_ped_tasks_immediately_locked(mandy);
-                    queue_destroy_entity_locked(mandy);
+                    let _ = set_ped_blocking_non_temp_events_locked(mandy, false);
+                    if destroy_ped {
+                        clear_ped_tasks_immediately_locked(mandy);
+                        queue_destroy_entity_locked(mandy);
+                    }
                 }
             }
         }
         Phase::Dismissing { mandy, mandy_handle, .. } => {
-            if destroy_ped && is_tracked_companion(mandy, mandy_handle, model_key) {
+            if is_tracked_companion(mandy, mandy_handle, model_key) {
                 unsafe {
-                    clear_ped_tasks_immediately_locked(mandy);
-                    queue_destroy_entity_locked(mandy);
+                    let _ = set_ped_blocking_non_temp_events_locked(mandy, false);
+                    if destroy_ped {
+                        clear_ped_tasks_immediately_locked(mandy);
+                        queue_destroy_entity_locked(mandy);
+                    }
                 }
             }
         }
@@ -711,6 +1097,11 @@ unsafe fn cleanup_all_locked(st: &mut BootycallState, destroy_ped: bool, reason:
         unsafe { req.release_locked() };
     }
     st.model_req = None;
+    st.apt_exit_door = None;
+    st.floor_mismatch_since_ms = 0;
+    st.flee_sample_ms = 0;
+    st.flee_sample_dist = 0.0;
+    st.last_flee_recover_ms = 0;
     st.phase = Phase::Idle;
     st.pending_start = false;
     st.pending_dismiss = false;
@@ -741,6 +1132,11 @@ unsafe fn reset_state_for_world_teardown_locked(st: &mut BootycallState, reason:
         unsafe { req.release_locked() };
     }
     st.model_req = None;
+    st.apt_exit_door = None;
+    st.floor_mismatch_since_ms = 0;
+    st.flee_sample_ms = 0;
+    st.flee_sample_dist = 0.0;
+    st.last_flee_recover_ms = 0;
     st.phase = Phase::Idle;
     st.pending_start = false;
     st.pending_dismiss = false;
@@ -821,8 +1217,12 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             unsafe { cleanup_all_locked(&mut st, false, "no player ped on invite") };
             return;
         };
+        let Some(protag) = active_protagonist() else {
+            unsafe { reset_state_for_world_teardown_locked(&mut st, "unknown protagonist on invite") };
+            return;
+        };
+        st.owner_protagonist = protag;
         if !is_ped_live(player)
-            || !is_jason_ped(player)
             || (next_spec.requires_pipework && !is_pipework_completed())
             || is_on_mission()
             || is_ped_dead_or_dying(player)
@@ -834,15 +1234,21 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             unsafe { cleanup_all_locked(&mut st, false, "no player pos on invite") };
             return;
         };
-        let mode = select_spawn_mode(ppos);
+        let mode = select_spawn_mode_live(ppos);
+        st.apt_exit_door = None;
+        st.floor_mismatch_since_ms = 0;
+        st.flee_sample_ms = 0;
+        st.flee_sample_dist = 0.0;
+        st.last_flee_recover_ms = 0;
         if should_defer_pickup_spawn_for(mode, ppos, next_spec.pickup_pos) {
             let blip_id = unsafe {
                 create_companion_pickup_blip_locked(next_spec.pickup_pos, next_spec.display_name)
             };
+            let pron = if next_spec.is_male() { "him" } else { "her" };
             crate::undress::request_toast(
                 &next_spec.display_name.to_uppercase(),
                 &format!(
-                    "{} is waiting outside {} — go pick her up.",
+                    "{} is waiting outside {} — go pick {pron} up.",
                     next_spec.display_name, next_spec.pickup_area_name
                 ),
                 5.0,
@@ -852,7 +1258,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 started_ms: now_ms,
             };
             tracing::info!(
-                "intimacy/bootycall: starting {mode:?} for '{}' — Jason is {:.1}m away (> {:.0}m), placing pickup blip_id={blip_id} and deferring spawn until nearby",
+                "intimacy/bootycall: starting {mode:?} for '{}' — player is {:.1}m away (> {:.0}m), placing pickup blip_id={blip_id} and deferring spawn until nearby",
                 next_spec.display_name,
                 ppos.dist_2d(next_spec.pickup_pos),
                 PICKUP_SPAWN_RADIUS_M
@@ -860,7 +1266,11 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         } else {
             let spawn_pos = match mode {
                 SpawnMode::PickupAtMandyHouse => next_spec.pickup_pos,
-                SpawnMode::WalkUpAtJasonsCrib => choose_mode_b_spawn(ppos),
+                SpawnMode::WalkUpAtJasonsCrib => {
+                    let (pos, exit_door) = resolve_mode_b_spawn_live(ppos);
+                    st.apt_exit_door = exit_door;
+                    pos
+                }
             };
             st.model_req = Some(PinnedPedModelReq::new_boxed());
             st.phase = Phase::StreamingModel {
@@ -909,19 +1319,19 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         unsafe { cleanup_all_locked(&mut st, true, "story mission started") };
         return;
     }
-    if !is_jason_ped(player) {
+    if active_protagonist() != Some(st.owner_protagonist) {
         if let Some((m, h)) = st.phase.tracked_mandy() {
             if !is_tracked_companion(m, h, spec.model_key) {
                 unsafe {
                     reset_state_for_world_teardown_locked(
                         &mut st,
-                        "save load wiped/reused companion slot while off Jason",
+                        "save load wiped/reused companion slot on protagonist switch",
                     )
                 };
                 return;
             }
         }
-        unsafe { cleanup_all_locked(&mut st, true, "switched off Jason") };
+        unsafe { cleanup_all_locked(&mut st, true, "switched protagonist") };
         return;
     }
     if is_ped_dead_or_dying(player) {
@@ -961,6 +1371,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     return;
                 }
                 let group = unsafe { join_player_group_locked(player, mandy, "exit_scene") };
+                st.flee_sample_ms = 0;
                 st.phase = Phase::Following {
                     mandy,
                     mandy_handle,
@@ -1141,8 +1552,13 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 return;
             }
 
-            let yaw = (-(ppos.x - spawn_pos.x)).atan2(ppos.y - spawn_pos.y);
-            let Some(mandy) = (unsafe { spawn_world_ped_stock_locked(model_idx, spawn_pos, yaw, pipework_look) }) else {
+            let final_spawn_pos = if mode == SpawnMode::PickupAtMandyHouse {
+                probe_floor_stand_pos(spawn_pos.x, spawn_pos.y, spawn_pos.z).unwrap_or(spawn_pos)
+            } else {
+                spawn_pos
+            };
+            let yaw = (-(ppos.x - final_spawn_pos.x)).atan2(ppos.y - final_spawn_pos.y);
+            let Some(mandy) = (unsafe { spawn_world_ped_stock_locked(model_idx, final_spawn_pos, yaw, pipework_look) }) else {
                 tracing::warn!("intimacy/bootycall: spawn_world_ped_stock_locked failed (model_idx={model_idx})");
                 unsafe { cleanup_all_locked(&mut st, false, "ped spawn failed") };
                 return;
@@ -1158,9 +1574,15 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             } else {
                 false
             };
-            crate::undress::register_ped_nude_profile(mandy, spec.nude_profile);
-            crate::undress::request_preload_mandy_files(mandy);
+            if let Some(male_prof) = spec.male_nude_profile {
+                crate::undress::register_ped_male_nude_profile(mandy, male_prof);
+                crate::undress::request_preload_male_files(mandy);
+            } else {
+                crate::undress::register_ped_nude_profile(mandy, spec.nude_profile);
+                crate::undress::request_preload_mandy_files(mandy);
+            }
             crate::undress::log_worn_summary("companion spawn", mandy);
+            let (rel_before, rel_after, block_ok) = unsafe { configure_companion_ped_locked(mandy, true) };
 
             ACTIVE_MANDY_PED.store(mandy, Ordering::Release);
             ACTIVE_MANDY_HANDLE.store(mandy_handle, Ordering::Release);
@@ -1179,7 +1601,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 },
             };
             tracing::info!(
-                "intimacy/bootycall: spawned '{}' @ {mandy:#x} (handle={mandy_handle:#x}, model={:#018x}) pos=({:.2},{:.2},{:.2}) mode={mode:?} blip_id={blip_id} look={} named={named_ok}",
+                "intimacy/bootycall: spawned '{}' @ {mandy:#x} (handle={mandy_handle:#x}, model={:#018x}) pos=({:.2},{:.2},{:.2}) mode={mode:?} blip_id={blip_id} look={} named={named_ok} rel=0x{rel_before:08X}->0x{rel_after:08X} block_ev={block_ok}",
                 spec.display_name,
                 spec.model_key,
                 spawn_pos.x,
@@ -1191,10 +1613,11 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             match mode {
                 SpawnMode::PickupAtMandyHouse => {
                     if existing_blip_id == 0 {
+                        let obj_pron = if spec.is_male() { "him" } else { "her" };
                         crate::undress::request_toast(
                             &spec.display_name.to_uppercase(),
                             &format!(
-                                "{} is waiting outside {} — go pick her up.",
+                                "{} is waiting outside {} — go pick {obj_pron} up.",
                                 spec.display_name, spec.pickup_area_name
                             ),
                             5.0,
@@ -1218,11 +1641,13 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                         ppos.z,
                         ppos.dist(spawn_pos),
                     );
-                    crate::undress::request_toast(
-                        &spec.display_name.to_uppercase(),
-                        &format!("{} just pulled up outside your place — she's heading over.", spec.display_name),
-                        5.0,
-                    );
+                    let subj_pron = if spec.is_male() { "he's" } else { "she's" };
+                    let arrival_msg = if st.apt_exit_door.is_some() {
+                        format!("{} just got to your place — {subj_pron} heading in.", spec.display_name)
+                    } else {
+                        format!("{} just pulled up outside your place — {subj_pron} heading over.", spec.display_name)
+                    };
+                    crate::undress::request_toast(&spec.display_name.to_uppercase(), &arrival_msg, 5.0);
                     st.phase = Phase::Following {
                         mandy,
                         mandy_handle,
@@ -1256,12 +1681,13 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     clear_native_blip_route_locked();
                     set_native_gps_blip_locked(0);
                 }
+                let (gps_label, gps_pos) = nearest_safehouse_for_gps(ppos, st.owner_protagonist);
                 let crib_blip_id = unsafe {
                     let id = create_native_blip_at_coords_locked(
-                        JASON_CRIB_DISMISS_STREET,
+                        gps_pos,
                         BLIP_STYLE_OBJECTIVE,
                         0,
-                        "Jason's Place",
+                        gps_label,
                     );
                     if id != 0 {
                         add_native_blip_modifier_locked(id, BLIP_MODIFIER_GPS_WAYPOINT);
@@ -1271,9 +1697,10 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     id
                 };
                 let group = unsafe { join_player_group_locked(player, mandy, "PickupEngage") };
+                let obj_pron = if spec.is_male() { "him" } else { "her" };
                 crate::undress::request_toast(
                     &spec.display_name.to_uppercase(),
-                    &format!("{} is coming with you — take her back to your place.", spec.display_name),
+                    &format!("{} is coming with you — take {obj_pron} back to your place.", spec.display_name),
                     5.0,
                 );
                 tracing::info!("intimacy/bootycall: Jason arrived for '{}' pickup (dist={dist:.1}m) -> Following", spec.display_name);
@@ -1308,8 +1735,8 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 unsafe { cleanup_all_locked(&mut st, false, "companion died while following") };
                 return;
             }
-            let Some(mpos) = entity_world_pos(mandy) else { return };
-            let dist = ppos.dist(mpos);
+            let Some(mut mpos) = entity_world_pos(mandy) else { return };
+            let mut dist = ppos.dist(mpos);
             if dist > ABANDON_FOLLOW_DIST_M {
                 crate::undress::request_toast(
                     &spec.display_name.to_uppercase(),
@@ -1325,6 +1752,99 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             let phone_open = crate::rva::is_cellphone_active();
             let modal_open = crate::native_ui::is_modal_open();
             let scene_active = crate::is_scene_active();
+            let at_safehouse = is_in_any_safehouse_live(ppos);
+
+            // Multi-floor & high-rise elevator catch-up: when the player enters a multi-floor
+            // apartment/hotel/penthouse interior on foot and the companion is stranded downstairs
+            // or outside for >= 4s, bring them cleanly to the floor's verified entrance doorway/foyer.
+            if jason_veh.is_none() && !scene_active && at_safehouse && !is_near_key_lento_crib(ppos) {
+                let player_int = get_interior_at_coords(ppos);
+                if player_int > 0 {
+                    let mandy_int = get_interior_at_coords(mpos);
+                    let dz = (ppos.z - mpos.z).abs();
+                    let stranded = (mandy_veh.is_some() && dz > 6.0)
+                        || (mandy_veh.is_none() && (dz > 3.5 || (mandy_int != player_int && dist > 14.0)));
+                    if stranded {
+                        if st.floor_mismatch_since_ms == 0 {
+                            st.floor_mismatch_since_ms = now_ms.max(1);
+                        } else if now_ms.saturating_sub(st.floor_mismatch_since_ms) >= ELEVATOR_CATCHUP_DELAY_MS {
+                            if let Some((entry_pos, exit_door)) = resolve_interior_entry_point(ppos, player_int) {
+                                let yaw = (-(ppos.x - entry_pos.x)).atan2(ppos.y - entry_pos.y);
+                                unsafe {
+                                    clear_ped_tasks_immediately_locked(mandy);
+                                    set_entity_coords_locked(mandy, entry_pos, yaw);
+                                }
+                                // Let native `CPedGroup` formation AI walk them smoothly to the player
+                                // (combining `task_follow_nav_mesh_to_coord` + `join_player_group` stalled movement).
+                                group = unsafe { join_player_group_locked(player, mandy, "elevator_catchup") };
+                                st.apt_exit_door = exit_door;
+                                st.floor_mismatch_since_ms = 0;
+                                st.flee_sample_ms = now_ms;
+                                st.flee_sample_ppos = ppos;
+                                st.flee_sample_mpos = entry_pos;
+                                mpos = entry_pos;
+                                dist = ppos.dist(mpos);
+                                st.flee_sample_dist = dist;
+                                tracing::info!(
+                                    "intimacy/bootycall: multi-floor catch-up brought '{}' to floor doorway/foyer ({:.2},{:.2},{:.2}) in interior={player_int}",
+                                    spec.display_name,
+                                    entry_pos.x,
+                                    entry_pos.y,
+                                    entry_pos.z
+                                );
+                            } else {
+                                // Retry after another full window if interior geometry is still streaming.
+                                st.floor_mismatch_since_ms = now_ms.max(1);
+                            }
+                        }
+                    } else {
+                        st.floor_mismatch_since_ms = 0;
+                    }
+                } else {
+                    st.floor_mismatch_since_ms = 0;
+                }
+            } else {
+                st.floor_mismatch_since_ms = 0;
+            }
+
+            // Anti-flee recovery guard (defense-in-depth behind `REL_PLAYER_ALLY` + `BlockNonTemporaryEvents`):
+            // if anything ever causes a companion to bolt away from the player (even if the player chases
+            // them), cancel stray tasks and re-apply native companion setup + `CPedGroup`.
+            if jason_veh.is_none() && mandy_veh.is_none() && !scene_active {
+                if st.flee_sample_ms == 0 {
+                    st.flee_sample_ms = now_ms.max(1);
+                    st.flee_sample_ppos = ppos;
+                    st.flee_sample_mpos = mpos;
+                    st.flee_sample_dist = dist;
+                } else if now_ms.saturating_sub(st.flee_sample_ms) >= 1_500 {
+                    let (is_fleeing, away_m) = is_companion_fleeing_away(
+                        st.flee_sample_ppos,
+                        st.flee_sample_mpos,
+                        ppos,
+                        mpos,
+                        at_safehouse,
+                    );
+                    let cooldown_ms = if at_safehouse { 2_500 } else { 3_500 };
+                    if is_fleeing && now_ms.saturating_sub(st.last_flee_recover_ms) >= cooldown_ms {
+                        unsafe { clear_ped_tasks_immediately_locked(mandy) };
+                        group = unsafe { join_player_group_locked(player, mandy, "anti_flee_recover") };
+                        st.last_flee_recover_ms = now_ms;
+                        tracing::info!(
+                            "intimacy/bootycall: cancelled stray flee/drift on '{}' (dist {:.1}m -> {:.1}m, away={:.1}m, at_safehouse={at_safehouse}) -> rejoined CPedGroup",
+                            spec.display_name,
+                            st.flee_sample_dist,
+                            dist,
+                            away_m,
+                        );
+                    }
+                    st.flee_sample_ms = now_ms.max(1);
+                    st.flee_sample_ppos = ppos;
+                    st.flee_sample_mpos = mpos;
+                    st.flee_sample_dist = dist;
+                }
+            } else {
+                st.flee_sample_ms = 0;
+            }
 
             if now_ms.saturating_sub(last_log_ms) >= 5000 {
                 last_log_ms = now_ms;
@@ -1335,7 +1855,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     in_group = group.is_some_and(|g| unsafe { is_ped_in_group_of_locked(mandy, &g, false) });
                 }
                 tracing::info!(
-                    "intimacy/bootycall: Following '{}' pos=({:.1},{:.1},{:.1}) jason=({:.1},{:.1},{:.1}) dist={:.1}m in_safe={} in_group={in_group} jveh={} mveh={} phone_open={phone_open} modal_open={modal_open}",
+                    "intimacy/bootycall: Following '{}' pos=({:.1},{:.1},{:.1}) player=({:.1},{:.1},{:.1}) dist={:.1}m in_safe={at_safehouse} in_group={in_group} jveh={} mveh={} phone_open={phone_open} modal_open={modal_open}",
                     spec.display_name,
                     mpos.x,
                     mpos.y,
@@ -1344,7 +1864,6 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     ppos.y,
                     ppos.z,
                     dist,
-                    is_in_any_safehouse(ppos),
                     jason_veh.is_some(),
                     mandy_veh.is_some(),
                 );
@@ -1355,7 +1874,6 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 last_blip_ms = now_ms;
             }
 
-            let at_safehouse = is_in_any_safehouse(ppos);
             if at_safehouse && crib_blip_id != 0 {
                 unsafe {
                     clear_native_blip_route_locked();
@@ -1365,7 +1883,8 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                 crib_blip_id = 0;
             }
 
-            let show_base_crib_prompts = should_show_crib_prompts(
+            let show_base_crib_prompts = should_show_crib_prompts_at(
+                at_safehouse,
                 ppos,
                 mpos,
                 jason_veh.is_some(),
@@ -1453,20 +1972,60 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             }
         }
 
-        Phase::Dismissing { mandy, mandy_handle, started_ms, nav_target, mut wandering, mut last_task_ms } => {
+        Phase::Dismissing {
+            mandy,
+            mandy_handle,
+            started_ms,
+            nav_target,
+            despawn_at_target,
+            mut wandering,
+            mut last_task_ms,
+        } => {
             if !is_tracked_companion(mandy, mandy_handle, spec.model_key) {
                 unsafe { cleanup_all_locked(&mut st, false, "companion already despawned during dismissal") };
                 return;
             }
             let Some(mpos) = entity_world_pos(mandy) else { return };
             let dist = ppos.dist(mpos);
-            if dist >= DISMISS_DESPAWN_DIST_M || now_ms.saturating_sub(started_ms) >= DISMISS_MAX_MS {
+            let max_ms = if despawn_at_target { INTERIOR_DISMISS_MAX_MS } else { DISMISS_MAX_MS };
+            if dist >= DISMISS_DESPAWN_DIST_M || now_ms.saturating_sub(started_ms) >= max_ms {
                 unsafe { cleanup_all_locked(&mut st, true, "dismissal walk complete") };
+                return;
+            }
+            if despawn_at_target {
+                let elapsed = now_ms.saturating_sub(started_ms);
+                let reached_door = nav_target.map_or(true, |t| mpos.dist_2d(t) <= 1.8);
+                let move_active = is_ped_task_active(mandy, TASK_ID_CONTROL_MOVEMENT);
+                if (reached_door && elapsed >= 1_500) || (!move_active && now_ms.saturating_sub(last_task_ms) >= 3_500) {
+                    tracing::info!(
+                        "intimacy/bootycall: '{}' reached apartment exit door (dist={dist:.1}m) -> clean despawn",
+                        spec.display_name
+                    );
+                    unsafe { cleanup_all_locked(&mut st, true, "companion exited apartment door") };
+                    return;
+                }
+                st.phase = Phase::Dismissing {
+                    mandy,
+                    mandy_handle,
+                    started_ms,
+                    nav_target,
+                    despawn_at_target,
+                    wandering,
+                    last_task_ms,
+                };
                 return;
             }
             if !wandering {
                 if ped_current_vehicle(mandy).is_some() {
-                    st.phase = Phase::Dismissing { mandy, mandy_handle, started_ms, nav_target, wandering, last_task_ms };
+                    st.phase = Phase::Dismissing {
+                        mandy,
+                        mandy_handle,
+                        started_ms,
+                        nav_target,
+                        despawn_at_target,
+                        wandering,
+                        last_task_ms,
+                    };
                     return;
                 }
                 let reached_road = nav_target.map_or(true, |t| mpos.dist_2d(t) <= 4.5);
@@ -1483,7 +2042,15 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     );
                 }
             }
-            st.phase = Phase::Dismissing { mandy, mandy_handle, started_ms, nav_target, wandering, last_task_ms };
+            st.phase = Phase::Dismissing {
+                mandy,
+                mandy_handle,
+                started_ms,
+                nav_target,
+                despawn_at_target,
+                wandering,
+                last_task_ms,
+            };
         }
     }
 }
@@ -1506,10 +2073,11 @@ fn start_dismissal_locked(
     unsafe { leave_player_group_locked(mandy, mandy_handle, spec.model_key, group, "dismiss") };
 
     let at_key_lento_crib = ppos.dist_2d(JASON_CRIB_CENTER) <= 45.0;
-    let (nav_target, wandering) = unsafe {
+    let player_int = if at_key_lento_crib { 0 } else { get_interior_at_coords(ppos) };
+    let (nav_target, despawn_at_target, wandering) = unsafe {
         if let Some(mveh) = ped_current_vehicle(mandy) {
             let _ = task_leave_vehicle_locked(mandy, mveh, 0);
-            (None, false)
+            (None, false, false)
         } else if at_key_lento_crib {
             clear_ped_tasks_immediately_locked(mandy);
             let _ = task_follow_nav_mesh_to_coord_locked(
@@ -1520,11 +2088,27 @@ fn start_dismissal_locked(
                 1.5,
                 DEFAULT_NAVMESH_FINAL_HEADING,
             );
-            (Some(JASON_CRIB_DISMISS_STREET), false)
+            (Some(JASON_CRIB_DISMISS_STREET), false, false)
+        } else if player_int > 0 {
+            let exit_door = st
+                .apt_exit_door
+                .or_else(|| resolve_interior_entry_point(ppos, player_int).map(|(entry, door)| door.unwrap_or(entry)));
+            clear_ped_tasks_immediately_locked(mandy);
+            if let Some(door) = exit_door {
+                let _ = task_follow_nav_mesh_to_coord_locked(
+                    mandy,
+                    door,
+                    1.15,
+                    -1,
+                    1.2,
+                    DEFAULT_NAVMESH_FINAL_HEADING,
+                );
+            }
+            (exit_door, true, false)
         } else {
             clear_ped_tasks_immediately_locked(mandy);
             let _ = task_wander_standard_locked(mandy, DEFAULT_NAVMESH_FINAL_HEADING, 0);
-            (None, true)
+            (None, false, true)
         }
     };
     let mut paid_usd: i64 = 0;
@@ -1554,13 +2138,15 @@ fn start_dismissal_locked(
         }
     }
 
+    let subj_pron = if spec.is_male() { "he's" } else { "she's" };
+    let obj_pron = if spec.is_male() { "him" } else { "her" };
     let toast_body = if paid_usd > 0 {
         format!(
-            "Paid {} ${} — she's heading home. Hit her up again anytime.",
+            "Paid {} ${} — {subj_pron} heading home. Hit {obj_pron} up again anytime.",
             spec.display_name, paid_usd
         )
     } else {
-        format!("{} is heading home. Hit her up again anytime.", spec.display_name)
+        format!("{} is heading home. Hit {obj_pron} up again anytime.", spec.display_name)
     };
     crate::undress::request_toast(&spec.display_name.to_uppercase(), &toast_body, 4.0);
     st.phase = Phase::Dismissing {
@@ -1568,11 +2154,12 @@ fn start_dismissal_locked(
         mandy_handle,
         started_ms: now_ms,
         nav_target,
+        despawn_at_target,
         wandering,
         last_task_ms: now_ms,
     };
     tracing::info!(
-        "intimacy/bootycall: dismissing '{}' @ {mandy:#x} (nav_target={nav_target:?}, wandering={wandering})",
+        "intimacy/bootycall: dismissing '{}' @ {mandy:#x} (nav_target={nav_target:?}, despawn_at_target={despawn_at_target}, wandering={wandering})",
         spec.display_name
     );
 }
@@ -1596,6 +2183,70 @@ mod tests {
         assert_eq!(select_spawn_mode(JASON_CRIB_EAST_DRIVEWAY), SpawnMode::WalkUpAtJasonsCrib);
         assert_eq!(select_spawn_mode(MANDY_HOUSE_PICKUP_POS), SpawnMode::PickupAtMandyHouse);
         assert_eq!(select_spawn_mode(Vec3::new(0.0, 0.0, 5.0)), SpawnMode::PickupAtMandyHouse);
+        // Mode B walk-up works across all 15 verified Leonida safehouse zones.
+        assert_eq!(PLAYER_SAFEHOUSE_ZONES.len(), 15);
+        for &(name, c, _) in PLAYER_SAFEHOUSE_ZONES {
+            let pos = Vec3::new(c[0], c[1], c[2]);
+            assert!(
+                is_in_any_safehouse(pos),
+                "safehouse '{name}' center should satisfy is_in_any_safehouse"
+            );
+            assert_eq!(
+                select_spawn_mode(pos),
+                SpawnMode::WalkUpAtJasonsCrib,
+                "safehouse '{name}' should trigger Mode B walk-up"
+            );
+            let spawn = choose_mode_b_spawn(pos);
+            assert!(
+                spawn.dist_2d(pos) >= 3.0,
+                "Mode B spawn at safehouse '{name}' should not pop directly on player"
+            );
+        }
+        // Story cribs explicitly verified: Crosstown nm16, Y Hotel Lobby & 2F Suite, Starlet Motel, Billionaire Penthouse.
+        let crosstown = Vec3::new(-475.00, 1232.06, 11.10);
+        assert!(is_in_any_safehouse(crosstown));
+        assert_eq!(select_spawn_mode(crosstown), SpawnMode::WalkUpAtJasonsCrib);
+        let y_hotel_2f = Vec3::new(1942.59, 1584.75, 72.03);
+        assert!(is_in_any_safehouse(y_hotel_2f));
+        assert_eq!(select_spawn_mode(y_hotel_2f), SpawnMode::WalkUpAtJasonsCrib);
+        assert!(
+            (choose_mode_b_spawn(y_hotel_2f).z - 72.03).abs() < 1.0,
+            "Y Hotel 2F Suite fallback spawn must stay on the 2F Suite vertical band, not Lobby"
+        );
+        let penthouse = Vec3::new(0.47, -943.63, 183.33);
+        assert!(is_in_any_safehouse(penthouse));
+        assert_eq!(select_spawn_mode(penthouse), SpawnMode::WalkUpAtJasonsCrib);
+        // Street level directly below the 183 m Billionaire Penthouse must NOT falsely match the penthouse.
+        let street_below_penthouse = Vec3::new(0.47, -943.63, 3.0);
+        assert!(!is_in_any_safehouse(street_below_penthouse));
+        assert_eq!(select_spawn_mode(street_below_penthouse), SpawnMode::PickupAtMandyHouse);
+    }
+
+    #[test]
+    fn nearest_safehouse_gps_and_arch_keys_cover_all_cribs() {
+        let (lbl_j, pos_j) = nearest_safehouse_for_gps(MANDY_HOUSE_PICKUP_POS, ActiveProtagonist::Jason);
+        assert_eq!(lbl_j, "Jason's Place");
+        assert_eq!(pos_j, JASON_CRIB_DISMISS_STREET);
+
+        let (lbl_l, pos_l) = nearest_safehouse_for_gps(MANDY_HOUSE_PICKUP_POS, ActiveProtagonist::Lucia);
+        assert_eq!(lbl_l, "Your Place");
+        assert_eq!(pos_l, JASON_CRIB_DISMISS_STREET);
+
+        // Near Jack of Hearts -> routes to Crosstown Story Apartment (nm16) ~201 m away.
+        let (lbl_nm16, pos_nm16) =
+            nearest_safehouse_for_gps(Vec3::new(-676.60, 1231.90, 2.80), ActiveProtagonist::Lucia);
+        assert_eq!(lbl_nm16, "Your Place");
+        assert!(pos_nm16.dist_2d(Vec3::new(-475.00, 1232.06, 11.10)) < 1.0);
+
+        // Near Y Hotel -> routes to street-level Lobby (Z=3.60), never the 2F Suite (Z=72.03).
+        let (_, pos_y) = nearest_safehouse_for_gps(Vec3::new(1930.0, 1585.0, 4.0), ActiveProtagonist::Lucia);
+        assert!((pos_y.z - 3.60).abs() < 0.5);
+
+        assert_eq!(KNOWN_SAFEHOUSE_ARCH_KEYS.len(), 7);
+        assert!(is_known_safehouse_arch_key(0xAE53_9E55_AEBE_E456)); // Crosstown nm16
+        assert!(is_known_safehouse_arch_key(0x11FF_7832_FCA6_0BC2)); // Billionaire Penthouse
+        assert!(!is_known_safehouse_arch_key(0));
+        assert!(!is_known_safehouse_arch_key(0xDEAD_BEEF));
     }
 
     #[test]
@@ -1675,5 +2326,31 @@ mod tests {
             assert_eq!(spec.rate_usd, ad.rate_usd);
             assert!(spec.rate_usd >= 150, "ad {} missing rate_usd", ad.display_name);
         }
+    }
+
+    #[test]
+    fn anti_flee_detects_companion_bolting_even_when_chased() {
+        let p0 = Vec3::new(0.0, 0.0, 8.0);
+        let m0 = Vec3::new(3.0, 0.0, 8.0);
+        // Companion bolts away (+6m) while player chases (+4m) -> MUST still trigger indoors!
+        let p1_chase = Vec3::new(4.0, 0.0, 8.0);
+        let m1_flee = Vec3::new(9.0, 0.0, 8.0);
+        let (fleeing, away) = is_companion_fleeing_away(p0, m0, p1_chase, m1_flee, true);
+        assert!(fleeing, "expected fleeing when companion bolts while chased (away={away:.2})");
+        assert!((away - 6.0).abs() < 0.01);
+
+        // Companion walks TOWARD player -> never triggers
+        let m1_toward = Vec3::new(1.0, 0.0, 8.0);
+        assert!(!is_companion_fleeing_away(p0, m0, p0, m1_toward, true).0);
+
+        // Normal following behind moving player (companion moves in player's direction, closing gap)
+        let p1_walk = Vec3::new(-4.0, 0.0, 8.0);
+        let m1_follow = Vec3::new(-1.0, 0.0, 8.0);
+        assert!(!is_companion_fleeing_away(p0, m0, p1_walk, m1_follow, true).0);
+
+        // Outdoors threshold requires > 12m distance and >= 5m radial departure
+        let m0_out = Vec3::new(8.0, 0.0, 3.0);
+        let m1_out_flee = Vec3::new(14.5, 0.0, 3.0);
+        assert!(is_companion_fleeing_away(Vec3::new(0.0, 0.0, 3.0), m0_out, Vec3::new(1.0, 0.0, 3.0), m1_out_flee, false).0);
     }
 }
