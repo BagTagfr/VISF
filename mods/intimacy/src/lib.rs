@@ -52,9 +52,11 @@ use crate::pack::{AnimPack, StripLevel};
 use crate::rva::{
     BASE, ENTRY_AI_TASK_UPDATE, ENTRY_ANIM_DIR_UPDATE_MOTION, ENTRY_ANIM_SCENE_ENTITY_STAGE,
     ENTRY_ANIM_SCENE_EVENTS_STAGE, ENTRY_ANIM_SCENE_MGR_UPDATE, ENTRY_ANIM_SCENE_UPDATE_STAGE, ENTRY_AUD_SPEECH_PLAY,
-    ENTRY_AUDIO_UNPAUSE, ENTRY_COMPUTE_SPEECH_TIMER_ID, ENTRY_CONV_DIR_UPDATE, ENTRY_CR_EXPR_PROCESS_ALL,
+    ENTRY_AUDIO_UNPAUSE, ENTRY_CAN_PED_BE_DELETED, ENTRY_COMPUTE_SPEECH_TIMER_ID, ENTRY_CONV_DIR_UPDATE,
+    ENTRY_CR_EXPR_PROCESS_ALL,
     ENTRY_CR_SKELETON_POSE_UPDATE, ENTRY_CR_SKELETON_UPDATE, ENTRY_ENTITY_SET_POSITION, ENTRY_EVERY_FRAME_STREAM,
     ENTRY_NATIVE_GET_GAME_TIMER_SECS, ENTRY_NATIVE_SIMPLE_TIMER, ENTRY_PED_SET_MATRIX, ENTRY_PROPAGATE_FRAME,
+    ENTRY_QUEUE_DESTROY_ENTITY,
     ENTRY_SCR_FIBER_DRAIN, ENTRY_SCR_UPDATE_ALL, ENTRY_SECMO_INIT_NODE_FLAGS, ENTRY_SECMO_SYNC_NODE_FLAGS,
     ENTRY_SMH_BUILD_SIM_DISPATCH, ENTRY_SMH_UPDATE_BBOX, ENTRY_STOP_LIVE_SPEECH,
     ENTRY_UI_DATAMODEL_PATH_CANONICALIZE, ENTRY_UI_DATAMODEL_PUSH_PROP, ENTRY_UI_EVENT_BUS_DISPATCH,
@@ -62,10 +64,12 @@ use crate::rva::{
     ENTRY_UI_SCRIPT_EVENT_PUSH, ENTRY_UNLOCK,
     RIP_REL_EVERY_FRAME_STREAM, RVA_AI_TASK_UPDATE, RVA_ANIM_DIR_UPDATE_MOTION, RVA_ANIM_SCENE_ENTITY_STAGE,
     RVA_ANIM_SCENE_EVENTS_STAGE, RVA_ANIM_SCENE_MGR_UPDATE, RVA_ANIM_SCENE_UPDATE_STAGE, RVA_AUD_SPEECH_PLAY,
-    RVA_AUDIO_UNPAUSE, RVA_COMPUTE_SPEECH_TIMER_ID, RVA_CONV_DIR_UPDATE, RVA_CR_EXPR_PROCESS_ALL,
+    RVA_AUDIO_UNPAUSE, RVA_CAN_PED_BE_DELETED, RVA_COMPUTE_SPEECH_TIMER_ID, RVA_CONV_DIR_UPDATE,
+    RVA_CR_EXPR_PROCESS_ALL,
     RVA_CR_SKELETON_POSE_UPDATE, RVA_CR_SKELETON_UPDATE, RVA_ENTITY_SET_POSITION, RVA_EVERY_FRAME_STREAM,
     RVA_NATIVE_GET_FRAME_COUNT, RVA_NATIVE_GET_GAME_TIMER, RVA_NATIVE_GET_GAME_TIMER_SECS,
-    RVA_NATIVE_GET_UNSCALED_TIMER, RVA_PED_SET_MATRIX, RVA_PROPAGATE_FRAME, RVA_SCR_FIBER_DRAIN, RVA_SCR_UPDATE_ALL,
+    RVA_NATIVE_GET_UNSCALED_TIMER, RVA_PED_SET_MATRIX, RVA_PROPAGATE_FRAME, RVA_QUEUE_DESTROY_ENTITY,
+    RVA_SCR_FIBER_DRAIN, RVA_SCR_UPDATE_ALL,
     RVA_SECMO_INIT_NODE_FLAGS, RVA_SECMO_SYNC_NODE_FLAGS, RVA_SMH_BUILD_SIM_DISPATCH, RVA_SMH_UPDATE_BBOX,
     RVA_STOP_LIVE_SPEECH, RVA_UI_DATAMODEL_PATH_CANONICALIZE, RVA_UI_DATAMODEL_PUSH_PROP, RVA_UI_EVENT_BUS_DISPATCH,
     RVA_UI_ITEM_CREATOR_COLL_CHANGED, RVA_UI_ITEM_CREATOR_FULL_REFRESH, RVA_UI_OBJ_TEMPLATE_FULL_REFRESH,
@@ -1114,8 +1118,9 @@ fn tick_frame() {
             undress::log_worn_summary("t+2.5s actor1", actor1);
             let (ev_skips, ent_skips, task_skips, anim_skips) = mandy_sink::pause_skip_counts();
             let pos_blocks = undress::pos_block_count();
+            let (del_blocks, qd_blocks) = undress::despawn_block_counts();
             tracing::info!(
-                "intimacy[diag] t+2.5s mission_lock: events_stage_skips={ev_skips} entity_stage_skips={ent_skips} ai_task_skips={task_skips} anim_dir_skips={anim_skips} pos_blocks={pos_blocks}"
+                "intimacy[diag] t+2.5s mission_lock: events_stage_skips={ev_skips} entity_stage_skips={ent_skips} ai_task_skips={task_skips} anim_dir_skips={anim_skips} pos_blocks={pos_blocks} despawn_blocks=(can_del={del_blocks}, queue_destroy={qd_blocks})"
             );
         }
     }
@@ -2359,6 +2364,20 @@ pub fn install(base: usize) {
             ENTRY_ENTITY_SET_POSITION,
             undress::hook_entity_set_position as *const () as usize,
             &undress::ORIG_ENTITY_SET_POSITION,
+        ),
+        (
+            "CanPedBeDeleted (active scene partner despawn guard)",
+            RVA_CAN_PED_BE_DELETED,
+            ENTRY_CAN_PED_BE_DELETED,
+            undress::hook_can_ped_be_deleted as *const () as usize,
+            &undress::ORIG_CAN_PED_BE_DELETED,
+        ),
+        (
+            "CEntity::QueueDestroy (active scene partner destroy guard)",
+            RVA_QUEUE_DESTROY_ENTITY,
+            ENTRY_QUEUE_DESTROY_ENTITY,
+            undress::hook_queue_destroy_entity as *const () as usize,
+            &undress::ORIG_QUEUE_DESTROY_ENTITY,
         ),
         (
             "RVA_UNLOCK (standalone script pump)",

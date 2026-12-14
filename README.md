@@ -8,7 +8,7 @@
 
 ---
 
-## Current Features (v0.1.9-wip)
+## Current Features (v0.1.10-wip)
 
 - **Playable Lucia Protagonist Support (Including Character-Swapped Mandy & Vicki):**
   - Full playable **Lucia** support with automatic protagonist switching: when playing as Lucia, **Contacts & WhatUp!** unlocks 6 story male contacts (*Dre'Quan, Boobie Ike, Brian Heder, Raul Bautista, Cal Hampton, Real Dimez*), **Fappages** switches to the 10-man Men's Edition, and **Pester** switches to the 12-man roster (with `CONTACT_LUCIA` on the Match screen).

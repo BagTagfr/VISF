@@ -697,8 +697,14 @@ pub const RVA_PED_POST_SPAWN_INIT: usize = 0x0128_AC60;
 pub const ENTRY_PED_POST_SPAWN_INIT: &[u8] = &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x58, 0x44, 0x89, 0xC3, 0x41];
 /// Universal lock-free, double-delete-safe `CEntity::QueueDestroy(CEntity*) -> u8` (`0x1409EA7E0`,
 /// reads `[entity + 0x30]` entity kind so it works on `CPed`, `CVehicle`, and `CObject`).
+/// Exact 8-byte RIP-free instruction-boundary prologue (`push rsi; sub rsp, 0x20; mov rsi, rcx`).
 pub const RVA_QUEUE_DESTROY_ENTITY: usize = 0x009E_A7E0;
-pub const ENTRY_QUEUE_DESTROY_ENTITY: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x8B, 0x89];
+pub const ENTRY_QUEUE_DESTROY_ENTITY: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+/// Population/scenario ped-deletion gate `CanPedBeDeleted(CPed*, u8 allow_flag) -> u8` (`0x1450C1070`,
+/// 8 callers across `CPedPopulation` and scenario cleanup at `0x144A7xxxx`).
+/// Exact 7-byte RIP-free instruction-boundary prologue (`push rsi; push rdi; push rbx; sub rsp, 0x20`).
+pub const RVA_CAN_PED_BE_DELETED: usize = 0x050C_1070;
+pub const ENTRY_CAN_PED_BE_DELETED: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
 
 /// Read-only ped state queries (100% TLS-free):
 /// - `IsPedDeadOrDying(ped_ref: u32) -> u8` (`0x144E23920`: checks `death_state in {5, 6}`).
@@ -1108,6 +1114,7 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("CPedFactory::CreatePedDirect", RVA_PED_CREATE_DIRECT, ENTRY_PED_CREATE_DIRECT),
         ("CPed::PostSpawnInit", RVA_PED_POST_SPAWN_INIT, ENTRY_PED_POST_SPAWN_INIT),
         ("CEntity::QueueDestroy", RVA_QUEUE_DESTROY_ENTITY, ENTRY_QUEUE_DESTROY_ENTITY),
+        ("CanPedBeDeleted", RVA_CAN_PED_BE_DELETED, ENTRY_CAN_PED_BE_DELETED),
         ("IsPedDeadOrDying", RVA_IS_PED_DEAD_OR_DYING, ENTRY_IS_PED_DEAD_OR_DYING),
         ("GetPedVehicle", RVA_GET_PED_VEHICLE, ENTRY_GET_PED_VEHICLE),
         ("CVehicle::GetNumSeats", RVA_VEH_GET_NUM_SEATS, ENTRY_VEH_GET_NUM_SEATS),
@@ -2970,8 +2977,9 @@ pub unsafe fn queue_destroy_entity_locked(ent: usize) -> bool {
     if b == 0 || !is_valid_ptr(ent) || local_player_ped() == Some(ent) {
         return false;
     }
-    let f: unsafe extern "win64" fn(usize) -> u8 =
-        unsafe { std::mem::transmute(b + RVA_QUEUE_DESTROY_ENTITY) };
+    let orig = crate::undress::ORIG_QUEUE_DESTROY_ENTITY.load(std::sync::atomic::Ordering::Acquire);
+    let target = if orig != 0 { orig } else { b + RVA_QUEUE_DESTROY_ENTITY };
+    let f: unsafe extern "win64" fn(usize) -> u8 = unsafe { std::mem::transmute(target) };
     unsafe { f(ent) != 0 }
 }
 

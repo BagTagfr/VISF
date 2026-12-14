@@ -1,5 +1,10 @@
 # VISF Changelog
 
+## v0.1.10-wip (2026-12-14)
+- **Fixed Ambient / Nudist-Beach Scenario NPCs Despawning Mid-Scene (Fixes [#9](https://github.com/fxceless/VISF/issues/9)):**
+  - Detoured GTA 6's `CanPedBeDeleted` (`0x1450C1070`) and `CEntity::QueueDestroy` (`0x1409EA7E0`) to protect active non-player VISF scene and choice-modal partners from `CPedPopulation` / scenario-point recycling when tasks are cleared on start, without leaking permanent mission-entity slots (protection automatically clears on scene exit/unlock).
+  - Preserved native `SLOT_FEMALE_GENITALS` on already-nude ambient beach women instead of stacking a duplicate genital mesh on top.
+
 ## v0.1.9-wip (2026-12-14)
 - **NEW — Playable Lucia Protagonist Support (Role-Decoupled VISF Core & Male NPC Anatomy):**
   - Full playable **Lucia** support (alongside **Jason** — Jason's Mandy, Fappages, and Pester flows remain 100% intact): when playing as Lucia with a male partner, VISF maps `actor0 = Male NPC (mr1)` and `actor1 = Lucia (fr1)` so all **135 paired positions** work seamlessly with Lucia's breast/butt jiggle physics, live **VI CBBE** body presets, `lucia_01`/`lucia_02` VOFX moans, and protagonist-aware camera/POV/modal/nudge labels.

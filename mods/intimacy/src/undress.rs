@@ -58,6 +58,8 @@ pub static ORIG_UNLOCK: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_EVERY_FRAME_STREAM: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_PED_SET_MATRIX: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_ENTITY_SET_POSITION: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_CAN_PED_BE_DELETED: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_QUEUE_DESTROY_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static HAS_WORK: AtomicBool = AtomicBool::new(false);
 static PRELOAD_PED: AtomicUsize = AtomicUsize::new(0);
 static PRELOAD_MALE_PED: AtomicUsize = AtomicUsize::new(0);
@@ -80,6 +82,13 @@ static LAST_LOCK_KEEP_MS: AtomicU64 = AtomicU64::new(0);
 /// `CEntity::SetPosition` (`0x1452AE150`) overwrites are blocked unless `ALLOW_LOCKED_MOVE` is set.
 static LOCKED_POS_PEDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static BLOCKED_POS_WRITES: AtomicU64 = AtomicU64::new(0);
+/// Active non-player VISF scene/modal partner `CPed*` pointers protected from ambient
+/// `CPedPopulation` / scenario recycling (`CanPedBeDeleted` `0x1450C1070` and
+/// `CEntity::QueueDestroy` `0x1409EA7E0`) so nudist-beach & street scenario NPCs never despawn
+/// mid-scene without leaking permanent mission-entity slots.
+static PROTECTED_SCENE_PEDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static BLOCKED_CAN_DELETE: AtomicU64 = AtomicU64::new(0);
+static BLOCKED_QUEUE_DESTROY: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static IN_HOOK: Cell<bool> = const { Cell::new(false) };
@@ -126,6 +135,43 @@ pub fn clear_locked_pos_ped(ped: usize) {
 pub fn clear_all_locked_pos_peds() {
     LOCKED_POS_PEDS[0].store(0, Ordering::Release);
     LOCKED_POS_PEDS[1].store(0, Ordering::Release);
+}
+
+fn set_protected_scene_peds(a0: usize, a1: usize) {
+    let player = crate::rva::local_player_ped().unwrap_or(0);
+    let p0 = if a0 != 0 && a0 != player { a0 } else { 0 };
+    let p1 = if a1 != 0 && a1 != player && a1 != p0 { a1 } else { 0 };
+    PROTECTED_SCENE_PEDS[0].store(p0, Ordering::Release);
+    PROTECTED_SCENE_PEDS[1].store(p1, Ordering::Release);
+    BLOCKED_CAN_DELETE.store(0, Ordering::Relaxed);
+    BLOCKED_QUEUE_DESTROY.store(0, Ordering::Relaxed);
+}
+
+fn clear_protected_scene_ped(ped: usize) {
+    if ped == 0 {
+        return;
+    }
+    let _ = PROTECTED_SCENE_PEDS[0].compare_exchange(ped, 0, Ordering::AcqRel, Ordering::Acquire);
+    let _ = PROTECTED_SCENE_PEDS[1].compare_exchange(ped, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+pub fn clear_all_protected_scene_peds() {
+    PROTECTED_SCENE_PEDS[0].store(0, Ordering::Release);
+    PROTECTED_SCENE_PEDS[1].store(0, Ordering::Release);
+}
+
+#[inline]
+fn is_protected_scene_ped(ped: usize) -> bool {
+    ped != 0
+        && (PROTECTED_SCENE_PEDS[0].load(Ordering::Acquire) == ped
+            || PROTECTED_SCENE_PEDS[1].load(Ordering::Acquire) == ped)
+}
+
+pub fn despawn_block_counts() -> (u64, u64) {
+    (
+        BLOCKED_CAN_DELETE.load(Ordering::Relaxed),
+        BLOCKED_QUEUE_DESTROY.load(Ordering::Relaxed),
+    )
 }
 
 pub fn reset_pos_block_count() {
@@ -640,9 +686,16 @@ fn required_female_pieces(profile: FemaleNudeProfile, cur_worn: &[Piece], level:
         }
     };
     let add_genitals = |out: &mut Vec<Piece>| {
-        if profile.genitals != 0
-            && !cur_worn.iter().any(|w| w.slot == SLOT_FEMALE_GENITALS && w.item == profile.genitals)
-        {
+        // Mandy and swapped Vicki always enforce their exact tone-matched genitals (overriding any
+        // stale Lucia `ITEM_FR1_GENITALS` on Lucia's ped). Ambient/nudist-beach women who already
+        // wear their own native `SLOT_FEMALE_GENITALS` keep it intact instead of stacking a second mesh.
+        let force_exact = profile.is_mandy || profile.genitals == ITEM_GENITALS_VICKI_TAN;
+        let already_has_genitals = if force_exact {
+            cur_worn.iter().any(|w| w.slot == SLOT_FEMALE_GENITALS && w.item == profile.genitals)
+        } else {
+            cur_worn.iter().any(|w| w.slot == SLOT_FEMALE_GENITALS)
+        };
+        if profile.genitals != 0 && !already_has_genitals {
             let var = if profile.genitals_variant != 0 { profile.genitals_variant } else { BASE_VARIANT };
             out.push(Piece { item: profile.genitals, variant: var, slot: SLOT_FEMALE_GENITALS });
         }
@@ -849,6 +902,7 @@ pub(crate) fn has_work() -> bool {
 /// so Mandy does not walk away before the player chooses an option.
 pub fn request_freeze_for_modal(a0: usize, a1: usize) {
     crate::mandy_sink::set_frozen_task_peds(a0, a1);
+    set_protected_scene_peds(a0, a1);
     let Ok(mut st) = STATE.lock() else { return };
     st.locked.clear();
     for ped in [a0, a1] {
@@ -895,6 +949,7 @@ pub fn request_lock_actors(
 ) {
     crate::mandy_sink::set_frozen_task_peds(a0, a1);
     clear_all_locked_pos_peds();
+    set_protected_scene_peds(a0, a1);
     let Ok(mut st) = STATE.lock() else { return };
     st.locked.clear();
     st.locked.push(LockedActor {
@@ -984,6 +1039,7 @@ pub fn request_unlock_all() {
     if prev.is_empty() {
         crate::mandy_sink::clear_all_frozen_task_peds();
         clear_all_locked_pos_peds();
+        clear_all_protected_scene_peds();
     }
     let restore_pending = st.atomic_batches.iter().any(|b| b.label == "restore");
     let unlock_not_before = if restore_pending {
@@ -1657,6 +1713,7 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
             }
             EntityCmd::Unlock { ped, restore_pos, clear_tasks, .. } => {
                 clear_locked_pos_ped(ped);
+                clear_protected_scene_ped(ped);
                 crate::mandy_sink::clear_frozen_task_ped(ped);
                 if is_ped_live(ped) {
                     unsafe {
@@ -1987,6 +2044,51 @@ pub extern "win64" fn hook_entity_set_position(this: usize, pos_ptr: usize, upd_
     }
 }
 
+/// Detour of `CanPedBeDeleted(CPed*, u8 allow_flag) -> u8` (`0x1450C1070`).
+/// Prevents `CPedPopulation` and scenario cleanup (`0x144A7xxxx`) from selecting an active
+/// VISF ambient/nudist-beach partner for recycling while the scene or choice modal is running.
+pub extern "win64" fn hook_can_ped_be_deleted(ped: usize, allow_flag: u8) -> u8 {
+    if is_protected_scene_ped(ped) {
+        let n = BLOCKED_CAN_DELETE.fetch_add(1, Ordering::Relaxed);
+        if n < 4 {
+            tracing::info!(
+                "intimacy: blocked CanPedBeDeleted #{n} on protected scene ped={ped:#x} (allow_flag={allow_flag})"
+            );
+        }
+        return 0;
+    }
+    let orig_addr = ORIG_CAN_PED_BE_DELETED.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize, u8) -> u8 = unsafe { std::mem::transmute(orig_addr) };
+        orig(ped, allow_flag)
+    } else {
+        1
+    }
+}
+
+/// Detour of `CEntity::QueueDestroy(CEntity*) -> u8` (`0x1409EA7E0`).
+/// Backstop guard across all 86 entity-despawn callers so a protected VISF ambient/nudist-beach
+/// partner can never be queued for destruction mid-scene. Returns `0` (same native return value
+/// as the function's built-in already-queued guard).
+pub extern "win64" fn hook_queue_destroy_entity(entity: usize) -> u8 {
+    if is_protected_scene_ped(entity) {
+        let n = BLOCKED_QUEUE_DESTROY.fetch_add(1, Ordering::Relaxed);
+        if n < 4 {
+            tracing::info!(
+                "intimacy: blocked CEntity::QueueDestroy #{n} on protected scene ped={entity:#x}"
+            );
+        }
+        return 0;
+    }
+    let orig_addr = ORIG_QUEUE_DESTROY_ENTITY.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize) -> u8 = unsafe { std::mem::transmute(orig_addr) };
+        orig(entity)
+    } else {
+        0
+    }
+}
+
 /// Standalone detour of `RVA_UNLOCK` (`0x04D9_DAB0`).
 /// Runs our clothing/nude-piece queue on the game's script thread right before `RVA_NATIVES_LOCK` is released.
 /// Zero cost (single pointer compare + atomic load) when idle, and zero edits to `larp-mods/src/undress.rs`.
@@ -2087,6 +2189,19 @@ mod tests {
         // Vanilla Lucia pieces return None -> caller falls back to FemaleNudeProfile::lucia_default().
         let vanilla_lucia = [Piece { item: 0xC370_5DC9, variant: BASE_VARIANT, slot: 0 }];
         assert_eq!(detect_swapped_female_profile(&vanilla_lucia), None);
+
+        // Already-nude ambient beach woman keeps her native SLOT_FEMALE_GENITALS instead of stacking a second one.
+        let beach_prof = FemaleNudeProfile::stripper(0x768F_20FB, 0x5B0D_65BE, 0, ITEM_GENITALS_LIGHT_CAU);
+        let native_beach_worn = [
+            Piece { item: 0x2DD2_4E78, variant: BASE_VARIANT, slot: SLOT_FEMALE_GENITALS },
+            Piece { item: 0xABCD_1234, variant: BASE_VARIANT, slot: SLOT_BODYNIPPLES },
+            Piece { item: 0xABCD_5678, variant: BASE_VARIANT, slot: SLOT_AREOLAS },
+        ];
+        let beach_req = required_female_pieces(beach_prof, &native_beach_worn, StripLevel::Full);
+        assert!(
+            !beach_req.iter().any(|p| p.slot == SLOT_FEMALE_GENITALS),
+            "already-nude ambient beach ped should keep her native genitals"
+        );
     }
 
     #[test]
