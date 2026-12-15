@@ -60,6 +60,8 @@ pub static ORIG_PED_SET_MATRIX: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_ENTITY_SET_POSITION: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_CAN_PED_BE_DELETED: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_QUEUE_DESTROY_ENTITY: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_DESTROY_PED: AtomicUsize = AtomicUsize::new(0);
+pub static ORIG_DESTROY_VEHICLE: AtomicUsize = AtomicUsize::new(0);
 static HAS_WORK: AtomicBool = AtomicBool::new(false);
 static PRELOAD_PED: AtomicUsize = AtomicUsize::new(0);
 static PRELOAD_MALE_PED: AtomicUsize = AtomicUsize::new(0);
@@ -87,8 +89,12 @@ static BLOCKED_POS_WRITES: AtomicU64 = AtomicU64::new(0);
 /// `CEntity::QueueDestroy` `0x1409EA7E0`) so nudist-beach & street scenario NPCs never despawn
 /// mid-scene without leaking permanent mission-entity slots.
 static PROTECTED_SCENE_PEDS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static PROTECTED_ESCORT_PED: AtomicUsize = AtomicUsize::new(0);
+static PROTECTED_ESCORT_VEH: AtomicUsize = AtomicUsize::new(0);
 static BLOCKED_CAN_DELETE: AtomicU64 = AtomicU64::new(0);
 static BLOCKED_QUEUE_DESTROY: AtomicU64 = AtomicU64::new(0);
+static BLOCKED_DESTROY_PED: AtomicU64 = AtomicU64::new(0);
+static BLOCKED_DESTROY_VEHICLE: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static IN_HOOK: Cell<bool> = const { Cell::new(false) };
@@ -145,6 +151,8 @@ fn set_protected_scene_peds(a0: usize, a1: usize) {
     PROTECTED_SCENE_PEDS[1].store(p1, Ordering::Release);
     BLOCKED_CAN_DELETE.store(0, Ordering::Relaxed);
     BLOCKED_QUEUE_DESTROY.store(0, Ordering::Relaxed);
+    BLOCKED_DESTROY_PED.store(0, Ordering::Relaxed);
+    BLOCKED_DESTROY_VEHICLE.store(0, Ordering::Relaxed);
 }
 
 fn clear_protected_scene_ped(ped: usize) {
@@ -160,17 +168,32 @@ pub fn clear_all_protected_scene_peds() {
     PROTECTED_SCENE_PEDS[1].store(0, Ordering::Release);
 }
 
+pub fn set_protected_escort_entities(ped: usize, veh: usize) {
+    let player = crate::rva::local_player_ped().unwrap_or(0);
+    PROTECTED_ESCORT_PED.store(if ped != 0 && ped != player { ped } else { 0 }, Ordering::Release);
+    PROTECTED_ESCORT_VEH.store(veh, Ordering::Release);
+}
+
+pub fn clear_protected_escort_entities() {
+    PROTECTED_ESCORT_PED.store(0, Ordering::Release);
+    PROTECTED_ESCORT_VEH.store(0, Ordering::Release);
+}
+
 #[inline]
 fn is_protected_scene_ped(ped: usize) -> bool {
     ped != 0
         && (PROTECTED_SCENE_PEDS[0].load(Ordering::Acquire) == ped
-            || PROTECTED_SCENE_PEDS[1].load(Ordering::Acquire) == ped)
+            || PROTECTED_SCENE_PEDS[1].load(Ordering::Acquire) == ped
+            || PROTECTED_ESCORT_PED.load(Ordering::Acquire) == ped
+            || PROTECTED_ESCORT_VEH.load(Ordering::Acquire) == ped)
 }
 
-pub fn despawn_block_counts() -> (u64, u64) {
+pub fn despawn_block_counts() -> (u64, u64, u64, u64) {
     (
         BLOCKED_CAN_DELETE.load(Ordering::Relaxed),
         BLOCKED_QUEUE_DESTROY.load(Ordering::Relaxed),
+        BLOCKED_DESTROY_PED.load(Ordering::Relaxed),
+        BLOCKED_DESTROY_VEHICLE.load(Ordering::Relaxed),
     )
 }
 
@@ -188,6 +211,11 @@ fn is_locked_pos_ped(ped: usize) -> bool {
         return false;
     }
     LOCKED_POS_PEDS[0].load(Ordering::Acquire) == ped || LOCKED_POS_PEDS[1].load(Ordering::Acquire) == ped
+}
+
+/// Public check for whether `ped` is currently position-locked (`EntityCmd::Lock` executed at `tid == 0`).
+pub fn is_ped_pos_locked(ped: usize) -> bool {
+    is_locked_pos_ped(ped)
 }
 
 fn with_allowed_locked_move<R>(f: impl FnOnce() -> R) -> R {
@@ -1061,6 +1089,52 @@ pub fn request_unlock_all() {
     if !st.entity_cmds.is_empty() {
         HAS_WORK.store(true, Ordering::Release);
     }
+}
+
+/// Locks a single ped cleanly onto a stripper pole anchor at `tid == 0` (`scrThread::UpdateAll`):
+/// disables Havok collision with the solid pole collider, snaps to `(pos, yaw)`, freezes root
+/// physics so gravity cannot pull the dancer through the floor, and blocks position drift while
+/// `TASK_SCRIPTED_ANIMATION` animates the skeleton freely.
+pub fn request_pole_lock(ped: usize, pos: Vec3, yaw: f32) {
+    if ped == 0 {
+        return;
+    }
+    let Ok(mut st) = STATE.lock() else { return };
+    st.entity_cmds.push_back(EntityCmd::Lock {
+        ped,
+        pos,
+        yaw,
+        clear_tasks: false,
+    });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Repositions a pole-locked ped cleanly at `tid == 0` (`scrThread::UpdateAll`) when switching to a
+/// pole move with a different local hand-grip offset relative to the metal pole cylinder.
+pub fn request_pole_move(ped: usize, pos: Vec3, yaw: f32) {
+    if ped == 0 {
+        return;
+    }
+    let Ok(mut st) = STATE.lock() else { return };
+    st.entity_cmds.push_back(EntityCmd::Move { ped, pos, yaw });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// Unlocks a pole-dancing ped cleanly at `tid == 0` (`scrThread::UpdateAll`), teleporting her to a
+/// safe grounded exit point clear of the pole BEFORE unfreezing and re-enabling collision.
+pub fn request_pole_unlock(ped: usize, exit_pos: Vec3, exit_yaw: f32) {
+    if ped == 0 {
+        return;
+    }
+    clear_locked_pos_ped(ped);
+    let Ok(mut st) = STATE.lock() else { return };
+    st.entity_cmds.push_back(EntityCmd::Unlock {
+        ped,
+        restore_pos: Some((exit_pos, exit_yaw)),
+        clear_tasks: false,
+        not_before_ms: 0,
+    });
+    HAS_WORK.store(true, Ordering::Release);
 }
 
 /// Queues a native GTA 6 Type 1 on-screen feed notification to display on the next script tick.
@@ -2089,6 +2163,51 @@ pub extern "win64" fn hook_queue_destroy_entity(entity: usize) -> u8 {
     }
 }
 
+/// Detour of `CPed::Destroy(CPed* ped, u8 flag) -> u8` (`0x14124D700`).
+/// Single engine funnel for ALL 10 ped destruction sites — including GTA 6's population/area
+/// cleanup sweep (`0x141AA60E0`) which bypasses `CEntity::QueueDestroy` (`0x1409EA7E0`) for
+/// `kind == 3` peds and previously deleted locked ambient car-sex clients 52ms into a scene.
+/// Returns `0` (native no-op/failed return handled cleanly by both `0x14138BBC5` and `0x141AA60E0`).
+pub extern "win64" fn hook_destroy_ped(ped: usize, flag: u8) -> u8 {
+    if is_protected_scene_ped(ped) {
+        let n = BLOCKED_DESTROY_PED.fetch_add(1, Ordering::Relaxed);
+        if n < 4 {
+            tracing::info!(
+                "intimacy: blocked CPed::Destroy #{n} on protected scene ped={ped:#x} (flag={flag})"
+            );
+        }
+        return 0;
+    }
+    let orig_addr = ORIG_DESTROY_PED.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize, u8) -> u8 = unsafe { std::mem::transmute(orig_addr) };
+        orig(ped, flag)
+    } else {
+        0
+    }
+}
+
+/// Detour of `CVehicle::Destroy(CVehicle* veh, u8 flag) -> u8` (`0x142363D20`).
+/// Closes all 8 direct vehicle-destruction paths for protected escort/car-sex vehicles.
+pub extern "win64" fn hook_destroy_vehicle(veh: usize, flag: u8) -> u8 {
+    if is_protected_scene_ped(veh) {
+        let n = BLOCKED_DESTROY_VEHICLE.fetch_add(1, Ordering::Relaxed);
+        if n < 4 {
+            tracing::info!(
+                "intimacy: blocked CVehicle::Destroy #{n} on protected scene veh={veh:#x} (flag={flag})"
+            );
+        }
+        return 0;
+    }
+    let orig_addr = ORIG_DESTROY_VEHICLE.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        let orig: extern "win64" fn(usize, u8) -> u8 = unsafe { std::mem::transmute(orig_addr) };
+        orig(veh, flag)
+    } else {
+        0
+    }
+}
+
 /// Standalone detour of `RVA_UNLOCK` (`0x04D9_DAB0`).
 /// Runs our clothing/nude-piece queue on the game's script thread right before `RVA_NATIVES_LOCK` is released.
 /// Zero cost (single pointer compare + atomic load) when idle, and zero edits to `larp-mods/src/undress.rs`.
@@ -2099,7 +2218,8 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
         let bootycall_work = crate::bootycall::has_script_work();
         let fappages_prompt_work = crate::fappages::has_prompt_work();
         let pester_prompt_work = crate::pester::has_prompt_work();
-        if undress_work || bootycall_work || fappages_prompt_work || pester_prompt_work {
+        let escort_work = crate::escort::has_script_work();
+        if undress_work || bootycall_work || fappages_prompt_work || pester_prompt_work || escort_work {
             let entered = IN_HOOK.with(|f| {
                 if f.get() {
                     false
@@ -2120,6 +2240,9 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
                 }
                 if pester_prompt_work {
                     crate::pester::pump_prompt_script_thread_locked();
+                }
+                if escort_work {
+                    unsafe { crate::escort::pump_script_thread_locked(crate::now_ms()) };
                 }
                 IN_HOOK.with(|f| f.set(false));
             }

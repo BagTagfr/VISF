@@ -602,9 +602,30 @@ pub const ENTRY_SET_ENTITY_VISIBLE_MODULE: &[u8] =
 pub const RVA_SET_ENTITY_COORDS: usize = 0x01B7_4350;
 pub const ENTRY_SET_ENTITY_COORDS: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00];
 
-/// `CLEAR_PED_TASKS_IMMEDIATELY` inner (`0x144AA4B50`, called under `RVA_NATIVES_LOCK`).
+/// Legacy `RVA_CLEAR_PED_TASKS_IMM` (`0x144AA4B50`, retained unchanged for existing callers).
 pub const RVA_CLEAR_PED_TASKS_IMM: usize = 0x04AA_4B50;
 pub const ENTRY_CLEAR_PED_TASKS_IMM: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40];
+
+/// Real `TASK::CLEAR_PED_TASKS` inner (`0x1444F75D0`, wrapper `0x1444BD4D0`, takes `CPed*` directly):
+/// calls `0x145C79E80(ped, 0, 1)` (`CPedIntelligence` task-tree clear) + `0x141C97AE0(eventGroup, -1)`.
+pub const RVA_CLEAR_PED_TASKS: usize = 0x044F_75D0;
+pub const ENTRY_CLEAR_PED_TASKS: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x85, 0xC9, 0x74, 0x3E, 0x48, 0x89];
+
+/// Real `TASK::CLEAR_PED_TASKS_IMMEDIATELY` inner (`0x141C97670`, wrapper `0x1444BD5C0`):
+/// `(ped_ref16: *const EntityRef16, keep_secondary: u8, force_idle_motion: u8)`
+/// resolves `CPed*` (`0x14526E340`), zeroes physics velocity, invokes `CPed::ClearTasksImmediately`
+/// (`0x141C97B40`), and when `force_idle_motion == 1` forces `MOTIONSTATE_IDLE` (`0x9072A713`).
+pub const RVA_CLEAR_PED_TASKS_IMM_REAL: usize = 0x01C9_7670;
+pub const ENTRY_CLEAR_PED_TASKS_IMM_REAL: &[u8] =
+    &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x49];
+
+/// Real `TASK::STOP_ANIM_TASK` inner (`0x1444EC5A0`, wrapper `0x1444C41A0`):
+/// `(entity_ref16: *const EntityRef16, dict_hash: u32, clip_hash: u32, blend_out_delta: f32)`
+/// finds the active `CTaskScriptedAnimation` matching `(dict_hash, clip_hash)` and blends it out cleanly.
+pub const RVA_STOP_ANIM_TASK: usize = 0x044E_C5A0;
+pub const ENTRY_STOP_ANIM_TASK: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60];
 
 /// GTA 6 native Type 1 Feed Toast (`0x14225C6F0`, guard `0x1474F6B00`, feed ptr `0x1478AEF28`).
 pub const RVA_FEED_POST_TYPE1: usize = 0x0225_C6F0;
@@ -700,6 +721,17 @@ pub const ENTRY_PED_POST_SPAWN_INIT: &[u8] = &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x5
 /// Exact 8-byte RIP-free instruction-boundary prologue (`push rsi; sub rsp, 0x20; mov rsi, rcx`).
 pub const RVA_QUEUE_DESTROY_ENTITY: usize = 0x009E_A7E0;
 pub const ENTRY_QUEUE_DESTROY_ENTITY: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+/// Direct `CPed::Destroy(CPed* ped, u8 arg2) -> u8` (`0x14124D700`, single funnel for ALL 10 ped
+/// destruction sites including `QueueDestroy` drain `0x14138BBC5` AND population/area cleanup
+/// `0x141AA60E0` which bypasses `CEntity::QueueDestroy` for `kind == 3` peds!).
+/// Exact 8-byte RIP-free instruction-boundary prologue (`push rsi; sub rsp, 0x20; mov rsi, rcx`).
+pub const RVA_DESTROY_PED: usize = 0x0124_D700;
+pub const ENTRY_DESTROY_PED: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+/// Direct `CVehicle::Destroy(CVehicle* veh, u8 arg2) -> u8` (`0x142363D20`, all 8 direct vehicle
+/// destruction sites including `QueueDestroy` drain `0x14138BC1D`).
+/// Exact 10-byte RIP-free instruction-boundary prologue (`push r15; push r14; push r12; push rsi; push rdi; push rbp; push rbx`).
+pub const RVA_DESTROY_VEHICLE: usize = 0x0236_3D20;
+pub const ENTRY_DESTROY_VEHICLE: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
 /// Population/scenario ped-deletion gate `CanPedBeDeleted(CPed*, u8 allow_flag) -> u8` (`0x1450C1070`,
 /// 8 callers across `CPedPopulation` and scenario cleanup at `0x144A7xxxx`).
 /// Exact 7-byte RIP-free instruction-boundary prologue (`push rsi; push rdi; push rbx; sub rsp, 0x20`).
@@ -803,20 +835,149 @@ pub const ENTRY_TASK_WANDER_STANDARD: &[u8] =
 pub const RVA_GET_PED_INTELLIGENCE: usize = 0x04DA_10F0;
 pub const ENTRY_GET_PED_INTELLIGENCE: &[u8] =
     &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00];
+/// TLS-free ped clothing/body instance component lookup (`GetReqInfo(handle)` `0x144E59150`,
+/// verified in `0x141D25A40` & `0x140F21D7A` where `byte [req_info + 0x2B] & 0x08` is `is_male`).
+pub const RVA_GET_REQ_INFO: usize = 0x04E5_9150;
+pub const ENTRY_GET_REQ_INFO: &[u8] =
+    &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00];
 pub const RVA_FIND_TASK_ACTIVE_BY_TYPE: usize = 0x04F3_EA60;
 pub const ENTRY_FIND_TASK_ACTIVE_BY_TYPE: &[u8] =
     &[0x8B, 0x05, 0xF2, 0x57, 0xCF, 0x02, 0x4C, 0x8D, 0x0D, 0xA3, 0x65, 0xA1];
 pub const TASK_ID_CONTROL_MOVEMENT: u32 = 0x108;
+/// Verified `TASK_TURN_PED_TO_FACE_ENTITY` script task ID (`0x1444EC41C: mov r8d, 5`).
+pub const TASK_ID_TURN_TO_FACE_ENTITY: u32 = 0x05;
+/// Verified `CTaskEnterVehicle` script task ID passed to `GivePedTask` (`0x1458039AA: mov r8d, 0x30`)
+/// and polled via `GET_SCRIPT_TASK_STATUS(ped, 0x30)` (`0x044F_5070`) in GTA 6's Taxi/RydeMe script (`d2601e252151e04b`).
+pub const TASK_ID_ENTER_VEHICLE: u32 = 0x30;
+/// Verified `CTaskVehicleGoToPointWithAvoidanceAutomobile` script task ID passed to `GiveVehicleDriveTask`
+/// (`0x145C3A770: mov dword ptr [rsp + 0x30], 0xcd`) and polled via `GET_SCRIPT_TASK_STATUS(ped, 0xCD)` (`0x044F_5070`).
+pub const TASK_ID_VEHICLE_DRIVE_TO_COORD: u32 = 0xCD;
+/// Verified `TASK::GET_SCRIPT_TASK_STATUS(const EntityRef16* ped_ref, u32 script_task_id) -> i32`
+/// (`0x1444F5070`, wrapper `0x1444BF470`, hash `0x79CD772A880E4147`).
+/// Returns `0` (Waiting) or `1` (Performing) while active, `7` when finished/not running.
+/// Automatically handles both ped tasks (`0x05`, `0x30`, `0x35`, `0x41`) and vehicle tasks (`0xCD`).
+pub const RVA_GET_SCRIPT_TASK_STATUS: usize = 0x044F_5070;
+pub const ENTRY_GET_SCRIPT_TASK_STATUS: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCF, 0x89, 0xD1, 0xE8, 0xDF];
+/// Verified `TASK::TASK_TURN_PED_TO_FACE_ENTITY(const EntityRef16* ped_ref, CEntity* target, i32 duration_ms)`
+/// (`0x1444EC280`, wrapper `0x1444C4340`, hash `0xD0373A9A68626CC8`, `tid = 0x05`).
+pub const RVA_TASK_TURN_PED_TO_FACE_ENTITY: usize = 0x044E_C280;
+pub const ENTRY_TASK_TURN_PED_TO_FACE_ENTITY: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA0, 0x00];
 pub const DEFAULT_NAVMESH_FINAL_HEADING: f32 = 40_000.0;
 pub const RVA_TASK_GO_STRAIGHT_TO_COORD: usize = 0x044E_8930;
 pub const ENTRY_TASK_GO_STRAIGHT_TO_COORD: &[u8] = &[
     0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xE8, 0x03, 0x00, 0x00, 0xC5, 0xF8, 0x29, 0xBC,
 ];
-pub const RVA_TASK_ENTER_VEHICLE: usize = 0x04BF_D0F0;
-pub const ENTRY_TASK_ENTER_VEHICLE: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81];
+/// Verified real `TASK::TASK_ENTER_VEHICLE` (`0x145803700`, wrapper `0x144BFA020`,
+/// hash `0xB92F63573DF1AF55`, `tid = 0x30`) used by GTA 6's Taxi/RydeMe scripts (`d2601e252151e04b`).
+/// Translates script seat indices directly (`inc ebp`: `-1` driver -> `0`, `0` front passenger -> `1`).
+pub const RVA_TASK_ENTER_VEHICLE: usize = 0x0580_3700;
+pub const ENTRY_TASK_ENTER_VEHICLE: &[u8] =
+    &[0x48, 0x81, 0xEC, 0xC8, 0x00, 0x00, 0x00, 0xC5, 0xF8, 0x28, 0x01, 0xC5];
 pub const RVA_TASK_LEAVE_VEHICLE: usize = 0x044E_1EA0;
 pub const ENTRY_TASK_LEAVE_VEHICLE: &[u8] =
     &[0x48, 0x83, 0xEC, 0x68, 0xC4, 0xC1, 0x78, 0x10, 0x01, 0x4C, 0x8D, 0x4C, 0x24, 0x50];
+/// Verified `PED::SET_PED_INTO_VEHICLE(CPed* ped, const EntityRef16* veh_ref, i32 seat)`
+/// (`0x144C03010`, wrapped by `0x144BF8EA0`, hash `0x61e3f9c208a4f29d`). `seat = -1` driver, `0` front passenger.
+pub const RVA_SET_PED_INTO_VEHICLE: usize = 0x04C0_3010;
+pub const ENTRY_SET_PED_INTO_VEHICLE: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x10, 0x02, 0x48, 0x8D];
+/// Verified `CVehicle::SetDoorLockState(veh_comp, lock_state, flag, skip_door_copy)` (`0x140FC5030`,
+/// live-verified in `classic-mode`; NOT in `verify_entry_bytes` because `classic-mode` detours it
+/// ahead of `intimacy` and passes `lock_state = 1` (`CARLOCK_UNLOCKED`) cleanly through to `orig`).
+pub const RVA_SET_VEHICLE_LOCK_STATE: usize = 0x00FC_5030;
+
+/// Verified Taxi & RydeMe (Uber) passenger-ride vehicle/ped setup natives disassembled directly
+/// from `story000_script.rpf` (`d2601e252151e04b` `FUNC 0x3d4252`, `0x3d4892`, `0x4461b0`):
+/// - `RVA_SET_VEH_LOCK_FLAG` (`0x0214_6120`, wrapper `0x4bf95f0`, hash `0xd9ccaff54577e7de`):
+///   sets flag bit `44` (`0x2C`) on `CVehicleLockComponent` for passenger-ride entry.
+/// - `RVA_SET_VEH_EXCLUSIVE_DRIVER` (`0x04A9_D860`, wrapper `0x4a931d0`, hash `0xc46b9c49394640ed`):
+///   stores the driver pool handle in `veh_ext + 0xF30` (`SET_VEHICLE_EXCLUSIVE_DRIVER`).
+/// - `RVA_SET_VEH_INDIVIDUAL_DOOR_LOCK` (`0x05E8_B5C0`, wrapper `0x4a93910`, hash `0x6a33bf09560e28ae`):
+///   `SET_VEHICLE_INDIVIDUAL_DOORS_LOCKED(veh, door, lock)` (`0` driver, `1` front pass; `1` unlocked, `2` locked).
+/// - `RVA_SET_PED_CONFIG_FLAG` (`0x0126_7310`, wrapper `0x4bd8670`, hash `0x40be3b9ce6ec01b3`):
+///   `PED::SET_PED_CONFIG_FLAG(ped, flag, enabled)` (Taxi driver: `3/180/916/982/1032`, player: `539`).
+/// - `RVA_SET_PED_REL_GROUP_HASH` (`0x0174_2A40`, wrapper `0x4bda5d0`, hash `0x7d62226d37f58b53`):
+///   `PED::SET_PED_RELATIONSHIP_GROUP_HASH(ped, hash)` (Taxi driver group `0x52F3_C299`).
+/// - `RVA_SET_PED_PASSENGER_OPT` (`0x0214_46D0`, wrapper `0x4bd8e60`, hash `0x1ea21dd31bb8ea95`):
+///   player passenger-ride flag `(player, 3, 1, 1)` used in `d2601e252151e04b` `0x3d4dff`.
+pub const RVA_SET_VEH_LOCK_FLAG: usize = 0x0214_6120;
+pub const ENTRY_SET_VEH_LOCK_FLAG: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0x01, 0x48, 0x8B];
+pub const RVA_SET_VEH_EXCLUSIVE_DRIVER: usize = 0x04A9_D860;
+pub const ENTRY_SET_VEH_EXCLUSIVE_DRIVER: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x41, 0x83, 0xF8, 0x01, 0x77];
+pub const RVA_SET_VEH_INDIVIDUAL_DOOR_LOCK: usize = 0x05E8_B5C0;
+pub const ENTRY_SET_VEH_INDIVIDUAL_DOOR_LOCK: &[u8] =
+    &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B, 0x01, 0x48];
+pub const RVA_SET_PED_PASSENGER_OPT: usize = 0x0214_46D0;
+pub const ENTRY_SET_PED_PASSENGER_OPT: &[u8] =
+    &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0x01, 0x48, 0x8B];
+/// Verified Taxi/RydeMe driver relationship group hash (`d2601e252151e04b` `0x3d429a` & `0x4463dd`).
+pub const REL_GROUP_TAXI_DRIVER: u32 = 0x52F3_C299;
+
+/// Verified native GTA 6 `TASK_VEHICLE_*` driving & parking tasks (disassembled from `commands_task.cpp`
+/// wrappers `0x1444C9250`, `0x1444C9390`, `0x1444C9C00`, `0x1444C9430`):
+/// - `TASK_VEHICLE_DRIVE_TO_COORD` (Taxi/RydeMe: `0x05C3_A530` -> `0x05C3_A5D0`, wrapper `0x1444C9250`,
+///   hash `0xEBCABA7C80DBE5F2`, `tid = 0xCD`; returns allocated `CTask*` != 0 on acceptance).
+/// - `TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE` (`0x044D_A330`, wrapper `0x1444C9390`)
+/// - `TASK_VEHICLE_PARK` (`0x044D_8670`, wrapper `0x1444C9C00`)
+/// - `TASK_VEHICLE_DRIVE_WANDER` (`0x01B7_E0E0`, wrapper `0x1444C9430`)
+pub const RVA_TASK_VEH_DRIVE_TO_COORD_TAXI: usize = 0x05C3_A530;
+pub const ENTRY_TASK_VEH_DRIVE_TO_COORD_TAXI: &[u8] =
+    &[0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0xC4, 0xC1, 0x78, 0x28, 0x10];
+pub const RVA_TASK_VEH_DRIVE_TO_COORD: usize = 0x044D_A330;
+pub const ENTRY_TASK_VEH_DRIVE_TO_COORD: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x78, 0xC4, 0xC1, 0x78, 0x28, 0x08, 0x4C];
+pub const RVA_TASK_VEH_PARK: usize = 0x044D_8670;
+pub const ENTRY_TASK_VEH_PARK: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81];
+pub const RVA_TASK_VEH_WANDER: usize = 0x01B7_E0E0;
+pub const ENTRY_TASK_VEH_WANDER: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xD0];
+/// Default normal road-following driving flags (`DF_SDrivingMode` verified in `0x1444DA4B3` & `0x141B7E18C`).
+pub const DRIVING_MODE_NORMAL: i32 = 0x0010_4083;
+/// Taxi/RydeMe road-following driving flags verified in `d2601e252151e04b` (`0x3f2641` & `0x3f290d`).
+pub const DRIVING_MODE_TAXI: i32 = 0x0010_4007;
+
+/// Verified native GTA 6 `STREAMING` Anim Dictionary & `TASK::TASK_SCRIPTED_ANIMATION` RVAs
+/// (live-verified in `mod-burglary/src/rva.rs` on `game_scarlett_master.exe` 1.0.2.1).
+pub const RVA_GET_CURRENT_SCRIPT_HANDLER: usize = 0x00A5_4D90;
+pub const ENTRY_GET_CURRENT_SCRIPT_HANDLER: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8D, 0x74, 0x24, 0x2C];
+pub const RVA_DOES_ANIM_DICT_EXIST: usize = 0x0446_D550;
+pub const ENTRY_DOES_ANIM_DICT_EXIST: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x85, 0xC9, 0x74, 0x5E, 0x48];
+pub const RVA_REQUEST_ANIM_DICT: usize = 0x0446_BE10;
+pub const ENTRY_REQUEST_ANIM_DICT: &[u8] =
+    &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x68, 0x85, 0xC9, 0x0F, 0x84];
+pub const RVA_HAS_ANIM_DICT_LOADED: usize = 0x0446_CCC0;
+pub const ENTRY_HAS_ANIM_DICT_LOADED: &[u8] =
+    &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x85, 0xC9, 0x0F, 0x84];
+pub const RVA_REMOVE_ANIM_DICT: usize = 0x0446_C130;
+pub const ENTRY_REMOVE_ANIM_DICT: &[u8] =
+    &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x85, 0xC9, 0x0F, 0x84, 0x8B];
+pub const RVA_GET_ANIM_CLIP: usize = 0x0139_6220;
+pub const ENTRY_GET_ANIM_CLIP: &[u8] =
+    &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40];
+pub const RVA_TASK_SCRIPTED_ANIM: usize = 0x044F_2930;
+pub const ENTRY_TASK_SCRIPTED_ANIM: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57];
+
+/// Verified native bottom-center Mission Objectives (`uiObjectivesDataProvider`, live-proven in `mod-burglary`).
+pub const RVA_OBJ_PROVIDER_PTR: usize = 0x09E2_4DE8;
+pub const RVA_UIFEED_TYPE4_AUX_PTR: usize = 0x09E2_4DC8;
+pub const RVA_OBJ_SET_STRING: usize = 0x0150_4870;
+pub const ENTRY_OBJ_SET_STRING: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x44, 0x24];
+pub const RVA_OBJ_SHOW: usize = 0x0150_3450;
+pub const ENTRY_OBJ_SHOW: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0x8A];
+pub const RVA_OBJ_HIDE: usize = 0x0239_6E80;
+pub const ENTRY_OBJ_HIDE: &[u8] = &[0x80, 0xB9, 0x35, 0x05, 0x00, 0x00, 0x01, 0x75, 0x1B, 0xC7];
+pub const RVA_OBJ_SET_CACHED: usize = 0x0239_6E20;
+pub const ENTRY_OBJ_SET_CACHED: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCE, 0x48, 0x8D];
+pub const RVA_OBJ_CLEAR_CACHED: usize = 0x0239_6E60;
+pub const ENTRY_OBJ_CLEAR_CACHED: &[u8] = &[0x80, 0xB9, 0x30, 0x03, 0x00, 0x00, 0x00, 0x74, 0x0F, 0x48];
 
 /// Verified native GTA 6 `CBlipManager` + `CGpsManager` (live-verified in `mod-burglary/src/rva.rs`).
 pub const RVA_BLIP_GET_MGR: usize = 0x00C1_A840;
@@ -872,11 +1033,16 @@ pub const ENTRY_HUD_SYNC_CASH: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xB
 /// `CInventory::RemoveItemAutoResolve(inv, out_op_id, item_hash, qty, container_filter, reason_hash, flag_ptr, extra_u32)`.
 pub const RVA_INV_REMOVE_ITEM_AUTO: usize = 0x02EC_18F0;
 pub const ENTRY_INV_REMOVE_ITEM_AUTO: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57];
+/// `CInventory::AddItemAutoResolve(inv, out_op_id, item_hash, qty, reason_hash, flag_ptr)` (`0x142EC47E0`,
+/// live-verified in `mod-burglary` to credit persisted spendable Green Wallet cash `0x96F2_DE61`).
+pub const RVA_INV_ADD_ITEM_AUTO: usize = 0x02EC_47E0;
+pub const ENTRY_INV_ADD_ITEM_AUTO: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57];
 
 pub const HASH_CURRENCY_CAT: u32 = 0x7C40_7083;
 pub const HASH_SP_CASH_96F2: u32 = 0x96F2_DE61;
 pub const INV_REMOVE_CONTAINER_FILTER: u32 = 0xA121_2100;
 pub const INV_REMOVE_REASON_SPEND: u32 = 0x518E_5C1C;
+pub const INV_GRANT_REASON_DEFAULT: u32 = 0xBC94_03C8;
 
 // --- Verified globals ---
 pub const RVA_PLAYER_PED: usize = 0x0AB5_6E38;
@@ -888,6 +1054,14 @@ pub const RVA_VEHICLE_POOL: usize = 0x0ABB_E8C8;
 /// `0x144BFD0F0` -> `0x141CA78DF` -> `0x1450E1770`, reads `[CVehicleModelInfo + 0x83C]`).
 pub const RVA_VEH_GET_NUM_SEATS: usize = 0x050E_1770;
 pub const ENTRY_VEH_GET_NUM_SEATS: &[u8] = &[0x48, 0x83, 0xEC, 0x28, 0xE8, 0x37, 0x4B, 0xCD, 0xFF, 0x48];
+/// `GetSeatManager(veh_entity_id: u32) -> usize` (`0x144EB3780`) + `GetPedInSeat(seat_mgr + 0x40, seat + 1) -> CPed*`
+/// (`0x144DB6390`), verified directly inside `VEHICLE::GET_PED_IN_VEHICLE_SEAT` (`0x144AAE900`).
+pub const RVA_GET_SEAT_MANAGER: usize = 0x04EB_3780;
+pub const ENTRY_GET_SEAT_MANAGER: &[u8] =
+    &[0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x24, 0xBC, 0xD0, 0x05];
+pub const RVA_GET_PED_IN_SEAT: usize = 0x04DB_6390;
+pub const ENTRY_GET_PED_IN_SEAT: &[u8] =
+    &[0x83, 0xFA, 0x0F, 0x77, 0x5F, 0x89, 0xD0, 0x8B, 0x54, 0x81, 0x44, 0x48];
 /// `CObjectPool` (`0x14ABBE2E8`, verified at `0x145AD8EC0`: `joaat("Object") == 0x39958261`, stride `0x110`,
 /// `[obj + 0x30] == 4`, same `fwBasePool` layout as `RVA_PED_POOL`).
 pub const RVA_OBJECT_POOL: usize = 0x0ABB_E2E8;
@@ -955,6 +1129,15 @@ pub const ENT_HANDLE_OFF: usize = 0x9C;
 pub const MI_BB_MIN_OFF: usize = 0x30;
 pub const MI_BB_MAX_OFF: usize = 0x40;
 pub const MI_KEY64_OFF: usize = 0x60;
+/// Verified `CPedModelInfo` species & gender offsets (`0x1433AB070`, `0x1427BCD34`, `0x144EAD9E0`):
+/// - `+0x264`: `u32` species hash (`0` or `0xF6A7_0676 = joaat32("species_human")` for humans).
+/// - `+0x294`: `u8` archetype flags (`bit 2 = 0x04` set => `"male"`, clear => `"female"`).
+/// Per-instance override on `GetReqInfo(handle)` (`0x141D25A40`, `0x140F21D7A`):
+/// - `+0x2B`: `u8` instance flags (`bit 3 = 0x08` set => `"male"`, clear => `"female"`).
+pub const MI_SPECIES_OFF: usize = 0x264;
+pub const MI_GENDER_FLAGS_OFF: usize = 0x294;
+pub const REQ_INFO_GENDER_FLAGS_OFF: usize = 0x2B;
+pub const PED_SPECIES_HUMAN: u32 = 0xF6A7_0676;
 
 #[inline]
 pub fn base() -> usize {
@@ -1056,6 +1239,9 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("SetEntityVisibleForModule", RVA_SET_ENTITY_VISIBLE_MODULE, ENTRY_SET_ENTITY_VISIBLE_MODULE),
         ("SetEntityCoords", RVA_SET_ENTITY_COORDS, ENTRY_SET_ENTITY_COORDS),
         ("ClearPedTasksImm", RVA_CLEAR_PED_TASKS_IMM, ENTRY_CLEAR_PED_TASKS_IMM),
+        ("ClearPedTasks", RVA_CLEAR_PED_TASKS, ENTRY_CLEAR_PED_TASKS),
+        ("ClearPedTasksImmReal", RVA_CLEAR_PED_TASKS_IMM_REAL, ENTRY_CLEAR_PED_TASKS_IMM_REAL),
+        ("StopAnimTask", RVA_STOP_ANIM_TASK, ENTRY_STOP_ANIM_TASK),
         ("FeedPostType1", RVA_FEED_POST_TYPE1, ENTRY_FEED_POST_TYPE1),
         ("ModalItemCtor", RVA_MODAL_ITEM_CTOR, ENTRY_MODAL_ITEM_CTOR),
         ("FeedPostModal", RVA_FEED_POST_MODAL, ENTRY_FEED_POST_MODAL),
@@ -1114,10 +1300,14 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("CPedFactory::CreatePedDirect", RVA_PED_CREATE_DIRECT, ENTRY_PED_CREATE_DIRECT),
         ("CPed::PostSpawnInit", RVA_PED_POST_SPAWN_INIT, ENTRY_PED_POST_SPAWN_INIT),
         ("CEntity::QueueDestroy", RVA_QUEUE_DESTROY_ENTITY, ENTRY_QUEUE_DESTROY_ENTITY),
+        ("CPed::Destroy", RVA_DESTROY_PED, ENTRY_DESTROY_PED),
+        ("CVehicle::Destroy", RVA_DESTROY_VEHICLE, ENTRY_DESTROY_VEHICLE),
         ("CanPedBeDeleted", RVA_CAN_PED_BE_DELETED, ENTRY_CAN_PED_BE_DELETED),
         ("IsPedDeadOrDying", RVA_IS_PED_DEAD_OR_DYING, ENTRY_IS_PED_DEAD_OR_DYING),
         ("GetPedVehicle", RVA_GET_PED_VEHICLE, ENTRY_GET_PED_VEHICLE),
         ("CVehicle::GetNumSeats", RVA_VEH_GET_NUM_SEATS, ENTRY_VEH_GET_NUM_SEATS),
+        ("CVehicle::GetSeatManager", RVA_GET_SEAT_MANAGER, ENTRY_GET_SEAT_MANAGER),
+        ("CSeatManager::GetPedInSeat", RVA_GET_PED_IN_SEAT, ENTRY_GET_PED_IN_SEAT),
         ("PED::GET_PED_GROUP_INDEX", RVA_GET_PED_GROUP_INDEX, ENTRY_GET_PED_GROUP_INDEX),
         ("PED::SET_GROUP_SEPARATION_RANGE", RVA_SET_GROUP_SEPARATION_RANGE, ENTRY_SET_GROUP_SEPARATION_RANGE),
         ("PED::SET_GROUP_FORMATION", RVA_SET_GROUP_FORMATION, ENTRY_SET_GROUP_FORMATION),
@@ -1135,10 +1325,34 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("TASK_FOLLOW_NAV_MESH_TO_COORD", RVA_TASK_FOLLOW_NAV_MESH_TO_COORD, ENTRY_TASK_FOLLOW_NAV_MESH_TO_COORD),
         ("TASK_WANDER_STANDARD", RVA_TASK_WANDER_STANDARD, ENTRY_TASK_WANDER_STANDARD),
         ("GetPedIntelligence", RVA_GET_PED_INTELLIGENCE, ENTRY_GET_PED_INTELLIGENCE),
+        ("GetReqInfo", RVA_GET_REQ_INFO, ENTRY_GET_REQ_INFO),
         ("FindTaskActiveByType", RVA_FIND_TASK_ACTIVE_BY_TYPE, ENTRY_FIND_TASK_ACTIVE_BY_TYPE),
+        ("TASK::GET_SCRIPT_TASK_STATUS", RVA_GET_SCRIPT_TASK_STATUS, ENTRY_GET_SCRIPT_TASK_STATUS),
+        ("TASK::TASK_TURN_PED_TO_FACE_ENTITY", RVA_TASK_TURN_PED_TO_FACE_ENTITY, ENTRY_TASK_TURN_PED_TO_FACE_ENTITY),
         ("TASK_GO_STRAIGHT_TO_COORD", RVA_TASK_GO_STRAIGHT_TO_COORD, ENTRY_TASK_GO_STRAIGHT_TO_COORD),
         ("TASK_ENTER_VEHICLE", RVA_TASK_ENTER_VEHICLE, ENTRY_TASK_ENTER_VEHICLE),
         ("TASK_LEAVE_VEHICLE", RVA_TASK_LEAVE_VEHICLE, ENTRY_TASK_LEAVE_VEHICLE),
+        ("PED::SET_PED_INTO_VEHICLE", RVA_SET_PED_INTO_VEHICLE, ENTRY_SET_PED_INTO_VEHICLE),
+        ("SET_VEH_LOCK_FLAG", RVA_SET_VEH_LOCK_FLAG, ENTRY_SET_VEH_LOCK_FLAG),
+        ("SET_VEH_EXCLUSIVE_DRIVER", RVA_SET_VEH_EXCLUSIVE_DRIVER, ENTRY_SET_VEH_EXCLUSIVE_DRIVER),
+        ("SET_VEH_INDIVIDUAL_DOOR_LOCK", RVA_SET_VEH_INDIVIDUAL_DOOR_LOCK, ENTRY_SET_VEH_INDIVIDUAL_DOOR_LOCK),
+        ("SET_PED_PASSENGER_OPT", RVA_SET_PED_PASSENGER_OPT, ENTRY_SET_PED_PASSENGER_OPT),
+        ("TASK_VEHICLE_DRIVE_TO_COORD_TAXI", RVA_TASK_VEH_DRIVE_TO_COORD_TAXI, ENTRY_TASK_VEH_DRIVE_TO_COORD_TAXI),
+        ("TASK_VEHICLE_DRIVE_TO_COORD", RVA_TASK_VEH_DRIVE_TO_COORD, ENTRY_TASK_VEH_DRIVE_TO_COORD),
+        ("TASK_VEHICLE_PARK", RVA_TASK_VEH_PARK, ENTRY_TASK_VEH_PARK),
+        ("TASK_VEHICLE_DRIVE_WANDER", RVA_TASK_VEH_WANDER, ENTRY_TASK_VEH_WANDER),
+        ("GetCurrentScriptHandler", RVA_GET_CURRENT_SCRIPT_HANDLER, ENTRY_GET_CURRENT_SCRIPT_HANDLER),
+        ("STREAMING::DOES_ANIM_DICT_EXIST", RVA_DOES_ANIM_DICT_EXIST, ENTRY_DOES_ANIM_DICT_EXIST),
+        ("STREAMING::REQUEST_ANIM_DICT", RVA_REQUEST_ANIM_DICT, ENTRY_REQUEST_ANIM_DICT),
+        ("STREAMING::HAS_ANIM_DICT_LOADED", RVA_HAS_ANIM_DICT_LOADED, ENTRY_HAS_ANIM_DICT_LOADED),
+        ("STREAMING::REMOVE_ANIM_DICT", RVA_REMOVE_ANIM_DICT, ENTRY_REMOVE_ANIM_DICT),
+        ("fwAnimManager::GetClip", RVA_GET_ANIM_CLIP, ENTRY_GET_ANIM_CLIP),
+        ("TASK::TASK_SCRIPTED_ANIMATION", RVA_TASK_SCRIPTED_ANIM, ENTRY_TASK_SCRIPTED_ANIM),
+        ("uiObjectives::SetObjectiveString", RVA_OBJ_SET_STRING, ENTRY_OBJ_SET_STRING),
+        ("uiObjectives::ShowObjective", RVA_OBJ_SHOW, ENTRY_OBJ_SHOW),
+        ("uiObjectives::HideObjective", RVA_OBJ_HIDE, ENTRY_OBJ_HIDE),
+        ("uiObjectives::SetCachedObjectiveString", RVA_OBJ_SET_CACHED, ENTRY_OBJ_SET_CACHED),
+        ("uiObjectives::ClearCachedObjectiveString", RVA_OBJ_CLEAR_CACHED, ENTRY_OBJ_CLEAR_CACHED),
         ("CBlipManager::GetMgr", RVA_BLIP_GET_MGR, ENTRY_BLIP_GET_MGR),
         ("CBlipManager::Create", RVA_BLIP_CREATE, ENTRY_BLIP_CREATE),
         ("CBlipManager::Destroy", RVA_BLIP_DESTROY, ENTRY_BLIP_DESTROY),
@@ -1161,6 +1375,7 @@ pub fn verify_all_entries(b: usize) -> Result<(), String> {
         ("RefreshHudAllCash", RVA_HUD_REFRESH_ALL_CASH, ENTRY_HUD_REFRESH_ALL_CASH),
         ("HudSyncCash", RVA_HUD_SYNC_CASH, ENTRY_HUD_SYNC_CASH),
         ("CInventory::RemoveItemAutoResolve", RVA_INV_REMOVE_ITEM_AUTO, ENTRY_INV_REMOVE_ITEM_AUTO),
+        ("CInventory::AddItemAutoResolve", RVA_INV_ADD_ITEM_AUTO, ENTRY_INV_ADD_ITEM_AUTO),
         ("CControlMgr::GetMainControl", RVA_GET_MAIN_CONTROL, ENTRY_GET_MAIN_CONTROL),
         // Note: `RVA_CTRL_MUTEX_LOCK` (`0x0000_4B40`) and `RVA_CTRL_MUTEX_UNLOCK` (`0x04D9_DAB0`)
         // are detoured by `undress-wardrobe`, and `0x0223_2FF0` (`CControl::Update`) is hooked by
@@ -1981,6 +2196,52 @@ pub unsafe fn clear_ped_tasks_immediately_locked(ped: usize) {
     let f: unsafe extern "system" fn(*const EntityRef16) =
         unsafe { std::mem::transmute(b + RVA_CLEAR_PED_TASKS_IMM) };
     unsafe { f(&r) };
+}
+
+/// Clears `CPed*`'s active primary/secondary/scripted task tree via GTA 6's real
+/// `TASK::CLEAR_PED_TASKS` (`0x044F_75D0`, wrapper `0x1444BD4D0`). Must hold `RVA_NATIVES_LOCK`.
+pub unsafe fn clear_ped_tasks_real_locked(ped: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(usize) =
+        unsafe { std::mem::transmute(b + RVA_CLEAR_PED_TASKS) };
+    unsafe { f(ped) };
+    true
+}
+
+/// Immediately flushes `CPed*`'s active `CTaskScriptedAnimation` / primary task tree and resets
+/// locomotion back to idle via GTA 6's real `TASK::CLEAR_PED_TASKS_IMMEDIATELY` (`0x01C9_7670`,
+/// wrapper `0x1444BD5C0` -> `0x141C97B40` + `MOTIONSTATE_IDLE`). Must hold `RVA_NATIVES_LOCK`.
+pub unsafe fn clear_ped_tasks_immediately_real_locked(ped: usize, force_idle_motion: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(r) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, u8, u8) =
+        unsafe { std::mem::transmute(b + RVA_CLEAR_PED_TASKS_IMM_REAL) };
+    unsafe { f(&r, 0, u8::from(force_idle_motion)) };
+    true
+}
+
+/// Cleanly stops a running `TASK_SCRIPTED_ANIMATION` matching `(dict_hash, clip_hash)` on `ped`
+/// via GTA 6's real `TASK::STOP_ANIM_TASK` (`0x044E_C5A0`). Must hold `RVA_NATIVES_LOCK`.
+pub unsafe fn stop_anim_task_locked(ped: usize, dict_hash: u32, clip_hash: u32, blend_out_delta: f32) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || dict_hash == 0 || clip_hash == 0 {
+        return false;
+    }
+    let Some(r) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, u32, u32, f32) =
+        unsafe { std::mem::transmute(b + RVA_STOP_ANIM_TASK) };
+    unsafe { f(&r, dict_hash, clip_hash, blend_out_delta) };
+    true
 }
 
 /// Freezes or unfreezes `ped`'s physics collider (`FREEZE_ENTITY_POSITION` `0x143C32630`).
@@ -3236,6 +3497,20 @@ pub unsafe fn configure_companion_ped_locked(ped: usize, enable_event_block: boo
     (before, after, block_ok)
 }
 
+/// Applies GTA 6's native Taxi/RydeMe neutral driver treatment (`d2601e252151e04b`) to a street escort
+/// client: `REL_GROUP_TAXI_DRIVER` (`0x52F3_C299`, neutral to gangs & civilians and non-hostile to Lucia)
+/// + persistent `BlockNonTemporaryEvents(true)` so neither the client nor nearby neighborhood gang NPCs
+/// aggro when driving into a secluded area.
+pub unsafe fn configure_escort_client_ped_locked(ped: usize, enable_event_block: bool) -> (u32, u32, bool) {
+    let before = ped_relationship_group_hash(ped).unwrap_or(0);
+    unsafe {
+        let _ = set_ped_relationship_group_hash_locked(ped, REL_GROUP_TAXI_DRIVER, true);
+    }
+    let block_ok = unsafe { set_ped_blocking_non_temp_events_locked(ped, enable_event_block) };
+    let after = ped_relationship_group_hash(ped).unwrap_or(0);
+    (before, after, block_ok)
+}
+
 /// Read-only check whether `ped` currently has an active primary task of `task_id`
 /// (e.g. `TASK_ID_CONTROL_MOVEMENT = 0x108`), using the exact engine lookup verified at `0x144A980C0`:
 /// `GetPedIntelligence(handle)` (`0x144DA10F0`) -> `[intel + 0x650]` -> `FindTaskActiveByType(tree, task_id, 3)` (`0x144F3EA60`).
@@ -3356,8 +3631,10 @@ pub unsafe fn task_go_straight_to_coord_locked(
     true
 }
 
-/// Tasks `ped` to enter `veh` (e.g. `seat = 0` front passenger, `timeout_ms = -1`, `move_speed = 2.0`, `flags = 1`)
-/// via native `TASK_ENTER_VEHICLE` (`0x144BFD0F0`, `tid=0x01e`). Must run on script thread under `RVA_NATIVES_LOCK`.
+/// Tasks `ped` to enter `veh` (e.g. `seat = 0` front passenger, `-1` driver, `timeout_ms = 20_000`,
+/// `move_speed = 1.0`, `flags = 0x41`) via GTA 6's real `TASK::TASK_ENTER_VEHICLE` (`0x145803700`,
+/// wrapper `0x144BFA020`, `tid = 0x30`, verified from Taxi/RydeMe `d2601e252151e04b`).
+/// Must run on the script thread under `RVA_NATIVES_LOCK`.
 pub unsafe fn task_enter_vehicle_locked(
     ped: usize,
     veh: usize,
@@ -3372,7 +3649,8 @@ pub unsafe fn task_enter_vehicle_locked(
     }
     let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
     let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
-    let safe_timeout = if timeout_ms == 0 { -1 } else { timeout_ms };
+    // `0x1458037DC` rejects `timeout <= 0 && timeout != -1`; normalize 0 or invalid negatives to -1.
+    let safe_timeout = if timeout_ms <= 0 { -1 } else { timeout_ms };
     let f: unsafe extern "win64" fn(
         *const EntityRef16,
         *const EntityRef16,
@@ -3382,6 +3660,77 @@ pub unsafe fn task_enter_vehicle_locked(
         u32,
     ) = unsafe { std::mem::transmute(b + RVA_TASK_ENTER_VEHICLE) };
     unsafe { f(&ped_ref, &veh_ref, safe_timeout, seat, move_speed, flags) };
+    true
+}
+
+/// Sets a `CVehicleLockComponent` bitflag (`0x0214_6120`, wrapper `0x4bf95f0`).
+/// Taxi/RydeMe sets `flag_id = 44 (0x2C), enabled = true` for passenger-ride boarding.
+pub unsafe fn set_vehicle_lock_flag_locked(veh: usize, flag_id: u32, enabled: bool) -> bool {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) {
+        return false;
+    }
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let f: unsafe extern "win64" fn(*const EntityRef16, u32, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_VEH_LOCK_FLAG) };
+    unsafe { f(&veh_ref, flag_id, u8::from(enabled)) };
+    true
+}
+
+/// Sets or clears `SET_VEHICLE_EXCLUSIVE_DRIVER(veh, driver, slot)` (`0x04A9_D860`, wrapper `0x4a931d0`).
+/// Pass `driver = None` to clear the exclusive driver slot on cleanup.
+pub unsafe fn set_vehicle_exclusive_driver_locked(
+    veh: usize,
+    driver: Option<usize>,
+    slot: u32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) || slot > 1 {
+        return false;
+    }
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let drv_ref = match driver {
+        Some(ped) if is_ped_live(ped) => match unsafe { entity_to_ref16_locked(ped) } {
+            Some(r) => r,
+            None => return false,
+        },
+        _ => EntityRef16([0, 0]),
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, *const EntityRef16, u32) =
+        unsafe { std::mem::transmute(b + RVA_SET_VEH_EXCLUSIVE_DRIVER) };
+    unsafe { f(&veh_ref, &drv_ref, slot) };
+    true
+}
+
+/// Sets `SET_VEHICLE_INDIVIDUAL_DOORS_LOCKED(veh, door, lock_state)` (`0x05E8_B5C0`, wrapper `0x4a93910`).
+/// `door`: `0` driver, `1` front passenger, `2` rear left, `3` rear right. `lock_state`: `1` unlocked, `2` locked.
+pub unsafe fn set_vehicle_individual_door_lock_locked(
+    veh: usize,
+    door: u32,
+    lock_state: u32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) {
+        return false;
+    }
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let f: unsafe extern "win64" fn(*const EntityRef16, u32, u32) =
+        unsafe { std::mem::transmute(b + RVA_SET_VEH_INDIVIDUAL_DOOR_LOCK) };
+    unsafe { f(&veh_ref, door, lock_state) };
+    true
+}
+
+/// Sets the Taxi/RydeMe player passenger-ride option flag (`0x0214_46D0`, wrapper `0x4bd8e60`,
+/// called as `(player, 3, 1, 1)` in `d2601e252151e04b` `0x3d4dff`).
+pub unsafe fn set_ped_passenger_opt_locked(ped: usize, bit: u32, enabled: bool, slot: u8) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let f: unsafe extern "win64" fn(*const EntityRef16, u32, u8, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_PASSENGER_OPT) };
+    unsafe { f(&ped_ref, bit, u8::from(enabled), slot) };
     true
 }
 
@@ -3949,4 +4298,586 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
         }
         unlock_fn(mutex);
     }
+}
+
+// ============================================================================
+// Real GTA 6 Cash Payout (`CInventory::AddItemAutoResolve`), Native Mission
+// Objective Bar (`uiObjectivesDataProvider`), Anim Dict Streaming & Playback
+// (`TASK_SCRIPTED_ANIMATION`), and NPC Vehicle Driving / Parking Tasks
+// ============================================================================
+
+/// Outcome of crediting real persisted Green Wallet cash (`0x96F2_DE61`) via `CInventory::AddItemAutoResolve`.
+#[derive(Clone, Copy, Debug)]
+pub struct CashAddResult {
+    pub before: LiveCashSnapshot,
+    pub after_immediate: LiveCashSnapshot,
+    pub requested_usd: u32,
+    pub op_id: u32,
+}
+
+/// Credits `amount_usd` of real persisted spendable cash into the local player's GTA 6 Green Wallet
+/// (`0x96F2_DE61`) via `CInventory::AddItemAutoResolve` (`0x02EC_47E0`) and triggers the native HUD
+/// cash refresh (`0x05B7_6B10` + `0x05A8_20C0`). Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn add_player_cash_locked(amount_usd: u32) -> Option<CashAddResult> {
+    let b = base();
+    if b == 0 || amount_usd == 0 {
+        return None;
+    }
+    let ped = local_player_ped()?;
+    let before = unsafe { snapshot_player_cash_locked()? };
+    let Some(_) = (unsafe { item_def_mgr_find_locked(HASH_CURRENCY_CAT) }) else {
+        tracing::warn!(
+            "intimacy[cash]: g_ItemDefDB lookup failed for HASH_CURRENCY_CAT (0x{HASH_CURRENCY_CAT:08X})"
+        );
+        return None;
+    };
+    let inv = unsafe { get_ped_or_local_inventory_locked(ped)? };
+    let mut out_op_id: u32 = 0;
+    let flag: u8 = 0;
+    let add_auto: unsafe extern "win64" fn(usize, *mut u32, u32, i64, u32, *const u8) =
+        unsafe { std::mem::transmute(b + RVA_INV_ADD_ITEM_AUTO) };
+    unsafe {
+        add_auto(
+            inv,
+            &mut out_op_id,
+            HASH_CURRENCY_CAT,
+            amount_usd as i64,
+            INV_GRANT_REASON_DEFAULT,
+            &flag,
+        );
+        refresh_native_hud_cash_locked();
+    }
+    let after_immediate = unsafe { snapshot_player_cash_locked() }.unwrap_or(before);
+    tracing::info!(
+        "intimacy[cash]: AddItemAutoResolve(0x02EC_47E0) inv={inv:#x} +${amount_usd} op_id=0x{out_op_id:08X} Wallet {} -> {} total {} -> {} is_sp={}",
+        before.sp_96f2,
+        after_immediate.sp_96f2,
+        before.total,
+        after_immediate.total,
+        before.is_sp_inv,
+    );
+    Some(CashAddResult {
+        before,
+        after_immediate,
+        requested_usd: amount_usd,
+        op_id: out_op_id,
+    })
+}
+
+/// Sets and displays GTA 6's real bottom-center mission objective text (`HUD_OBJECTIVE_TEXT`) via
+/// `uiObjectivesDataProvider` (`0x09E2_4DE8`). Supports native rich-text color tags (`~COLOR_MISSION_SIDE~...~s~`).
+pub fn set_native_objective_text(text: &str, duration_ms: u32) -> bool {
+    let b = base();
+    if b == 0 || text.is_empty() {
+        return false;
+    }
+    let Some(provider) = (unsafe { rd::<usize>(b + RVA_OBJ_PROVIDER_PTR) }).filter(|&p| is_valid_ptr(p)) else {
+        return false;
+    };
+    let Some(aux_ptr) = (unsafe { rd::<usize>(b + RVA_UIFEED_TYPE4_AUX_PTR) }) else {
+        return false;
+    };
+    if !is_valid_ptr(aux_ptr) {
+        return false;
+    }
+    let Ok(ctext) = std::ffi::CString::new(text.replace('\0', "")) else {
+        return false;
+    };
+    let clamped_ms = duration_ms.clamp(3_000, 120_000);
+    unsafe {
+        let set_str: unsafe extern "win64" fn(usize, *const i8) =
+            std::mem::transmute(b + RVA_OBJ_SET_STRING);
+        let set_cached: unsafe extern "win64" fn(usize, *const i8) =
+            std::mem::transmute(b + RVA_OBJ_SET_CACHED);
+        let show_obj: unsafe extern "win64" fn(usize, u32) =
+            std::mem::transmute(b + RVA_OBJ_SHOW);
+        set_str(provider, ctext.as_ptr());
+        set_cached(provider, ctext.as_ptr());
+        show_obj(provider, clamped_ms);
+    }
+    true
+}
+
+/// Hides and clears GTA 6's real bottom-center mission objective bar (`uiObjectivesDataProvider`).
+pub fn clear_native_objective_text() {
+    let b = base();
+    if b == 0 {
+        return;
+    }
+    let Some(provider) = (unsafe { rd::<usize>(b + RVA_OBJ_PROVIDER_PTR) }).filter(|&p| is_valid_ptr(p)) else {
+        return;
+    };
+    unsafe {
+        let hide_fn: unsafe extern "win64" fn(usize) = std::mem::transmute(b + RVA_OBJ_HIDE);
+        let clear_cached_fn: unsafe extern "win64" fn(usize) =
+            std::mem::transmute(b + RVA_OBJ_CLEAR_CACHED);
+        hide_fn(provider);
+        clear_cached_fn(provider);
+    }
+}
+
+/// Returns `true` when the active script thread has a valid `CGameScriptHandler*` (`0x00A5_4D90`),
+/// required before calling `STREAMING::REQUEST_ANIM_DICT` / `HAS_ANIM_DICT_LOADED`.
+pub unsafe fn has_current_script_handler_locked() -> bool {
+    let b = base();
+    if b == 0 {
+        return false;
+    }
+    let f: unsafe extern "win64" fn() -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_CURRENT_SCRIPT_HANDLER) };
+    is_valid_ptr(unsafe { f() })
+}
+
+pub unsafe fn does_anim_dict_exist_locked(dict_hash: u32) -> bool {
+    let b = base();
+    if b == 0 || dict_hash == 0 {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(u32) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_DOES_ANIM_DICT_EXIST) };
+    unsafe { f(dict_hash) != 0 }
+}
+
+pub unsafe fn request_anim_dict_locked(dict_hash: u32) {
+    let b = base();
+    if b == 0 || dict_hash == 0 || !unsafe { has_current_script_handler_locked() } {
+        return;
+    }
+    let f: unsafe extern "win64" fn(u32) =
+        unsafe { std::mem::transmute(b + RVA_REQUEST_ANIM_DICT) };
+    unsafe { f(dict_hash) };
+}
+
+pub unsafe fn has_anim_dict_loaded_locked(dict_hash: u32) -> bool {
+    let b = base();
+    if b == 0 || dict_hash == 0 || !unsafe { has_current_script_handler_locked() } {
+        return false;
+    }
+    let f: unsafe extern "win64" fn(u32) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_HAS_ANIM_DICT_LOADED) };
+    unsafe { f(dict_hash) != 0 }
+}
+
+pub unsafe fn remove_anim_dict_locked(dict_hash: u32) {
+    let b = base();
+    if b == 0 || dict_hash == 0 {
+        return;
+    }
+    let f: unsafe extern "win64" fn(u32) =
+        unsafe { std::mem::transmute(b + RVA_REMOVE_ANIM_DICT) };
+    unsafe { f(dict_hash) };
+}
+
+pub unsafe fn get_anim_clip_locked(dict_hash: u32, clip_hash: u32) -> usize {
+    let b = base();
+    if b == 0 || dict_hash == 0 || clip_hash == 0 {
+        return 0;
+    }
+    let f: unsafe extern "win64" fn(u32, u32, u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_ANIM_CLIP) };
+    unsafe { f(dict_hash, clip_hash, 1) }
+}
+
+#[repr(C, align(16))]
+struct ScriptedAnimParams {
+    raw: [u8; 0x90],
+}
+
+/// Dispatches GTA 6's native `TASK::TASK_SCRIPTED_ANIMATION` (`0x044F_2930`) on `ped`.
+/// `flags1`: bit 0 (`1`) = looping. `flags2`: `0` = primary full-body task.
+/// Must be called on the script thread under `RVA_NATIVES_LOCK` after `has_anim_dict_loaded_locked`.
+pub unsafe fn task_scripted_anim_locked(
+    ped: usize,
+    dict_hash: u32,
+    clip_hash: u32,
+    duration_ms: i32,
+    flags1: u64,
+    flags2: u64,
+    blend_in_sec: f32,
+    blend_out_sec: f32,
+) -> Option<usize> {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ped) || dict_hash == 0 || clip_hash == 0 {
+        return None;
+    }
+    let clip_ptr = unsafe { get_anim_clip_locked(dict_hash, clip_hash) };
+    if !is_valid_ptr(clip_ptr) {
+        return None;
+    }
+    let ent_ref = unsafe { entity_to_ref16_locked(ped)? };
+    let mut params = ScriptedAnimParams { raw: [0u8; 0x90] };
+    unsafe {
+        let p = params.raw.as_mut_ptr();
+        std::ptr::write_unaligned(p.add(0x08) as *mut u32, dict_hash);
+        std::ptr::write_unaligned(p.add(0x0C) as *mut u32, clip_hash);
+        std::ptr::write_unaligned(p.add(0x10) as *mut f32, 0.0f32);
+        std::ptr::write_unaligned(p.add(0x14) as *mut f32, 1.0f32);
+        std::ptr::write_unaligned(p.add(0x18) as *mut f32, 1.0f32);
+        std::ptr::write_unaligned(p.add(0x1C) as *mut u32, 0u32);
+        std::ptr::write_unaligned(p.add(0x20) as *mut f32, blend_in_sec);
+        std::ptr::write_unaligned(p.add(0x24) as *mut f32, blend_out_sec);
+        std::ptr::write_unaligned(p.add(0x28) as *mut i32, duration_ms);
+        std::ptr::write_unaligned(p.add(0x38) as *mut u64, flags1);
+        std::ptr::write_unaligned(p.add(0x40) as *mut u64, flags2);
+        std::ptr::write_unaligned(p.add(0x50) as *mut f32, blend_out_sec);
+    }
+    let f: unsafe extern "win64" fn(*const EntityRef16, *const ScriptedAnimParams) =
+        unsafe { std::mem::transmute(b + RVA_TASK_SCRIPTED_ANIM) };
+    unsafe { f(&ent_ref, &params) };
+    Some(clip_ptr)
+}
+
+#[repr(C, align(16))]
+struct Align16Vec4([f32; 4]);
+
+/// Tasks an NPC driver `ped` in `veh` to drive along roads to `dest` via GTA 6's Taxi/RydeMe
+/// `TASK::TASK_VEHICLE_DRIVE_TO_COORD` (`0x05C3_A530` -> `0x05C3_A5D0`, wrapper `0x1444C9250`,
+/// `tid = 0xCD`). Returns `true` ONLY when `GiveVehicleDriveTask` (`0x141B7E490`) actually
+/// allocates and attaches a non-null `CTask*` to `ped`/`veh`. Script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_vehicle_drive_to_coord_taxi_locked(
+    ped: usize,
+    veh: usize,
+    dest: Vec3,
+    speed_mps: f32,
+    driving_mode: i32,
+    drive_mode_type: i32,
+    slow_range_m: f32,
+    stop_range_m: f32,
+) -> bool {
+    let b = base();
+    if b == 0
+        || !is_valid_ptr(ped)
+        || !is_valid_ptr(veh)
+        || !dest.x.is_finite()
+        || !dest.y.is_finite()
+        || !dest.z.is_finite()
+    {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let coord = Align16Vec4([dest.x, dest.y, dest.z, 0.0]);
+    let stop_r = stop_range_m.max(1.5);
+    let slow_r = slow_range_m.max(stop_r + 2.0);
+    let f: unsafe extern "win64" fn(
+        *const EntityRef16,
+        *const EntityRef16,
+        *const Align16Vec4,
+        f32,
+        i32,
+        i32,
+        f32,
+        f32,
+        u8,
+        u8,
+    ) -> usize = unsafe { std::mem::transmute(b + RVA_TASK_VEH_DRIVE_TO_COORD_TAXI) };
+    let task_ptr = unsafe {
+        f(
+            &ped_ref,
+            &veh_ref,
+            &coord,
+            speed_mps.clamp(4.0, 35.0),
+            driving_mode,
+            drive_mode_type.clamp(0, 9),
+            slow_r,
+            stop_r,
+            0,
+            0,
+        )
+    };
+    task_ptr != 0
+}
+
+/// Tasks an NPC driver `ped` in `veh` to drive smoothly along roads to `dest` via
+/// `TASK::TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE` (`0x044D_A330`). Script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_vehicle_drive_to_coord_locked(
+    ped: usize,
+    veh: usize,
+    dest: Vec3,
+    speed_mps: f32,
+    stop_range_m: f32,
+    driving_mode: i32,
+) -> bool {
+    let b = base();
+    if b == 0
+        || !is_valid_ptr(ped)
+        || !is_valid_ptr(veh)
+        || !dest.x.is_finite()
+        || !dest.y.is_finite()
+        || !dest.z.is_finite()
+    {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let coord = Align16Vec4([dest.x, dest.y, dest.z, 0.0]);
+    let f: unsafe extern "win64" fn(
+        *const EntityRef16,
+        *const EntityRef16,
+        *const Align16Vec4,
+        f32,
+        f32,
+        i32,
+        u8,
+    ) = unsafe { std::mem::transmute(b + RVA_TASK_VEH_DRIVE_TO_COORD) };
+    unsafe {
+        f(
+            &ped_ref,
+            &veh_ref,
+            &coord,
+            speed_mps.clamp(2.0, 35.0),
+            stop_range_m.max(1.5),
+            driving_mode,
+            0,
+        );
+    }
+    true
+}
+
+/// Tasks an NPC driver `ped` in `veh` to park cleanly at `dest` facing `heading_rad` via
+/// `TASK::TASK_VEHICLE_PARK` (`0x044D_8670`). Script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_vehicle_park_locked(
+    ped: usize,
+    veh: usize,
+    dest: Vec3,
+    heading_rad: f32,
+    mode: i32,
+    radius_deg: f32,
+    keep_engine_on: bool,
+) -> bool {
+    let b = base();
+    if b == 0
+        || !is_valid_ptr(ped)
+        || !is_valid_ptr(veh)
+        || !dest.x.is_finite()
+        || !dest.y.is_finite()
+        || !dest.z.is_finite()
+    {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let coord = Align16Vec4([dest.x, dest.y, dest.z, 0.0]);
+    let f: unsafe extern "win64" fn(
+        *const EntityRef16,
+        *const EntityRef16,
+        *const Align16Vec4,
+        f32,
+        i32,
+        f32,
+        u8,
+    ) = unsafe { std::mem::transmute(b + RVA_TASK_VEH_PARK) };
+    unsafe {
+        f(
+            &ped_ref,
+            &veh_ref,
+            &coord,
+            heading_rad,
+            mode,
+            radius_deg.clamp(10.0, 180.0),
+            u8::from(keep_engine_on),
+        );
+    }
+    true
+}
+
+/// Tasks an NPC driver `ped` in `veh` to cruise away naturally along roads via
+/// `TASK::TASK_VEHICLE_DRIVE_WANDER` (`0x01B7_E0E0`). Script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_vehicle_drive_wander_locked(
+    ped: usize,
+    veh: usize,
+    speed_mps: f32,
+    driving_mode: i32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_valid_ptr(ped) || !is_valid_ptr(veh) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else { return false };
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else { return false };
+    let f: unsafe extern "win64" fn(*const EntityRef16, *const EntityRef16, f32, i32, u8) =
+        unsafe { std::mem::transmute(b + RVA_TASK_VEH_WANDER) };
+    unsafe {
+        f(&ped_ref, &veh_ref, speed_mps.clamp(4.0, 28.0), driving_mode, 0);
+    }
+    true
+}
+
+/// Reads GTA 6's native `(species_hash, model_info_gender_flags, req_info_gender_flags)` for `ped`.
+/// Verified directly against `0x1433AB070`, `0x1427BCD34`, `0x144EAD9E0`, and `0x141D25A40`.
+pub fn ped_gender_debug(ped: usize) -> Option<(u32, u8, Option<u8>)> {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return None;
+    }
+    let mi = unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF)? };
+    if !is_valid_ptr(mi) {
+        return None;
+    }
+    let species = unsafe { rd::<u32>(mi + MI_SPECIES_OFF)? };
+    let mi_flags = unsafe { rd::<u8>(mi + MI_GENDER_FLAGS_OFF)? };
+    let req_flags = unsafe { rd::<u32>(ped + ENT_HANDLE_OFF) }.and_then(|handle| {
+        let get_req: unsafe extern "win64" fn(u32) -> usize =
+            unsafe { std::mem::transmute(b + RVA_GET_REQ_INFO) };
+        let req = unsafe { get_req(handle) };
+        if is_valid_ptr(req) {
+            unsafe { rd::<u8>(req + REQ_INFO_GENDER_FLAGS_OFF) }
+        } else {
+            None
+        }
+    });
+    Some((species, mi_flags, req_flags))
+}
+
+/// Returns `true` iff `ped` is a live adult human male according to GTA 6's native engine checks:
+/// - Human species (`0x144EAD9E0` / `0x1433AB07D`): `species == 0 || species == 0xF6A7_0676` (`species_human`).
+/// - Male gender: per-instance `byte [GetReqInfo(handle) + 0x2B] & 0x08 != 0` (`0x141D25A60`),
+///   falling back to archetype `byte [CPedModelInfo + 0x294] & 0x04 != 0` (`0x1433AB08E`, `0x1427BCD48`)
+///   when a distant/LOD ped does not have its req_info component attached yet.
+/// Works reliably at any distance (even for seated traffic drivers with LOD skeletons).
+pub fn is_ped_male_human(ped: usize) -> bool {
+    let Some((species, mi_flags, req_flags)) = ped_gender_debug(ped) else {
+        return false;
+    };
+    if species != 0 && species != PED_SPECIES_HUMAN {
+        return false;
+    }
+    if let Some(rf) = req_flags {
+        (rf & 0x08) != 0
+    } else {
+        (mi_flags & 0x04) != 0
+    }
+}
+
+/// 100% native, TLS-free lookup of the live `CPed*` seated in `veh`'s `seat` (`-1` = driver,
+/// `0` = front passenger, `1+` = rear seats), directly calling GTA 6's `GetSeatManager`
+/// (`0x144EB3780`) + `CSeatManager::GetPedInSeat` (`0x144DB6390`) verified inside
+/// `VEHICLE::GET_PED_IN_VEHICLE_SEAT` (`0x144AAE900`).
+pub fn get_ped_in_vehicle_seat(veh: usize, seat: i32) -> Option<usize> {
+    let b = base();
+    let seat_idx = seat.checked_add(1)?;
+    if b == 0 || !is_vehicle_live(veh) || !(0..=15).contains(&seat_idx) {
+        return None;
+    }
+    let handle = unsafe { rd::<u32>(veh + ENT_HANDLE_OFF)? };
+    let get_mgr: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_SEAT_MANAGER) };
+    let seat_mgr = unsafe { get_mgr(handle) };
+    if !is_valid_ptr(seat_mgr) {
+        return None;
+    }
+    let get_ped: unsafe extern "win64" fn(usize, u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_PED_IN_SEAT) };
+    let ped = unsafe { get_ped(seat_mgr + 0x40, seat_idx as u32) };
+    (is_valid_ptr(ped) && is_ped_live(ped)).then_some(ped)
+}
+
+/// Returns `(front_driver, front_passenger)` for `veh` using GTA 6's native `CSeatManager` seat
+/// slots (`seat = -1` driver, `seat = 0` front passenger).
+pub fn find_vehicle_front_occupants(veh: usize) -> (Option<usize>, Option<usize>) {
+    (
+        get_ped_in_vehicle_seat(veh, -1),
+        get_ped_in_vehicle_seat(veh, 0),
+    )
+}
+
+/// Immediately seats `ped` into `veh`'s `seat` (`-1` = driver, `0` = front passenger) via verified
+/// native `PED::SET_PED_INTO_VEHICLE` (`0x04C0_3010`, wrapper `0x144BF8EA0`). Must run on script
+/// thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn set_ped_into_vehicle_locked(ped: usize, veh: usize, seat: i32) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !is_vehicle_live(veh) {
+        return false;
+    }
+    let Some(veh_ref) = (unsafe { entity_ptr_to_ref16_locked(veh) }) else {
+        return false;
+    };
+    let f: unsafe extern "win64" fn(usize, *const EntityRef16, i32) =
+        unsafe { std::mem::transmute(b + RVA_SET_PED_INTO_VEHICLE) };
+    unsafe { f(ped, &veh_ref, seat) };
+    true
+}
+
+/// Unlocks `veh`'s doors (`CARLOCK_UNLOCKED = 1`) via verified `GetVehComp` (`0x04EB_3780`) +
+/// `SetVehicleDoorLockState(vc, 1, 1, 0)` (`0x00FC_5030`).
+pub unsafe fn unlock_vehicle_doors_locked(veh: usize) -> bool {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) {
+        return false;
+    }
+    let Some(handle) = (unsafe { rd::<u32>(veh + ENT_HANDLE_OFF) }) else {
+        return false;
+    };
+    let get_vc: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_SEAT_MANAGER) };
+    let vc = unsafe { get_vc(handle) };
+    if !is_valid_ptr(vc) {
+        return false;
+    }
+    let set_lock: unsafe extern "C" fn(usize, u32, u8, u8) =
+        unsafe { std::mem::transmute(b + RVA_SET_VEHICLE_LOCK_STATE) };
+    unsafe { set_lock(vc, 1, 1, 0) };
+    true
+}
+
+/// Reads `veh`'s current `CVehicleLockComponent` lock state (`[vc + 0xF4C]`, e.g. `1` = unlocked,
+/// `2` = locked, `7` = break-in, `11` (`0xB`) = per-door locks).
+pub fn vehicle_door_lock_state(veh: usize) -> Option<u32> {
+    let b = base();
+    if b == 0 || !is_vehicle_live(veh) {
+        return None;
+    }
+    let handle = unsafe { rd::<u32>(veh + ENT_HANDLE_OFF)? };
+    let get_vc: unsafe extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(b + RVA_GET_SEAT_MANAGER) };
+    let vc = unsafe { get_vc(handle) };
+    if !is_valid_ptr(vc) {
+        return None;
+    }
+    unsafe { rd::<u32>(vc + 0xF4C) }
+}
+
+/// Queries GTA 6's real `TASK::GET_SCRIPT_TASK_STATUS` (`0x044F_5070`, wrapper `0x1444BF470`) for
+/// `script_task_id` (`0x05` turn-to-face, `0x30` enter-vehicle, `0xCD` vehicle-drive-to-coord).
+/// Returns `0` (Waiting) or `1` (Performing) while active, `7` when finished/not running.
+/// Must run on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn get_script_task_status_locked(ped: usize, script_task_id: u32) -> i32 {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) {
+        return 7;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return 7;
+    };
+    let f: unsafe extern "win64" fn(*const EntityRef16, u32) -> i32 =
+        unsafe { std::mem::transmute(b + RVA_GET_SCRIPT_TASK_STATUS) };
+    unsafe { f(&ped_ref, script_task_id) }
+}
+
+/// Returns `true` iff `GET_SCRIPT_TASK_STATUS(ped, script_task_id)` reports `0` (Waiting) or
+/// `1` (Performing). Must run on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn is_script_task_active_locked(ped: usize, script_task_id: u32) -> bool {
+    matches!(unsafe { get_script_task_status_locked(ped, script_task_id) }, 0 | 1)
+}
+
+/// Tasks `ped` to stand in place and turn smoothly to face `target_ent` for `duration_ms` via
+/// GTA 6's verified `TASK::TASK_TURN_PED_TO_FACE_ENTITY` (`0x044E_C280`, wrapper `0x1444C4340`,
+/// `tid = 0x05`). Must run on the script thread under `RVA_NATIVES_LOCK`.
+pub unsafe fn task_turn_ped_to_face_entity_locked(
+    ped: usize,
+    target_ent: usize,
+    duration_ms: i32,
+) -> bool {
+    let b = base();
+    if b == 0 || !is_ped_live(ped) || !is_valid_ptr(target_ent) {
+        return false;
+    }
+    let Some(ped_ref) = (unsafe { entity_to_ref16_locked(ped) }) else {
+        return false;
+    };
+    let safe_ms = duration_ms.clamp(500, 120_000);
+    let f: unsafe extern "win64" fn(*const EntityRef16, usize, i32) =
+        unsafe { std::mem::transmute(b + RVA_TASK_TURN_PED_TO_FACE_ENTITY) };
+    unsafe { f(&ped_ref, target_ent, safe_ms) };
+    true
 }

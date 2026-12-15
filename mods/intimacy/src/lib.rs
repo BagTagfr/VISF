@@ -19,6 +19,7 @@
 mod audio;
 mod bootycall;
 mod camera;
+mod escort;
 mod face;
 mod fappages;
 mod furniture;
@@ -54,7 +55,8 @@ use crate::rva::{
     ENTRY_ANIM_SCENE_EVENTS_STAGE, ENTRY_ANIM_SCENE_MGR_UPDATE, ENTRY_ANIM_SCENE_UPDATE_STAGE, ENTRY_AUD_SPEECH_PLAY,
     ENTRY_AUDIO_UNPAUSE, ENTRY_CAN_PED_BE_DELETED, ENTRY_COMPUTE_SPEECH_TIMER_ID, ENTRY_CONV_DIR_UPDATE,
     ENTRY_CR_EXPR_PROCESS_ALL,
-    ENTRY_CR_SKELETON_POSE_UPDATE, ENTRY_CR_SKELETON_UPDATE, ENTRY_ENTITY_SET_POSITION, ENTRY_EVERY_FRAME_STREAM,
+    ENTRY_CR_SKELETON_POSE_UPDATE, ENTRY_CR_SKELETON_UPDATE, ENTRY_DESTROY_PED, ENTRY_DESTROY_VEHICLE,
+    ENTRY_ENTITY_SET_POSITION, ENTRY_EVERY_FRAME_STREAM,
     ENTRY_NATIVE_GET_GAME_TIMER_SECS, ENTRY_NATIVE_SIMPLE_TIMER, ENTRY_PED_SET_MATRIX, ENTRY_PROPAGATE_FRAME,
     ENTRY_QUEUE_DESTROY_ENTITY,
     ENTRY_SCR_FIBER_DRAIN, ENTRY_SCR_UPDATE_ALL, ENTRY_SECMO_INIT_NODE_FLAGS, ENTRY_SECMO_SYNC_NODE_FLAGS,
@@ -66,7 +68,8 @@ use crate::rva::{
     RVA_ANIM_SCENE_EVENTS_STAGE, RVA_ANIM_SCENE_MGR_UPDATE, RVA_ANIM_SCENE_UPDATE_STAGE, RVA_AUD_SPEECH_PLAY,
     RVA_AUDIO_UNPAUSE, RVA_CAN_PED_BE_DELETED, RVA_COMPUTE_SPEECH_TIMER_ID, RVA_CONV_DIR_UPDATE,
     RVA_CR_EXPR_PROCESS_ALL,
-    RVA_CR_SKELETON_POSE_UPDATE, RVA_CR_SKELETON_UPDATE, RVA_ENTITY_SET_POSITION, RVA_EVERY_FRAME_STREAM,
+    RVA_CR_SKELETON_POSE_UPDATE, RVA_CR_SKELETON_UPDATE, RVA_DESTROY_PED, RVA_DESTROY_VEHICLE,
+    RVA_ENTITY_SET_POSITION, RVA_EVERY_FRAME_STREAM,
     RVA_NATIVE_GET_FRAME_COUNT, RVA_NATIVE_GET_GAME_TIMER, RVA_NATIVE_GET_GAME_TIMER_SECS,
     RVA_NATIVE_GET_UNSCALED_TIMER, RVA_PED_SET_MATRIX, RVA_PROPAGATE_FRAME, RVA_QUEUE_DESTROY_ENTITY,
     RVA_SCR_FIBER_DRAIN, RVA_SCR_UPDATE_ALL,
@@ -1075,8 +1078,91 @@ fn stop_scene(reason: &str) {
     mandy_sink::set_suppress_reject(false);
     mandy_sink::set_mission_paused(false);
     bootycall::on_scene_stopped(reason == "user exit");
+    escort::on_scene_stopped(reason == "user exit");
     scene_toast("INTIMACY", "Scene ended - outfits & controls restored", 3.0);
     tracing::info!("intimacy: scene STOPPED ({reason}); outfits & camera restored");
+}
+
+/// Launches VISF's native scene for Lucia's Street Escort loop once the male client has parked at a
+/// secluded spot — supports inside-car (`CarFront`, `CarRear`), pickup `TruckBed`, exterior parked
+/// car (`CarHood`, `CarTrunk`, `CarSide`), alley/building `Wall`, indoor furniture, OR open public
+/// street (`target == None`, `WorldProbe`-adjusted at Lucia's standing position).
+pub(crate) fn start_escort_scene(
+    client_ped: usize,
+    client_veh: usize,
+    naked: bool,
+    target: Option<furniture::FurnitureTarget>,
+) -> bool {
+    let Some(player) = local_player_ped() else {
+        return false;
+    };
+    if !is_ped_live(client_ped) {
+        return false;
+    }
+    let Some(ppos) = entity_world_pos(player) else {
+        return false;
+    };
+    let outfit = if naked {
+        OutfitChoice::FullNude
+    } else {
+        OutfitChoice::MandyBikini
+    };
+    let roles = resolve_scene_roles(player, client_ped);
+    let (anchor, yaw, anchor_filter, exit_spots, lock_veh, kind_label) = if let Some(ft) = target {
+        let veh = if ft.kind.is_car() && ft.entity != 0 && rva::is_vehicle_live(ft.entity) {
+            Some(ft.entity)
+        } else if ft.kind.is_car() && client_veh != 0 && rva::is_vehicle_live(client_veh) {
+            Some(client_veh)
+        } else {
+            None
+        };
+        tracing::info!(
+            "intimacy[escort]: launching {:?} scene (client={client_ped:#x}, veh={:?}, anchor=({:.2},{:.2},{:.2}), yaw={:.2}, floor_z={:.2}, surf_z={:.2}, naked={naked})",
+            ft.kind,
+            veh,
+            ft.anchor_pos.x,
+            ft.anchor_pos.y,
+            ft.anchor_pos.z,
+            ft.anchor_yaw,
+            ft.floor_z,
+            ft.surface_z,
+        );
+        (
+            ft.anchor_pos,
+            ft.anchor_yaw,
+            Some(ft.kind.anchor_type()),
+            ft.exit_spots,
+            veh,
+            ft.kind.prompt_noun(),
+        )
+    } else {
+        let y = entity_yaw(player);
+        let adj = rva::adjust_anchor_for_boundaries(ppos, y);
+        tracing::info!(
+            "intimacy[escort]: launching public/street scene (client={client_ped:#x}, anchor=({:.2},{:.2},{:.2}), yaw={:.2}, naked={naked})",
+            adj.x,
+            adj.y,
+            adj.z,
+            y,
+        );
+        (adj, y, None, None, None, "Public")
+    };
+    let ok = start_scene(
+        roles.actor0,
+        roles.actor1,
+        roles.player_is_actor1,
+        anchor,
+        yaw,
+        false,
+        outfit,
+        anchor_filter,
+        exit_spots,
+        lock_veh,
+    );
+    if !ok {
+        tracing::warn!("intimacy[escort]: start_scene returned false for kind={kind_label}");
+    }
+    ok
 }
 
 /// Runs once per frame from the `PropagateFrame` camera tick.
@@ -1088,6 +1174,7 @@ fn tick_frame() {
     if !ENABLED.load(Ordering::Relaxed) {
         stop_scene("mod disabled");
         bootycall::request_abort();
+        escort::request_abort("mod disabled");
         return;
     }
 
@@ -1118,9 +1205,9 @@ fn tick_frame() {
             undress::log_worn_summary("t+2.5s actor1", actor1);
             let (ev_skips, ent_skips, task_skips, anim_skips) = mandy_sink::pause_skip_counts();
             let pos_blocks = undress::pos_block_count();
-            let (del_blocks, qd_blocks) = undress::despawn_block_counts();
+            let (del_blocks, qd_blocks, dp_blocks, dv_blocks) = undress::despawn_block_counts();
             tracing::info!(
-                "intimacy[diag] t+2.5s mission_lock: events_stage_skips={ev_skips} entity_stage_skips={ent_skips} ai_task_skips={task_skips} anim_dir_skips={anim_skips} pos_blocks={pos_blocks} despawn_blocks=(can_del={del_blocks}, queue_destroy={qd_blocks})"
+                "intimacy[diag] t+2.5s mission_lock: events_stage_skips={ev_skips} entity_stage_skips={ent_skips} ai_task_skips={task_skips} anim_dir_skips={anim_skips} pos_blocks={pos_blocks} despawn_blocks=(can_del={del_blocks}, queue_destroy={qd_blocks}, destroy_ped={dp_blocks}, destroy_veh={dv_blocks})"
             );
         }
     }
@@ -1133,6 +1220,7 @@ fn tick_frame() {
             keys.clear();
         }
         bootycall::tick_frame(false, false, false, false, false);
+        escort::tick_frame(false, false, active, false);
         return;
     }
 
@@ -1279,6 +1367,16 @@ fn tick_frame() {
         furn_secondary,
         dismiss_anytime,
     );
+
+    let kb_twerk_toggle = !active
+        && !game_paused
+        && !keys.held(keybinds::VK_CONTROL)
+        && !keys.held(keybinds::VK_MENU)
+        && !keys.held(VK_SHIFT as i32)
+        && keys.pressed(b'T' as i32);
+    let pad_twerk_toggle =
+        !active && !game_paused && pad.bind_pressed_ex(gamepad::BTN_LB, gamepad::BTN_DPAD_DOWN, 0);
+    escort::tick_frame(true, game_paused, active, kb_twerk_toggle || pad_twerk_toggle);
 
     if !active {
         let post_diag = POST_EXIT_DIAG_AT_MS.load(Ordering::Acquire);
@@ -1766,8 +1864,25 @@ fn register_switches() {
             if !on {
                 stop_scene("switch off");
                 bootycall::request_abort();
+                escort::request_abort("switch off");
             }
         },
+    });
+    register(Switch {
+        group: "Intimacy",
+        key: "intimacy.escort_dance",
+        label: "Pole Dance & Street Twerk (Lucia)",
+        help: "Let Lucia/Mandy/Vicki dance on real stripper poles ([Y/E]) and twerk anywhere on foot (T / LB+D-Pad Down).",
+        get: escort::enabled,
+        set: escort::set_enabled,
+    });
+    register(Switch {
+        group: "Intimacy",
+        key: "intimacy.escort_solicit",
+        label: "Street Escort Solicitation",
+        help: "When Lucia twerks outdoors by a road, a passing male NPC driver can pull up, negotiate a rate, drive to a secluded spot, engage in car sex, and pay real Wallet cash.",
+        get: escort::solicit_enabled,
+        set: escort::set_solicit_enabled,
     });
     register(Switch {
         group: "Intimacy",
@@ -2378,6 +2493,20 @@ pub fn install(base: usize) {
             ENTRY_QUEUE_DESTROY_ENTITY,
             undress::hook_queue_destroy_entity as *const () as usize,
             &undress::ORIG_QUEUE_DESTROY_ENTITY,
+        ),
+        (
+            "CPed::Destroy (direct ped destroy guard)",
+            RVA_DESTROY_PED,
+            ENTRY_DESTROY_PED,
+            undress::hook_destroy_ped as *const () as usize,
+            &undress::ORIG_DESTROY_PED,
+        ),
+        (
+            "CVehicle::Destroy (direct vehicle destroy guard)",
+            RVA_DESTROY_VEHICLE,
+            ENTRY_DESTROY_VEHICLE,
+            undress::hook_destroy_vehicle as *const () as usize,
+            &undress::ORIG_DESTROY_VEHICLE,
         ),
         (
             "RVA_UNLOCK (standalone script pump)",

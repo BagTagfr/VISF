@@ -11,7 +11,13 @@
 
 ---
 
-## Current Features (v0.1.10-wip)
+## Current Features (v0.1.11-wip)
+
+- **[EXTREME WIP] Lucia Street Escort, Stripper Pole Dancing & Street Twerk (Lucia, Mandy & Vicki):**
+  - > **EXTREME WIP:** This new female-side solicitation, pole dancing, and street-client section is an **early experimental work in progress** — it works end-to-end, but still has animation quirks (such as occasional front-seat clipping in smaller cars and pole moves still being tuned).
+  - **Native Stripper Pole Dancing:** Walk up to real stripper poles (including Lucia's apartment pole) for native `CUiPrompt` controls (`[Y / E]` Dance / Next Move, `[X / G]` Strip Top / Strip Naked / Restore, `[B]` Stop) with VI CBBE & jiggle physics.
+  - **Street Twerk & Paid Client Pickups:** Press **`T`** (KB) or **`LB + D-Pad Down`** (Controller) outdoors to twerk and attract a male driver. He pulls over, exits, walks up to negotiate (**`$200`** Keep Outfit / **`$350`** Nude via GTA 6's native choice modal), waits for you to board passenger via **`[Y / E]`**, and drives you to a secluded spot (or pull over early via **`[X / G]`** *Tell Client to Park Here*).
+  - **Secluded-Spot Car, Hood, Wall & Street Sessions + Real Payout:** Once parked at the secluded spot, start inside the car (**`[X / G]`** Front Seat, **`[B]`** Backseat / Truck Bed) **or** step out of the car so he follows you on foot (`CPedGroup`) for paid **Car Hood / Trunk / Truck Bed / Side**, **Wall**, or open **Street** scenes (`[Y / E]`), crediting real persisted cash (`+$200` / `+$350`) on completion.
 
 - **Playable Lucia Protagonist Support (Including Character-Swapped Mandy & Vicki):**
   - Full playable **Lucia** support with automatic protagonist switching: when playing as Lucia, **Contacts & WhatUp!** unlocks 6 story male contacts (*Dre'Quan, Boobie Ike, Brian Heder, Raul Bautista, Cal Hampton, Real Dimez*), **Fappages** switches to the 10-man Men's Edition, and **Pester** switches to the 12-man roster (with `CONTACT_LUCIA` on the Match screen).
@@ -100,8 +106,8 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.9-wip.zip`**, **`Pester-UI-Patcher.exe`**, and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
-2. Extract **`VISF-v0.1.9-wip.zip`** into your compatibility layer folder:
+1. Download **`VISF-v0.1.11-wip.zip`**, **`Pester-UI-Patcher.exe`**, and **`Mandy-Areola-Patcher.exe`** from **[VISF Releases](../../releases)**.
+2. Extract **`VISF-v0.1.11-wip.zip`** into your compatibility layer folder:
    - **VODKA (flat layout):** place `xinput1_4.dll` and `bbc_mods.dll` next to `vodka.exe` in your VODKA root folder, and keep `mods\intimacy\packs\...` in the VODKA root folder (or use **BBC Mod Manager** to install automatically).
    - **LARP:** extract directly into your LARP root folder (`bin\xinput1_4.dll`, `bin\bbc_mods.dll`, `mods\intimacy\packs\...` — never replaces `bin\larp.exe`).
 3. Run **`Pester-UI-Patcher.exe`** once (for Pester's 20 AI portraits + custom Pester & Fappages phone icons) and **`Mandy-Areola-Patcher.exe`** once (for Mandy's matching chest areolas).
@@ -113,6 +119,8 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |
+| **[EXTREME WIP]** Lucia Street Twerk (Attract Client) | `T` (on foot as Lucia/Mandy/Vicki) | `LB + D-Pad Down` |
+| **[EXTREME WIP]** Stripper Pole / Street Client Prompts | Native `CUiPrompt` (`E` / `G` / `B`) | Native `CUiPrompt` (`Y` / `X` / `B`) |
 | Open Pester / Fappages / WhatUp! | Phone controls (`Up` → select tile) | Phone controls (`D-Pad Up` → select tile) |
 | Pester Swipe (Like / Dislike / Back) | Native on-screen hotkeys (`Enter` / `Backspace` / arrows) | Native on-screen buttons (`A` / `X` / `B`) |
 | Start with Partner at Safehouse / Crib Furniture / Public Wall | Prompt key (`E` / `F` per `controls.ini`) | `Y` (on foot near partner/furniture/wall) |
@@ -142,6 +150,7 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 - **No savegame persistence for Pester matches:** Match history and swipe deck position reset on game restart / save reload by design so VISF never mutates or risks corrupting your save files.
 - **Shared intimate audio & text-only WhatUp! scheduling:** Pester dates spawn their real in-game GTA 6 3D gym/beach ped models & outfits with skin-tone-matched nipples, areolas, and genitals, while in-scene moans use VISF's shared native VOFX voice pool and WhatUp! meetups use text-only replies (no custom voice-acted phone calls).
 - **One active companion at a time:** Only one Pester, Fappages, or Mandy companion is active at a time; send your current partner home (or start a new chat) to switch.
+- **EXTREME WIP — Lucia Street Escort / Stripper Pole / Twerk:** Newly added experimental feature — works end-to-end (pole dance, street twerk, client pull-up, negotiation, passenger ride, secluded car/hood/wall/street scenes, and real Wallet payout), but smaller cars can still clip in front-seat positions and several animations are still being refined. (If using **VI OBody** alongside VISF on controller, both default to `LB + D-Pad Down` — rebind OBody under **Mod Settings → OBody: NPC Switcher**.)
 - **WIP multi-mod compatibility:** Running other gameplay mods simultaneously with VISF may occasionally cause conflicts — disable other mods in **Pause Menu → Mod Settings** if you hit unexpected behavior.
 
 ---

@@ -94,6 +94,9 @@ const PROMPT_ID_PHONE_BOOK: u64 = 0x0000_0000_BEBE_5203;
 const PROMPT_ID_FURNITURE: u64 = 0x0000_0000_BEBE_5204;
 const PROMPT_ID_CAR_PRIMARY: u64 = 0x0000_0000_BEBE_5205;
 const PROMPT_ID_CAR_SECONDARY: u64 = 0x0000_0000_BEBE_5206;
+const PROMPT_ID_ESCORT_PRIMARY: u64 = 0x0000_0000_BEBE_5207;
+const PROMPT_ID_ESCORT_SECONDARY: u64 = 0x0000_0000_BEBE_5208;
+const PROMPT_ID_ESCORT_CANCEL: u64 = 0x0000_0000_BEBE_5209;
 
 const UIPROMPT_SIZE: usize = 0xD00;
 /// `CUiPrompt::m_controls` (`ControlEntry[4]` at `+0x30..+0x3F`, `count: i32` at `+0x40`),
@@ -189,7 +192,7 @@ struct PromptSlot {
 struct PromptManager {
     init_attempted: bool,
     prologues_ok: bool,
-    slots: [PromptSlot; 6],
+    slots: [PromptSlot; 9],
 }
 
 impl PromptManager {
@@ -198,6 +201,39 @@ impl PromptManager {
             init_attempted: false,
             prologues_ok: false,
             slots: [
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                    last_pad_bind: None,
+                    shared_control: false,
+                    ctrl_count: 1,
+                    pad_matched: true,
+                },
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                    last_pad_bind: None,
+                    shared_control: false,
+                    ctrl_count: 1,
+                    pad_matched: true,
+                },
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                    last_pad_bind: None,
+                    shared_control: false,
+                    ctrl_count: 1,
+                    pad_matched: true,
+                },
                 PromptSlot {
                     ptr: 0,
                     visible: false,
@@ -472,6 +508,30 @@ fn ensure_initialized(mgr: &mut PromptManager, base: usize) -> bool {
             CAR_SECONDARY_B_HASHES,
             "Use Backseat with Mandy",
             None,
+        );
+        mgr.slots[6].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_ESCORT_PRIMARY,
+            PRIMARY_Y_HASHES,
+            "Dance on Pole",
+            Some(0),
+        );
+        mgr.slots[7].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_ESCORT_SECONDARY,
+            SECONDARY_X_HASHES,
+            "Strip / Restore Outfit",
+            Some(1),
+        );
+        mgr.slots[8].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_ESCORT_CANCEL,
+            CAR_SECONDARY_B_HASHES,
+            "Stop Dancing",
+            Some(2),
         );
     }
 
@@ -915,6 +975,62 @@ pub fn set_prompts_with_binds(
 /// Immediately hides all crib & furniture native bottom-right `CUiPrompt` slots (leaving Fappages `slot[2]` untouched).
 pub fn hide_all() {
     set_prompts_with_binds(None, PadBind::NONE, None, PadBind::NONE);
+}
+
+/// Shows or hides native bottom-right `CUiPrompt` slots for Lucia's Pole Dance, Street Twerk,
+/// and Street Escort loops (`slot[6]` `[Y/E]`, `slot[7]` `[X/G]`, `slot[8]` `[B]`).
+/// Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub fn set_escort_prompts(primary: Option<&str>, secondary: Option<&str>, cancel: Option<&str>) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return;
+    };
+    if primary.is_none() && secondary.is_none() && cancel.is_none() {
+        if !mgr.init_attempted {
+            return;
+        }
+        apply_slot(base, &mut mgr.slots[6], None);
+        apply_slot(base, &mut mgr.slots[7], None);
+        apply_slot(base, &mut mgr.slots[8], None);
+        return;
+    }
+    if !ensure_initialized(&mut mgr, base) {
+        return;
+    }
+    apply_slot(base, &mut mgr.slots[6], primary);
+    apply_slot(base, &mut mgr.slots[7], secondary);
+    apply_slot(base, &mut mgr.slots[8], cancel);
+}
+
+/// Polls GTA 6's native `CStandardPromptMode` for the Escort / Dance prompts (`slot[6..9]`):
+/// returns `(primary_y, secondary_x, cancel_b)`.
+pub fn poll_escort_triggered() -> (bool, bool, bool) {
+    if !READY.load(Ordering::Acquire) {
+        return (false, false, false);
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return (false, false, false);
+    };
+    let p = poll_slot_triggered(&mut mgr.slots[6], "Escort Primary", false);
+    let s = poll_slot_triggered(&mut mgr.slots[7], "Escort Secondary", false);
+    let c = poll_slot_triggered(&mut mgr.slots[8], "Escort Cancel", false);
+    (p, s, c)
+}
+
+/// Clears trigger latches on all Escort / Dance prompt slots (`slot[6..9]`).
+pub fn reset_escort_latches() {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut mgr) = PROMPTS.try_lock() {
+        for slot in &mut mgr.slots[6..9] {
+            slot.prev_pressed = false;
+            slot.armed_release = false;
+        }
+    }
 }
 
 #[cfg(test)]

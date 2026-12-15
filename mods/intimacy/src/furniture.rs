@@ -735,10 +735,102 @@ fn compute_car_exit_spots(
     (a0, a1)
 }
 
+/// Computes the interior-cleared `CarFront` anchor `(anchor_pos, surface_z)` inside a parked car or
+/// pickup truck cab using BOTH vehicle AABB bounds AND real `WorldProbe` hits on the roof & sloped
+/// windshield glass:
+/// - Reclines `-0.22 m` back along `f` on roomy 4+ seat sedans/SUVs (`-0.16 m` on 2-seat coupes &
+///   regular-cab pickups, clamped ahead of the rear bulkhead) so forward-leaning stages like
+///   `Front Seat Lap Ride` (`actor1 head` at `-0.76..-0.91 m`) stay clear of the sloped windshield.
+/// - Nudges `0.08 m` inward from the passenger door panel toward cabin centerline (`mid_x`).
+/// - Clamps `anchor.z` against BOTH the actual probed roof (`roof_z - 0.54`, clearing `Lean Back` /
+///   `Cowgirl` / `Reverse CG` top-of-skull at `+0.42 m`) AND the actual probed sloped windshield glass
+///   `0.65 m` ahead (`glass_z - 0.24`, clearing `Lap Ride` head/hair at `+0.14 m`) so heads never poke
+///   through the roof OR windshield regardless of car size.
+#[allow(clippy::too_many_arguments)]
+fn compute_car_front_anchor(
+    veh_pos: Vec3,
+    r: Vec3,
+    f: Vec3,
+    bb_min: Vec3,
+    bb_max: Vec3,
+    seat_ref: Vec3,
+    floor_z: f32,
+    world_max_z: f32,
+    has_rear_cabin_room: bool,
+    probed_roof_z: Option<f32>,
+    probed_windshield_z: Option<f32>,
+) -> (Vec3, f32) {
+    let mid_x = 0.5 * (bb_min.x + bb_max.x);
+    let seat_rel = seat_ref.sub(veh_pos);
+    let seat_rx = seat_rel.x * r.x + seat_rel.y * r.y;
+    let seat_ly = seat_rel.x * f.x + seat_rel.y * f.y;
+    let inward_x = if seat_rx >= mid_x { -0.04 } else { 0.04 };
+    // Keep setback tight (`-0.03 m` from seated center) so actor0's torso rests cleanly against the
+    // front surface of the rigid passenger backrest instead of sinking through the seatback mesh.
+    let recline_m = if has_rear_cabin_room { 0.04 } else { 0.02 };
+    let reclined_ly = (seat_ly - recline_m).max(bb_min.y + 0.55);
+    let front_xy = seat_ref
+        .add(r.scale(inward_x))
+        .add(f.scale(reclined_ly - seat_ly));
+
+    // Only trust downward probes that actually hit roof/glass above the seat (convertibles have no roof).
+    let valid_roof = probed_roof_z.filter(|&z| z >= seat_ref.z + 0.45 && z <= world_max_z + 0.08);
+    let valid_glass =
+        probed_windshield_z.filter(|&z| z >= seat_ref.z + 0.15 && z <= world_max_z + 0.08);
+
+    let effective_roof_z = valid_roof.map_or(world_max_z, |z| z.min(world_max_z));
+    let mut max_safe_z = effective_roof_z - 0.54;
+    if let Some(gz) = valid_glass {
+        max_safe_z = max_safe_z.min(gz - 0.24);
+    }
+
+    let min_floor_safe_z = floor_z + 0.42;
+    let hard_floor_z = floor_z + 0.34;
+    let desired_z = seat_ref.z + 0.22;
+    let anchor_z = if max_safe_z >= min_floor_safe_z {
+        desired_z.clamp(min_floor_safe_z, max_safe_z)
+    } else {
+        desired_z.min(max_safe_z).max(hard_floor_z)
+    };
+    (Vec3::new(front_xy.x, front_xy.y, anchor_z), seat_ref.z - 0.12)
+}
+
+/// Computes the interior-cleared `CarRear` anchor `(anchor_pos, surface_z)` on a 4-door sedan/SUV
+/// backseat bench with probed roof clearance and setback behind the front seatbacks.
+#[allow(clippy::too_many_arguments)]
+fn compute_car_rear_anchor(
+    veh_pos: Vec3,
+    r: Vec3,
+    f: Vec3,
+    bb_min: Vec3,
+    bb_max: Vec3,
+    seat_ref: Vec3,
+    floor_z: f32,
+    world_max_z: f32,
+    probed_roof_z: Option<f32>,
+) -> (Vec3, f32) {
+    let rel = seat_ref.sub(veh_pos);
+    let seat_ly = rel.x * f.x + rel.y * f.y;
+    let mid_x = 0.5 * (bb_min.x + bb_max.x);
+    let rear_ly = (seat_ly - 0.92).clamp(bb_min.y + 0.85, (bb_max.y - 1.30).max(bb_min.y + 0.85));
+    let rear_xy = veh_pos.add(r.scale(mid_x)).add(f.scale(rear_ly));
+    let valid_roof = probed_roof_z.filter(|&z| z >= seat_ref.z + 0.45 && z <= world_max_z + 0.08);
+    let effective_roof_z = valid_roof.map_or(world_max_z, |z| z.min(world_max_z));
+    let max_roof_safe_z = effective_roof_z - 0.54;
+    let min_floor_safe_z = floor_z + 0.42;
+    let desired_z = seat_ref.z + 0.22;
+    let anchor_z = if max_roof_safe_z >= min_floor_safe_z {
+        desired_z.clamp(min_floor_safe_z, max_roof_safe_z)
+    } else {
+        desired_z.min(max_roof_safe_z).max(floor_z + 0.34)
+    };
+    (Vec3::new(rear_xy.x, rear_xy.y, anchor_z), seat_ref.z - 0.10)
+}
+
 /// Phase 3A: Inside a parked car (`jason_veh == companion_veh`).
 /// Uses real `CVehicle::GetNumSeats` (`0x1450E1770`) + `WorldProbe` open truck-bed detection:
 /// - Primary (`[X / G]`): **Front Seat** (`CarFront`), anchored on the front passenger seat
-///   (`companion_pos`, ZERO steering wheel on LHD & RHD cars!) reclined `-0.14 m` back & flush Z.
+///   reclined `-0.12 m` back, `0.08 m` inward from the door, and roof-clamped Z.
 /// - Secondary (`[B]`):
 ///   - `num_seats >= 4` -> **Backseat** (`CarRear`, real rear passenger bench)
 ///   - `num_seats < 4` + open pickup bed -> **Truck Bed** (`TruckBed`, `anchor_type: "bed"`, right on top of the bed!)
@@ -780,17 +872,60 @@ fn scan_in_parked_car(
     .unwrap_or(player_pos.z - 0.58);
     let exit_spots = compute_car_exit_spots(veh_pos, r, f, bb_min, bb_max, player_pos.z);
 
-    // Front Seat: anchor directly on the front passenger seat (`companion_pos`, ZERO steering wheel!).
+    // Front Seat: anchor directly on the steering-wheel-free right-hand (`+r`) front passenger seat!
+    // Works identically whether Player drives & Companion rides passenger (Jason + Mandy), OR an
+    // NPC client drives & Lucia rides front passenger (Escort Street Solicitation).
     // Every `car_front` stage rigidly normalizes actor0's SKEL_Pelvis to `(0.00, 0.00, -0.34)` relative
-    // to `anchor_pos`, so `anchor.z = seat_ref.z + 0.36` places Jason's pelvis at `seat_ref.z + 0.02`
-    // (squarely ON TOP of the leather seat cushion, flush against the backrest with zero sinking).
-    let seat_ref = if companion_pos.dist_2d(veh_pos) < size_y * 0.65 {
-        companion_pos
-    } else {
-        player_pos
+    // to `anchor_pos`, so `anchor.z = seat_ref.z + 0.36` places actor0's pelvis squarely on the cushion.
+    let p_in_veh = player_pos.dist_2d(veh_pos) < size_y * 0.65;
+    let c_in_veh = companion_pos.dist_2d(veh_pos) < size_y * 0.65;
+    let seat_ref = match (p_in_veh, c_in_veh) {
+        (true, true) => {
+            let p_rel = player_pos.sub(veh_pos);
+            let c_rel = companion_pos.sub(veh_pos);
+            let p_rx = p_rel.x * r.x + p_rel.y * r.y;
+            let c_rx = c_rel.x * r.x + c_rel.y * r.y;
+            if p_rx >= c_rx { player_pos } else { companion_pos }
+        }
+        (false, true) => companion_pos,
+        _ => player_pos,
     };
-    let front_xy = seat_ref.add(f.scale(0.02));
-    let front_anchor = Vec3::new(front_xy.x, front_xy.y, seat_ref.z + 0.36);
+    let open_truck_bed =
+        detect_open_truck_bed(veh_pos, r, f, bb_min, bb_max, floor_z, world_max_z);
+    let has_rear_cabin_room = open_truck_bed.is_none() && num_seats >= 4 && size_y >= 3.60;
+
+    // Probe the actual vehicle collision roof right above the reclined front seat AND the sloped
+    // front windshield glass `0.65 m` ahead (where `Front Seat Lap Ride` puts actor1's head) so small
+    // coupes, low sedans, SUVs, and tall pickup cabs each get exact per-car ceiling & glass clearance.
+    let mid_x_probe = 0.5 * (bb_min.x + bb_max.x);
+    let seat_rel_p = seat_ref.sub(veh_pos);
+    let seat_rx_p = seat_rel_p.x * r.x + seat_rel_p.y * r.y;
+    let seat_ly_p = seat_rel_p.x * f.x + seat_rel_p.y * f.y;
+    let inward_x_p = if seat_rx_p >= mid_x_probe { -0.04 } else { 0.04 };
+    let recline_p = if has_rear_cabin_room { 0.04 } else { 0.02 };
+    let reclined_ly_p = (seat_ly_p - recline_p).max(bb_min.y + 0.55);
+    let probe_seat_xy = seat_ref
+        .add(r.scale(inward_x_p))
+        .add(f.scale(reclined_ly_p - seat_ly_p));
+    let probe_ws_xy = probe_seat_xy.add(f.scale(0.65));
+    let z_probe_top = world_max_z + 0.18;
+    let z_probe_bot = floor_z + 0.35;
+    let probed_front_roof = probe_down_surface(probe_seat_xy.x, probe_seat_xy.y, z_probe_top, z_probe_bot);
+    let probed_front_ws = probe_down_surface(probe_ws_xy.x, probe_ws_xy.y, z_probe_top, z_probe_bot);
+
+    let (front_anchor, front_surface_z) = compute_car_front_anchor(
+        veh_pos,
+        r,
+        f,
+        bb_min,
+        bb_max,
+        seat_ref,
+        floor_z,
+        world_max_z,
+        has_rear_cabin_room,
+        probed_front_roof,
+        probed_front_ws,
+    );
     let front = FurnitureTarget {
         entity: veh,
         key64,
@@ -799,7 +934,7 @@ fn scan_in_parked_car(
         world_pos: veh_pos,
         anchor_pos: front_anchor,
         anchor_yaw: yaw,
-        surface_z: seat_ref.z - 0.12,
+        surface_z: front_surface_z,
         floor_z,
         dist_to_player: 0.0,
         exit_spots: Some(exit_spots),
@@ -809,9 +944,7 @@ fn scan_in_parked_car(
     // report `num_seats >= 4` because peds can sit in the open bed, even when the cab has NO backseat!).
     // Closed sedans/SUVs/vans have a roof over the rear deck so `detect_open_truck_bed` returns `None`
     // and falls cleanly into real `CarRear` (only when `num_seats >= 4`).
-    let secondary = if let Some((bed_xy, bed_z)) =
-        detect_open_truck_bed(veh_pos, r, f, bb_min, bb_max, floor_z, world_max_z)
-    {
+    let secondary = if let Some((bed_xy, bed_z)) = open_truck_bed {
         // Open pickup truck bed: anchor right on top of the truck bed using Bed poses (heads toward cab, feet toward tailgate).
         let bed_anchor = Vec3::new(bed_xy.x, bed_xy.y, bed_z + PED_STANDING_HALF_HEIGHT);
         let bed_yaw = yaw_for_local_neg_y(f.scale(-1.0));
@@ -829,12 +962,20 @@ fn scan_in_parked_car(
             exit_spots: Some(exit_spots),
         })
     } else if num_seats >= 4 && size_y >= 3.60 {
-        let rel = seat_ref.sub(veh_pos);
-        let seat_ly = rel.x * f.x + rel.y * f.y;
-        let mid_x = 0.5 * (bb_min.x + bb_max.x);
-        let rear_ly = (seat_ly - 0.85).clamp(bb_min.y + 0.90, bb_max.y - 1.25);
-        let rear_xy = veh_pos.add(r.scale(mid_x)).add(f.scale(rear_ly));
-        let rear_anchor = Vec3::new(rear_xy.x, rear_xy.y, seat_ref.z + 0.36);
+        let rear_ly_p = (seat_ly_p - 0.92).clamp(bb_min.y + 0.85, (bb_max.y - 1.30).max(bb_min.y + 0.85));
+        let rear_xy_p = veh_pos.add(r.scale(mid_x_probe)).add(f.scale(rear_ly_p));
+        let probed_rear_roof = probe_down_surface(rear_xy_p.x, rear_xy_p.y, z_probe_top, z_probe_bot);
+        let (rear_anchor, rear_surface_z) = compute_car_rear_anchor(
+            veh_pos,
+            r,
+            f,
+            bb_min,
+            bb_max,
+            seat_ref,
+            floor_z,
+            world_max_z,
+            probed_rear_roof,
+        );
         Some(FurnitureTarget {
             entity: veh,
             key64,
@@ -843,7 +984,7 @@ fn scan_in_parked_car(
             world_pos: veh_pos,
             anchor_pos: rear_anchor,
             anchor_yaw: yaw,
-            surface_z: seat_ref.z - 0.10,
+            surface_z: rear_surface_z,
             floor_z,
             dist_to_player: 0.85,
             exit_spots: Some(exit_spots),
@@ -1420,6 +1561,25 @@ pub fn clear_pending_scene() {
     }
 }
 
+/// Immediately solves `(CarFront, Option<CarRear / TruckBed>)` anchors and safe exit spots for a
+/// vehicle that the caller has already verified is stationary (used by `escort.rs` once a street
+/// client parks his car).
+pub fn solve_parked_car_targets_now(
+    veh: usize,
+    player_pos: Vec3,
+    companion_pos: Vec3,
+) -> Option<(FurnitureTarget, Option<FurnitureTarget>)> {
+    let (_, _, _, veh_pos) = entity_basis_and_pos(veh)?;
+    let mut tracker = VehStationaryTracker {
+        veh,
+        anchor_pos: veh_pos,
+        still_since_ms: 0,
+        last_pos: veh_pos,
+        last_ms: 1000,
+    };
+    scan_in_parked_car(veh, player_pos, companion_pos, 1500, &mut tracker)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1521,5 +1681,69 @@ mod tests {
 
         // Sedan with sloped rear windshield: z1=2.60 (trunk), z2=3.15 (rear glass) -> delta 0.55 m -> rejected
         assert!(validate_open_truck_bed_z(2.60, 3.15, 1.85, 3.30).is_none());
+    }
+
+    #[test]
+    fn car_front_anchor_clears_roof_dashboard_and_door_for_sedans_and_trucks() {
+        let r = Vec3::new(1.0, 0.0, 0.0);
+        let f = Vec3::new(0.0, 1.0, 0.0);
+
+        // Low sedan with sloped windshield (glass at 3.32 vs roof peak at 3.80):
+        // floor=2.43, seat_ref=(+0.42, +0.20, 3.07)
+        let (sedan_a, _) = compute_car_front_anchor(
+            Vec3::new(0.0, 0.0, 2.95),
+            r,
+            f,
+            Vec3::new(-0.95, -2.20, -0.52),
+            Vec3::new(0.95, 2.20, 0.85),
+            Vec3::new(0.42, 0.20, 3.07),
+            2.43,
+            3.80,
+            true,
+            Some(3.76),
+            Some(3.32),
+        );
+        // Nudged inward 4cm from right door & flush -4cm against backrest on 4-seat sedan
+        assert!((sedan_a.x - 0.38).abs() < 1e-4);
+        assert!((sedan_a.y - 0.16).abs() < 1e-4);
+        // Clamped to sloped windshield glass (3.32 - 0.24 = 3.08) so Lap Ride head (+0.14 = 3.22) stays inside glass!
+        assert!(sedan_a.z + 0.14 <= 3.32 - 0.09);
+        assert!(sedan_a.z + 0.42 <= 3.76 - 0.10);
+        assert!(sedan_a.z >= 2.43 + 0.42);
+
+        // Tall pickup truck (2-seat cab): floor=1.90, roof=3.85, windshield=3.65, seat_ref=(+0.50, +0.35, 3.16)
+        let (truck_a, _) = compute_car_front_anchor(
+            Vec3::new(0.0, 0.0, 2.85),
+            r,
+            f,
+            Vec3::new(-1.05, -2.65, -0.95),
+            Vec3::new(1.05, 2.65, 1.00),
+            Vec3::new(0.50, 0.35, 3.16),
+            1.90,
+            3.85,
+            false,
+            Some(3.82),
+            Some(3.65),
+        );
+        assert!((truck_a.x - 0.46).abs() < 1e-4);
+        assert!((truck_a.y - 0.33).abs() < 1e-4);
+        assert!(truck_a.z + 0.42 <= 3.82 - 0.10);
+        assert!(truck_a.z + 0.14 <= 3.65 - 0.09);
+
+        // Convertible (downward ray hits seat cushion at 3.05, NOT a roof -> ignored cleanly!)
+        let (conv_a, _) = compute_car_front_anchor(
+            Vec3::new(0.0, 0.0, 2.50),
+            r,
+            f,
+            Vec3::new(-0.95, -2.10, -0.55),
+            Vec3::new(0.95, 2.10, 1.10),
+            Vec3::new(0.42, 0.20, 3.05),
+            2.40,
+            3.60,
+            false,
+            Some(3.05),
+            Some(3.02),
+        );
+        assert!((conv_a.z - 3.06).abs() < 0.02);
     }
 }

@@ -26,6 +26,11 @@ pub const TXT_ESCORT_TITLE: u32 = 0xBEBE_5006;
 pub const TXT_ESCORT_BODY: u32 = 0xBEBE_5007;
 pub const TXT_CHOICE_KEEP_OUTFIT: u32 = 0xBEBE_5008;
 pub const TXT_CHOICE_KEEP_OUTFITS_MALE: u32 = 0xBEBE_5009;
+pub const TXT_STREET_TITLE: u32 = 0xBEBE_500A;
+pub const TXT_STREET_BODY: u32 = 0xBEBE_500B;
+pub const TXT_STREET_KEEP_OUTFIT: u32 = 0xBEBE_500C;
+pub const TXT_STREET_NAKED: u32 = 0xBEBE_500D;
+pub const TXT_STREET_DECLINE: u32 = 0xBEBE_500E;
 
 // Verified `UI_EVENT_CHANNEL_FEED` (`channel == 0`) button event hashes (`0x1427E6650`, `0x1428B9857`).
 const UI_CHANNEL_FEED: u32 = 0;
@@ -45,9 +50,14 @@ pub enum KitchenChoice {
     Decline,
 }
 
+const MODAL_KIND_CRIB: u8 = 0;
+const MODAL_KIND_MISSION: u8 = 1;
+const MODAL_KIND_STREET: u8 = 2;
+
 static MODAL_HANDLE: AtomicU32 = AtomicU32::new(0);
 static MODAL_PENDING_OPEN: AtomicBool = AtomicBool::new(false);
 static MODAL_FROM_MISSION: AtomicBool = AtomicBool::new(false);
+static MODAL_KIND: AtomicU8 = AtomicU8::new(MODAL_KIND_CRIB);
 static PENDING_CHOICE: AtomicU8 = AtomicU8::new(CHOICE_NONE);
 
 /// Registers all native text labels for the Mandy kitchen choice modal via `bbc-mods`'s text lookup hook.
@@ -71,6 +81,14 @@ pub fn register_labels() {
         TXT_ESCORT_BODY,
         Some(c"She leans in close at your place. How do you want to spend time with her?"),
     );
+    bbc_mods::pause_entries::set_label(TXT_STREET_TITLE, Some(c"STREET CLIENT"));
+    bbc_mods::pause_entries::set_label(
+        TXT_STREET_BODY,
+        Some(c"The driver rolls down his window and asks what you're offering. Set your rate:"),
+    );
+    bbc_mods::pause_entries::set_label(TXT_STREET_KEEP_OUTFIT, Some(c"Car Session (Keep Outfit) - $200"));
+    bbc_mods::pause_entries::set_label(TXT_STREET_NAKED, Some(c"Car Session (Naked) - $350"));
+    bbc_mods::pause_entries::set_label(TXT_STREET_DECLINE, Some(c"Wave Him Off"));
 }
 
 /// Maps a `UI_EVENT_CHANNEL_FEED` hash payload to a `KitchenChoice`.
@@ -96,6 +114,7 @@ pub fn open_kitchen_choice_modal(from_mission: bool) {
     }
     PENDING_CHOICE.store(CHOICE_NONE, Ordering::Release);
     MODAL_FROM_MISSION.store(from_mission, Ordering::Release);
+    MODAL_KIND.store(if from_mission { MODAL_KIND_MISSION } else { MODAL_KIND_CRIB }, Ordering::Release);
     MODAL_PENDING_OPEN.store(true, Ordering::Release);
     crate::undress::request_open_modal(
         TXT_KITCHEN_TITLE,
@@ -128,6 +147,7 @@ pub fn open_companion_crib_choice_modal(display_name: &str, is_mandy: bool, is_m
     let accept_lbl = if is_male_partner { TXT_CHOICE_KEEP_OUTFITS_MALE } else { TXT_CHOICE_KEEP_OUTFIT };
     PENDING_CHOICE.store(CHOICE_NONE, Ordering::Release);
     MODAL_FROM_MISSION.store(false, Ordering::Release);
+    MODAL_KIND.store(MODAL_KIND_CRIB, Ordering::Release);
     MODAL_PENDING_OPEN.store(true, Ordering::Release);
     crate::undress::request_open_modal(
         TXT_ESCORT_TITLE,
@@ -141,6 +161,33 @@ pub fn open_companion_crib_choice_modal(display_name: &str, is_mandy: bool, is_m
     );
 }
 
+/// Queues opening GTA 6's native Modal Choice Dialog for Street Escort client negotiation.
+pub fn open_street_escort_modal(keep_outfit_usd: u32, naked_usd: u32) {
+    if is_modal_open() {
+        return;
+    }
+    if let Ok(a) = std::ffi::CString::new(format!("Car Session (Keep Outfit) - ${keep_outfit_usd}")) {
+        bbc_mods::pause_entries::set_label(TXT_STREET_KEEP_OUTFIT, Some(Box::leak(a.into_boxed_c_str())));
+    }
+    if let Ok(o) = std::ffi::CString::new(format!("Car Session (Naked) - ${naked_usd}")) {
+        bbc_mods::pause_entries::set_label(TXT_STREET_NAKED, Some(Box::leak(o.into_boxed_c_str())));
+    }
+    PENDING_CHOICE.store(CHOICE_NONE, Ordering::Release);
+    MODAL_FROM_MISSION.store(false, Ordering::Release);
+    MODAL_KIND.store(MODAL_KIND_STREET, Ordering::Release);
+    MODAL_PENDING_OPEN.store(true, Ordering::Release);
+    crate::undress::request_open_modal(
+        TXT_STREET_TITLE,
+        TXT_STREET_BODY,
+        TXT_STREET_KEEP_OUTFIT,
+        TXT_STREET_NAKED,
+        TXT_STREET_DECLINE,
+    );
+    tracing::info!(
+        "intimacy: queued native GTA 6 street escort negotiation modal (${keep_outfit_usd} / ${naked_usd})"
+    );
+}
+
 /// Queues opening GTA 6's native Modal Choice Dialog for Mandy's safehouse hangout (`from_mission = false`).
 pub fn open_crib_choice_modal() {
     if is_modal_open() {
@@ -148,6 +195,7 @@ pub fn open_crib_choice_modal() {
     }
     PENDING_CHOICE.store(CHOICE_NONE, Ordering::Release);
     MODAL_FROM_MISSION.store(false, Ordering::Release);
+    MODAL_KIND.store(MODAL_KIND_CRIB, Ordering::Release);
     MODAL_PENDING_OPEN.store(true, Ordering::Release);
     crate::undress::request_open_modal(
         TXT_KITCHEN_TITLE,
@@ -185,7 +233,11 @@ pub fn dismiss_kitchen_choice_modal() {
 }
 
 /// Takes any completed player choice from the native modal dialog: `(choice, from_mission)`.
+/// Only consumes Mission/Crib choices (leaves StreetEscort choices for `take_street_escort_choice`).
 pub fn take_choice() -> Option<(KitchenChoice, bool)> {
+    if MODAL_KIND.load(Ordering::Acquire) == MODAL_KIND_STREET {
+        return None;
+    }
     let raw = PENDING_CHOICE.swap(CHOICE_NONE, Ordering::AcqRel);
     let choice = match raw {
         CHOICE_BIKINI => KitchenChoice::Bikini,
@@ -194,6 +246,20 @@ pub fn take_choice() -> Option<(KitchenChoice, bool)> {
         _ => return None,
     };
     Some((choice, MODAL_FROM_MISSION.load(Ordering::Acquire)))
+}
+
+/// Takes any completed player choice from the native Street Escort negotiation modal.
+pub fn take_street_escort_choice() -> Option<KitchenChoice> {
+    if MODAL_KIND.load(Ordering::Acquire) != MODAL_KIND_STREET {
+        return None;
+    }
+    let raw = PENDING_CHOICE.swap(CHOICE_NONE, Ordering::AcqRel);
+    match raw {
+        CHOICE_BIKINI => Some(KitchenChoice::Bikini),
+        CHOICE_NUDE => Some(KitchenChoice::Nude),
+        CHOICE_DECLINE => Some(KitchenChoice::Decline),
+        _ => None,
+    }
 }
 
 /// Detour of `UIEventBus::Dispatch(bus, uiEvent*)` (`0x14224CD60`).
