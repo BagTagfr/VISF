@@ -4,6 +4,9 @@
 >
 > **Compatibility Warning:** While VISF is in WIP, running it alongside other mods may potentially cause bugs or conflicts. If you run into unexpected behavior, test VISF standalone or disable other mods in **Pause Menu → Mod Settings**.
 
+> [!IMPORTANT]
+> **No Support for Third-Party Mods or Other Frameworks:** We do **not** provide support or compatibility for other mods or other people's frameworks/loaders. Do **not** ask or open issues requesting support for external mods or frameworks — it will not happen.
+
 **VISF (VI Sex Framework)** is a native paired-animation and intimacy framework for GTA 6 running on **[LarpCity (LARP)](https://github.com/larpcity/larp/releases)** and **[VODKA](https://github.com/skuza-oss/vodka/releases)** — built with 100% native engine integration (zero savegame mutation, zero external overlays, full keyboard, mouse, and controller support).
 
 ---
