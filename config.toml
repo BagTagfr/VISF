@@ -1,0 +1,277 @@
+# Profil de référence. Les valeurs Skyrim restent dans leurs unités natives.
+schema = 1
+enabled = false
+probe_only = true
+debug_log = false
+
+[reference.bj]
+
+[reference.bj.general]
+enabled = true
+allowApproachContact = true
+actorActivationRadius = 18
+partnerGraceSeconds = 0.75
+debugLogging = false
+
+[reference.bj.shaft]
+useMeshMeasurements = true
+radiusScale = 1
+fallbackGirth = 1.15
+fallbackTipExtension = 2.6
+coronaBoost = 1.06
+enablePubicNoseCollider = true
+pubicColliderRadius = 2.6
+pubicColliderUpOffset = 3.2
+pubicColliderBackOffset = 1.2
+
+[reference.bj.lips]
+enabled = true
+pushStrength = 1.05
+wrapStrength = 0.85
+wrapMaxGap = 2.8
+wrapPucker = 0.45
+outwardBias = 0.2
+maxDisplacement = 3.2
+neighborCoupling = 0.24
+rubDragStrength = 0.1
+maxRubDrag = 0.75
+rollStrength = 0.25
+maxRollDegrees = 24
+springFrequency = 13
+springDamping = 0.78
+pushYieldBlend = 0.65
+
+[reference.bj.lips.contactMargins]
+upperCenter = 0.12
+upperLeft = 0.12
+upperRight = 0.12
+bottomCenter = 0.12
+bottomLeft = 0.12
+bottomRight = 0.12
+cornerLeft = 0.12
+cornerRight = 0.12
+
+[reference.bj.cheeks]
+enabled = true
+innerWallThickness = 0.95
+outerContactMargin = 0.22
+bulgeStrength = 1.05
+externalSquishStrength = 0.45
+maxBulgeDisplacement = 3.2
+maxIndentDisplacement = 0.75
+springFrequency = 10.5
+springDamping = 0.72
+pushYieldBlend = 0.55
+
+[reference.bj.nose]
+enabled = true
+contactRadius = 0.42
+deflectionStrength = 1
+translationShare = 0.25
+maxAngleDegrees = 18
+maxTranslation = 0.55
+springFrequency = 14
+springDamping = 0.75
+pushYieldBlend = 0.6
+
+[reference.bj.throat]
+enabled = true
+startDepth1 = 5.5
+startDepth2 = 8
+startDepth3 = 10.5
+depthRampWidth = 2.2
+tipWaveStrength = 0.45
+tipWaveWidth = 1.8
+girthReference = 1.15
+maxGirthScale = 1.8
+bulgeStrength = 1.15
+maxDisplacement = 4
+thrustDragStrength = 0.03
+maxThrustDrag = 0.35
+springFrequency = 11
+springDamping = 0.72
+
+[reference.cbpc]
+
+[reference.cbpc.NSOS05]
+damping = 0.018
+linearY = 0.0
+rotationalZ = 0.01
+timeStep = 0.7
+rotationalY = 0.01
+timetick = 2.0
+stiffness2 = 0.006
+rotationalX = 0.01
+gravityBias = 0.005
+stiffness = 0.012
+maxoffset = 8.0
+linearX = 0.0
+gravityCorrection = -0.5
+linearZ = 0.0
+
+[reference.cbpc.NSOS06]
+damping = 0.018
+linearY = 0.0
+rotationalZ = 0.01
+timeStep = 0.7
+rotationalY = 0.01
+timetick = 2.0
+stiffness2 = 0.006
+rotationalX = 0.01
+gravityBias = 0.005
+stiffness = 0.012
+maxoffset = 8.0
+linearX = 0.0
+gravityCorrection = -0.5
+linearZ = 0.0
+
+[reference.cbpc.NSOS01]
+damping = 0.018
+linearY = 0.0
+rotationalZ = 0.01
+timeStep = 0.7
+rotationalY = 0.01
+timetick = 2.0
+stiffness2 = 0.006
+rotationalX = 0.01
+gravityBias = 0.005
+stiffness = 0.012
+maxoffset = 8.0
+linearX = 0.0
+gravityCorrection = -0.5
+linearZ = 0.0
+
+[reference.cbpc.NSOS02]
+damping = 0.018
+linearY = 0.0
+rotationalZ = 0.01
+timeStep = 0.7
+rotationalY = 0.01
+timetick = 2.0
+stiffness2 = 0.006
+rotationalX = 0.01
+gravityBias = 0.005
+stiffness = 0.012
+maxoffset = 8.0
+linearX = 0.0
+gravityCorrection = -0.5
+linearZ = 0.0
+
+[reference.cbpc.NSOS04]
+damping = 0.018
+linearY = 0.0
+rotationalZ = 0.01
+timeStep = 0.7
+rotationalY = 0.01
+timetick = 2.0
+stiffness2 = 0.006
+rotationalX = 0.01
+gravityBias = 0.005
+stiffness = 0.012
+maxoffset = 8.0
+linearX = 0.0
+gravityCorrection = -0.5
+linearZ = 0.0
+
+[reference.cbpc.NSOS03]
+damping = 0.018
+linearY = 0.0
+rotationalZ = 0.01
+timeStep = 0.7
+rotationalY = 0.01
+timetick = 2.0
+stiffness2 = 0.006
+rotationalX = 0.01
+gravityBias = 0.005
+stiffness = 0.012
+maxoffset = 8.0
+linearX = 0.0
+gravityCorrection = -0.5
+linearZ = 0.0
+
+# Tableaux vides = données manquantes. Refuser toute activation incomplète.
+# Unités du solveur = unité monde VISF, seconde, radian.
+[solver]
+# Renseigner fixed_dt_s, max_substeps, iterations, epsilon, max_gap_s,
+# activation_distance, release_distance, max_snapshot_age_s, reset_distance.
+[chain]
+radius = []                 # 6 mesures transversales par profil
+mass = []                   # 5 masses mobiles
+omega_rad_s = []            # 5 pulsations
+damping_ratio = []          # 5 rapports d’amortissement
+bend_limit_rad = []         # 5 limites
+twist_range_rad = []        # 6 couples min/max
+gravity_world = []          # vecteur de 3 composantes
+# Renseigner tip_extension, base_accel_tau_s, guide_compliance,
+# friction_rate_s_inv, contact_fade_length et exit_tau_s.
+[profile]
+lip_points_head = []        # 8 points 3D ordonnés
+guide_head = []             # lèvres, palais, gorge en coordonnées tête
+jaw_pivot_head = []
+jaw_axis_head = []
+head_neck_limits_rad = []
+head_neck_weights = []
+# Renseigner rig_id, max_trim, align_damping, max_align_rate_rad_s.
+[face]
+jaw_curve = []              # [hauteur, angle]
+jaw_dof_curve = []          # [angle, jaw_y]
+lip_jacobian = []           # réponse des repères aux contrôleurs
+lip_margins = []
+lip_dof_bounds = []
+seal_curve = []             # [écart, poids]
+depth_curve = []            # [profondeur, correction d’angle]
+angle_curve = []            # [inclinaison, correction d’angle]
+tongue_curve = []           # [profondeur, décalages locaux]
+expression_curve = []       # [profondeur, paupière, tension, respiration]
+# Renseigner omega_rad_s, damping_ratio, fit_regularization,
+# temporal_regularization, jaw_min_rad et jaw_max_rad.
+[surface]
+enabled = false
+# Renseigner thickness, falloff, max_offset, omega_rad_s, damping_ratio.
+
+# Chaîne IK orale (solveur local, aucune référence hôte). Rechargé à chaud.
+[chain_ik]
+mouth_offset_up_m = 0.003
+mouth_offset_fwd_m = 0.0
+mouth_pitch_deg = 0.0
+channel_radius_m = 0.026
+base_aim_weight = 1.0
+
+# Schéma identique à crates/chain_ik_solver/config.toml (deny_unknown_fields).
+[chain_ik.solver]
+curvature_smooth = 0.35
+max_joint_bend_deg = 18.0
+capsule_radii_m = [0.019, 0.020, 0.022, 0.021, 0.019, 0.016]
+omega_0 = [34.0, 28.0, 24.0, 20.0, 16.0]
+zeta = [1.05, 0.85, 0.88, 1.1, 0.95]
+cone_rad = [0.24, 0.45, 0.48, 0.22, 0.38]
+gravity = 9.81
+fade_m = 0.018
+compliance = 0.000002
+response_s = 0.035
+depth_m = 0.12
+radius_m = 0.022
+angle_rad = 1.2
+speed_m_s = 0.35
+
+[chain_ik.solver.curves]
+primary_open = [1.0, 1.0]
+funnel_wrap = [1.0, 1.2]
+pucker_seal = [0.9, 1.0]
+part_upper = [1.0, 1.0]
+part_lower = [1.0, 1.0]
+lateral_stretch = [1.0, 1.0]
+cheek_tension = [1.0, 1.4]
+secondary_retract = [[1.0, 1.0], [0.95, 1.2], [0.9, 1.4]]
+
+# Plages publiées vers face.rs : le poids [0, 1] est remappé dans la plage.
+[chain_ik.face]
+jaw_y_closed = -0.45
+jaw_y_open = -1.38
+lip_funnel = [0.20, 0.50]
+lip_pucker = [0.0, 0.05]
+upper_lip_part = [0.35, 0.95]
+lower_lip_part = [0.35, 0.95]
+mouth_stretch = [0.20, 0.45]
+cheek_lift = [0.10, 0.30]
+lip_push = 0.0

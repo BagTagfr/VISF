@@ -11,6 +11,54 @@
 
 ---
 
+## Fork: Oral Addon Phase 1 (Source-Only)
+
+This repository is a fork of [fxceless/VISF](https://github.com/fxceless/VISF) (`BagTagfr/VISF`) on branch `feat/oral-addon-phase1`. It contains **source code only** for the Phase 1 oral addon on top of upstream `v0.1.11-wip`; no binaries, settings captures, logs, build output, or game files are included.
+
+### What changed relative to upstream
+
+- **`crates/chain_ik_solver/`** (new): standalone chain IK solver crate with curvature redistribution, target containment, smooth config hot-reload, and integration tests.
+- **`mods/intimacy/src/oral_addon/`** (new): read-only telemetry probe, sample parser, chain IK adapter, and unit/integration tests. Later deformation phases are intentionally excluded.
+- **`mods/intimacy/src/face.rs`**, **`skeleton.rs`**, **`lib.rs`**, and **`Cargo.toml`**: wire the oral addon into the intimacy module and add the Phase 1 solver/tests.
+- **`config.toml`** (new, repository root): fail-closed default configuration (`schema = 1`, `enabled = false`, `probe_only = true`) that also serves as the schema fixture for the tests.
+
+The tracked `Cargo.lock` at the repository root remains unchanged. Nested lockfiles are ignored by upstream `.gitignore`; a `Cargo.lock` may appear under `mods/intimacy/` or `crates/chain_ik_solver/` after running Cargo and is intentionally not committed.
+
+### Cargo dependencies added
+
+- `mods/intimacy/Cargo.toml`: path dependency `chain_ik_solver = { path = "../../crates/chain_ik_solver" }`; crates.io `serde = "1"` (with `derive`), `serde_json = "1"`, and `toml = "0.8"`; `windows-sys` feature `Win32_System_LibraryLoader`.
+- `crates/chain_ik_solver/Cargo.toml`: `glam = "0.30"`, `serde = "1"` (with `derive`), `toml = "0.8"`.
+
+No other dependency changes are required.
+
+### Build and test
+
+Run from the repository root (Windows x64 MSVC toolchain, Rust edition 2024):
+
+```powershell
+cargo test --manifest-path crates/chain_ik_solver/Cargo.toml
+cargo test --manifest-path mods/intimacy/Cargo.toml
+cargo test
+cargo build --release --manifest-path mods/intimacy/Cargo.toml
+```
+
+To avoid leaving build output inside the checkout, point Cargo at an external target directory, for example `$env:CARGO_TARGET_DIR = "$env:TEMP\visf-target"`.
+
+The Phase 1 validation run passed:
+
+- `chain_ik_solver`: 10/10 (9 integration tests and 1 doctest).
+- `intimacy`: 89/89 unit tests.
+- Root `bbc-mods` crate: 1/1 test.
+- Release build of `mods/intimacy`: success.
+
+The replay test `oral_probe_replay_keeps_target_and_tip_contained_through_withdrawal` is opt-in for local verification. It skips cleanly unless the environment variable `VISF_ORAL_PROBE_JSON` points to a local `oral_probe.json` telemetry capture; no capture or machine-specific path is stored in the repository.
+
+### Configuration and live reload
+
+The `config.toml` watched at runtime is resolved relative to the build layout (or `VISF_PROBE_INSTANCE_DIR` when provided at build time). The addon polls the file for changes and validates every update, keeping the previous valid configuration on malformed input. The optional external live-tuning web tool is not included here because its browser assets are outside the source-only scope; editing `config.toml` directly is sufficient for Phase 1 tuning.
+
+---
+
 ## Current Features (v0.1.11-wip)
 
 - **[EXTREME WIP] Lucia Street Escort, Stripper Pole Dancing & Street Twerk (Lucia, Mandy & Vicki):**

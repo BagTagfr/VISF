@@ -36,6 +36,7 @@ mod phone;
 mod prompt;
 mod rva;
 mod skeleton;
+mod oral_addon;
 mod undress;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -2267,6 +2268,7 @@ fn register_switches() {
 
 /// Installs the Intimacy Framework hooks before the title starts.
 pub fn install(base: usize) {
+    oral_addon::init();
     let _ = START_INSTANT.set(Instant::now());
     keybinds::init();
     if env_on("BBC_MOD_INTIMACY") == Some(false) {

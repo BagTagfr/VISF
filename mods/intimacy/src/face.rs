@@ -13,6 +13,7 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::audio::{CTX_KISS, CTX_LAUGH_INTIMATE, VocalMood};
+use crate::oral_addon::chain_ik;
 use crate::pack::OralRole;
 use crate::rva::{is_valid_ptr, rd};
 
@@ -574,6 +575,22 @@ fn find_crframe_dof(entries: &[CrFrameDofEntry], track_type: u32, id_hash: u32) 
     None
 }
 
+/// Applique les sorties `chain_ik` aux canaux `FaceEngine` de l'acteur receveur.
+///
+/// Pure (aucun accès hôte ni horloge) pour rester testable : `jaw_y` reste négatif à
+/// l'ouverture (`-Y` ouvre la mâchoire) et chaque canal respecte la plage `[chain_ik.face]`.
+fn apply_chain_ik_pose(pose: &mut FacePose, w: &chain_ik::Weights, r: chain_ik::FaceRanges) {
+    pose.jaw_y = r.jaw_y(w.primary_open).clamp(-1.4, 0.0);
+    pose.lip_funnel = r.map(r.lip_funnel, w.funnel_wrap);
+    pose.lip_pucker = r.map(r.lip_pucker, w.pucker_seal);
+    pose.upper_lip_part = r.map(r.upper_lip_part, w.part_upper);
+    pose.lower_lip_part = r.map(r.lower_lip_part, w.part_lower);
+    pose.mouth_stretch_l = r.map(r.mouth_stretch, w.lateral_stretch);
+    pose.mouth_stretch_r = r.map(r.mouth_stretch, w.lateral_stretch);
+    pose.cheek_lift = r.map(r.cheek_lift, w.cheek_tension);
+    pose.lip_push = r.lip_push * w.pucker_seal.clamp(0.0, 1.0);
+}
+
 /// Injects dynamic native `FaceEngine` DOFs into an actor's live `crFrame` (`[frame_proxy + 0x20]`)
 /// right before `crExpressions::ProcessAll` (`0x14011B580`) runs.
 /// Returns the number of matched `FacialTranslation` DOFs written.
@@ -603,7 +620,14 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
     }
 
     let entries = unsafe { std::slice::from_raw_parts(entries_ptr as *const CrFrameDofEntry, num_entries as usize) };
-    let pose = evaluate_actor_pose(actor_idx, now_ms);
+    let mut pose = evaluate_actor_pose(actor_idx, now_ms);
+
+    // Chaîne IK orale : lecture seule du cache atomique publié par `skeleton.rs`, jamais de
+    // `step()` ici. Seul l'acteur receveur est déformé, et seulement quand les 6 os ont été
+    // résolus pour la frame courante ; sinon la pose expressive VISF reste intacte.
+    if chain_ik::valid() && chain_ik::actor() == Some(actor_idx) {
+        apply_chain_ik_pose(&mut pose, &chain_ik::weights(), chain_ik::face());
+    }
 
     let mut ctrl_hits = 0usize;
     let mut scalar_hits = 0usize;
@@ -622,7 +646,7 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
     // 2) Jaw Vec2 (`0xFFA7_2C3E`, `format == 3`: `[x, y]`, negative Y drops jaw open).
     if let Some(e) = find_crframe_dof(entries, TRACK_FACIAL_TRANSLATION, DOF_JAW_VEC2) {
         let ptr = (dof_values + usize::from(e.dword_offset) * 4) as *mut f32;
-        let y_val = pose.jaw_y.clamp(-1.0, 1.0);
+        let y_val = pose.jaw_y.clamp(-1.4, 1.0);
         if e.format == 3 {
             unsafe {
                 ptr.write_unaligned(0.0);
@@ -648,6 +672,13 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
         }
     }
 
+    if crate::oral_addon::active() {
+        crate::oral_addon::face(actor_idx, FACE_ENABLE_CONTROLS, DOF_JAW_VEC2, pose.jaw_y,
+            &primary, &extra, |generic, id| {
+                let track = if generic { TRACK_GENERIC_CONTROL } else { TRACK_FACIAL_TRANSLATION };
+                find_crframe_dof(entries, track, id).map(|e| e.format)
+            });
+    }
     let hit_n = EXPR_ACTOR_HITS[actor_idx].fetch_add(1, Ordering::Relaxed) + 1;
     let should_log = EXPR_ACTOR_LOG_BUDGET[actor_idx]
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
@@ -749,5 +780,64 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), orig_len, "duplicate DOF IDs in facial table");
+    }
+
+    #[test]
+    fn chain_ik_face_mapping_respects_ranges_and_opens_jaw_negative() {
+        let r = chain_ik::FaceRanges {
+            jaw_y_closed: -0.30,
+            jaw_y_open: -0.95,
+            lip_funnel: [0.15, 0.78],
+            lip_pucker: [0.05, 0.22],
+            upper_lip_part: [0.15, 0.42],
+            lower_lip_part: [0.15, 0.42],
+            mouth_stretch: [0.10, 0.28],
+            cheek_lift: [0.10, 0.30],
+            lip_push: 0.2,
+        };
+
+        // Bouche fermée : borne basse de chaque plage, mâchoire négative mais fermée.
+        let mut pose = FacePose::default();
+        apply_chain_ik_pose(&mut pose, &chain_ik::Weights::default(), r);
+        assert!((pose.jaw_y - r.jaw_y_closed).abs() < 1e-6);
+        assert!((pose.lip_funnel - r.lip_funnel[0]).abs() < 1e-6);
+        assert_eq!(pose.lip_push, 0.0);
+
+        // Ouverture maximale : `jaw_y` descend vers `-0.95`, jamais positif.
+        let open = chain_ik::Weights {
+            primary_open: 1.0,
+            funnel_wrap: 1.0,
+            pucker_seal: 1.0,
+            part_upper: 1.0,
+            part_lower: 1.0,
+            lateral_stretch: 1.0,
+            cheek_tension: 1.0,
+            secondary_retract: [1.0; 3],
+        };
+        apply_chain_ik_pose(&mut pose, &open, r);
+        assert!((pose.jaw_y - r.jaw_y_open).abs() < 1e-6);
+        assert!(pose.jaw_y < 0.0, "jaw_y doit rester négatif à l'ouverture");
+        assert_eq!(pose.lip_funnel, r.lip_funnel[1]);
+        assert_eq!(pose.lip_pucker, r.lip_pucker[1]);
+        assert_eq!(pose.upper_lip_part, r.upper_lip_part[1]);
+        assert_eq!(pose.lower_lip_part, r.lower_lip_part[1]);
+        assert_eq!(pose.mouth_stretch_l, r.mouth_stretch[1]);
+        assert_eq!(pose.mouth_stretch_r, r.mouth_stretch[1]);
+        assert_eq!(pose.cheek_lift, r.cheek_lift[1]);
+        assert_eq!(pose.lip_push, r.lip_push);
+
+        // Poids hors [0, 1] : saturés sur la borne haute, jamais débordés.
+        let over = chain_ik::Weights {
+            primary_open: 4.0,
+            funnel_wrap: 9.0,
+            pucker_seal: 3.0,
+            ..open
+        };
+        let mut saturated = FacePose::default();
+        apply_chain_ik_pose(&mut saturated, &over, r);
+        assert!(saturated.jaw_y <= 0.0 && saturated.jaw_y >= -1.4);
+        assert_eq!(saturated.lip_funnel, r.lip_funnel[1]);
+        assert_eq!(saturated.lip_pucker, r.lip_pucker[1]);
+        assert_eq!(saturated.lip_push, r.lip_push);
     }
 }

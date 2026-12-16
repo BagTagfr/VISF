@@ -50,6 +50,13 @@ static RESET_GROOMS: [AtomicUsize; MAX_GROOMS_PER_ACTOR * 2] =
     [const { AtomicUsize::new(0) }; MAX_GROOMS_PER_ACTOR * 2];
 static ORAL_MOUTH_OPEN_BITS: AtomicU32 = AtomicU32::new(0);
 static ORAL_MOUTH_TARGET_W: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// Orientation monde du canal bouche (quaternion xyzw), publiée avec `ORAL_MOUTH_TARGET_W`.
+static ORAL_MOUTH_TARGET_Q: [AtomicU32; 4] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0x3F80_0000), // 1.0 = quaternion identité
+];
 static ORAL_MOUTH_TARGET_VALID: AtomicBool = AtomicBool::new(false);
 static ORAL_LOCK_LOG_BUDGET: AtomicU64 = AtomicU64::new(0);
 static ORAL_VAGINA_TARGET_W: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
@@ -1075,6 +1082,8 @@ pub fn set_stage(
     let Some(s0) = entity_skeleton(peds[0]) else { return false };
     let Some(s1) = entity_skeleton(peds[1]) else { return false };
     let skels = [s0, s1];
+    // Nouvelle scène : la chaîne IK orale repart d'un état vide.
+    crate::oral_addon::chain_ik::reset();
 
     let Ok(mut st) = DRIVER.lock() else { return false };
     let prev_t = st.time_secs;
@@ -1224,6 +1233,7 @@ pub fn set_stage(
         EXPR_DOF_MATCHES[1].store(0, Ordering::Relaxed);
     }
 
+    crate::oral_addon::stage(oral_role.female_gives_oral());
     ACTIVE.store(true, Ordering::Release);
     true
 }
@@ -1380,6 +1390,8 @@ pub fn scene_look_center() -> Option<Vec3> {
 
 /// Stops overriding poses immediately and releases both actor skeletons back to vanilla animation.
 pub fn clear() {
+    crate::oral_addon::stage(false);
+    crate::oral_addon::chain_ik::reset();
     ACTIVE.store(false, Ordering::Release);
     arm_post_exit_groom_resets();
     BLEND_ACTIVE.store(false, Ordering::Release);
@@ -1394,7 +1406,7 @@ pub fn clear() {
     ACTOR_PELVIS_IDX[0].store(-1, Ordering::Release);
     ACTOR_PELVIS_IDX[1].store(-1, Ordering::Release);
     ORAL_MOUTH_OPEN_BITS.store(0, Ordering::Release);
-    ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
+    clear_oral_mouth_target();
     ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
     if let Ok(mut st) = DRIVER.lock() {
         st.actors = [None, None];
@@ -1573,11 +1585,255 @@ unsafe fn rebuild_object_matrices_range(skel: usize, start_bone: i32, end_bone: 
     unremapped_cnt
 }
 
+/// Décompose un os objet en repère parent : `q_local = Q_parent⁻¹ * Q'` et
+/// `t_local = R(Q_parent)ᵀ (T' − T_parent) / S_parent`. L'échelle parent s'applique à la
+/// translation locale, exactement comme dans `rebuild_object_matrices_range`.
+fn local_from_object(parent: (Quat, Vec3, Vec3), q: Quat, t: Vec3) -> (Quat, Vec3) {
+    let (pq, pt, ps) = parent;
+    let lq = pq.conj().mul(q).normalize();
+    let d = pq.conj().rotate_vec(t.sub(pt));
+    let lt = Vec3::new(
+        d.x / ps.x.max(1e-6),
+        d.y / ps.y.max(1e-6),
+        d.z / ps.z.max(1e-6),
+    );
+    (lq, lt)
+}
+
+/// Écrit `q`/`t` d'un slot local 48 o sans toucher `t_w` (+0x1C), l'échelle locale (+0x20)
+/// ni `s_w` (+0x2C) : la pose stock reste la référence pour tout le reste du slot.
+unsafe fn write_local_qt(dst: usize, q: Quat, t: Vec3) {
+    let t_w = unsafe { rd::<f32>(dst + 0x1C) }.unwrap_or(0.0);
+    unsafe {
+        std::ptr::write_unaligned(dst as *mut [f32; 4], [q.x, q.y, q.z, q.w]);
+        std::ptr::write_unaligned((dst + 0x10) as *mut [f32; 4], [t.x, t.y, t.z, t_w]);
+    }
+}
+
+// SKEL_Head : +X vers le palais, +Y vers l'avant. Un pitch positif
+// relève l'axe intérieur (-Y) vers +X, sans déplacer le point d'entrée.
+fn calibrated_channel(raw: Vec3, head: Quat, [up, fwd, pitch]: [f32; 3]) -> (Vec3, Quat) {
+    let entrance = raw.add(head.rotate_vec(Vec3::new(up, fwd, 0.)));
+    let channel = head.mul(Quat::from_axis_angle(
+        Vec3::new(0., 0., 1.), pitch.to_radians() - std::f32::consts::FRAC_PI_2,
+    )).normalize();
+    (entrance, channel)
+}
+
+/// Résout (ou réapplique) la chaîne IK orale et écrit les 6 slots locaux de
+/// `MH_C_PenisBase..Tip`. `true` = pose écrite, `apply_oral_penis_lock` court-circuité.
+unsafe fn apply_chain_ik(skel: usize, st: &DriverState, from_pose_tick: bool) -> bool {
+    use crate::oral_addon::chain_ik;
+
+    // Même interrupteur que le verrou stock : sans érection active, VISF ne pose rien.
+    if !chain_ik::armed() || !ERECT_ENABLED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(actor) = st.actors[0].as_ref() else { return false };
+    if actor.skel != skel || actor.penis_bones.len() != PENIS_CHAIN.len() {
+        return false;
+    }
+    let (Some(pose_buf), Some(total_bones), Some(active_slots)) = (
+        unsafe { rd::<usize>(skel) },
+        unsafe { rd::<i32>(skel + 0x1D4) },
+        unsafe { rd::<i32>(skel + 0x1D8) },
+    ) else {
+        return false;
+    };
+    if !is_valid_ptr(pose_buf) || total_bones <= 0 || active_slots <= 0 {
+        return false;
+    }
+    let n = active_slots as usize;
+    let obj_base = pose_buf + n * 0x30 + 0x30;
+    let remap_base = pose_buf + n * 0x60 + 0x30;
+    let slot_of = |bidx: i32| -> Option<usize> {
+        if bidx < 0 || bidx >= total_bones {
+            return None;
+        }
+        let s = unsafe { rd::<i16>(remap_base + (bidx as usize) * 2) }.unwrap_or(-1);
+        if s >= 0 && (s as i32) < active_slots { Some(s as usize) } else { None }
+    };
+
+    // 6/6 : chaque os de `MH_C_PenisBase..Tip` doit avoir un slot actif.
+    let mut slots = [0usize; PENIS_CHAIN.len()];
+    for (i, pb) in actor.penis_bones.iter().enumerate() {
+        let Some(slot) = slot_of(pb.bone_idx) else { return false };
+        slots[i] = slot;
+    }
+
+    // Base du pénis : objet -> monde (ancre + yaw), même convention que le verrou stock.
+    let base_obj_ptr = obj_base + slots[0] * 0x30;
+    let bq_r = unsafe { rd::<[f32; 4]>(base_obj_ptr) }.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let bt_r = unsafe { rd::<[f32; 3]>(base_obj_ptr + 0x10) }.unwrap_or([0.0; 3]);
+    let base_obj_q = Quat::new(bq_r[0], bq_r[1], bq_r[2], bq_r[3]).normalize();
+    let base_obj_t = Vec3::new(bt_r[0], bt_r[1], bt_r[2]);
+
+    let sblend = smoothstep(st.blend);
+    let interp_off = actor.prev_root_offset.lerp(actor.clip.root_offset, sblend);
+    let interp_yaw = actor.prev_root_yaw + (actor.clip.root_yaw - actor.prev_root_yaw) * sblend;
+    let world_pos0 = st.anchor.add(interp_off.add(actor.nudge_xyz).rotate_z(st.anchor_yaw));
+    let world_yaw0 = st.anchor_yaw + interp_yaw + actor.nudge_yaw;
+    let yaw = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), world_yaw0);
+    let base_w = world_pos0.add(base_obj_t.rotate_z(world_yaw0));
+    let base_q_w = yaw.mul(base_obj_q).normalize();
+
+    // Canal bouche publié par `publish_oral_mouth_target`.
+    let mouth_w = Vec3::new(
+        f32::from_bits(ORAL_MOUTH_TARGET_W[0].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_MOUTH_TARGET_W[1].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_MOUTH_TARGET_W[2].load(Ordering::Relaxed)),
+    );
+    let mouth_q_w = Quat::new(
+        f32::from_bits(ORAL_MOUTH_TARGET_Q[0].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_MOUTH_TARGET_Q[1].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_MOUTH_TARGET_Q[2].load(Ordering::Relaxed)),
+        f32::from_bits(ORAL_MOUTH_TARGET_Q[3].load(Ordering::Relaxed)),
+    )
+    .normalize();
+    let (entrance, channel) = calibrated_channel(mouth_w.sub(base_w), mouth_q_w, chain_ik::mouth_settings());
+    if !entrance.x.is_finite() || !entrance.y.is_finite() || !entrance.z.is_finite() {
+        return false;
+    }
+    // Pré-oriente la base du solveur vers la bouche : le `+X` brut du squelette peut être
+    // très éloigné de l'axe bouche/base, ce qui faisait perdre le contact au retrait.
+    let base_q_w = aim_base_quat(base_q_w, entrance, chain_ik::base_aim_weight());
+
+    // Un seul `step()` par tick de pose ; l'autre tick réapplique le cache tel quel.
+    let solved = if from_pose_tick {
+        // Acteur receveur : c'est sa bouche qui se déforme, pas le porteur du pénis.
+        let receiver = if st.oral_role.female_gives_oral() { 1 } else { 0 };
+        chain_ik::step(chain_ik::Frame {
+            actor: receiver,
+            base: chain_ik::vec3(Vec3::ZERO),
+            rotation: chain_ik::quat(base_q_w),
+            entrance: chain_ik::vec3(entrance),
+            channel_rotation: chain_ik::quat(channel),
+            bones: slots.len() as u8,
+        })
+    } else {
+        chain_ik::cached()
+    };
+    let Some(solved) = solved else { return false };
+
+    // Sorties solveur (repère monde translaté à la base) -> repère objet du squelette.
+    let yaw_inv = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), -world_yaw0);
+    let mut q_obj = [Quat::IDENTITY; PENIS_CHAIN.len()];
+    let mut t_obj = [Vec3::ZERO; PENIS_CHAIN.len()];
+    let mut s_obj = [Vec3::ONE; PENIS_CHAIN.len()];
+    for i in 0..PENIS_CHAIN.len() {
+        let q_w = Quat::new(
+            solved[i].rot[0],
+            solved[i].rot[1],
+            solved[i].rot[2],
+            solved[i].rot[3],
+        )
+        .normalize();
+        let t_w = base_w.add(Vec3::new(
+            solved[i].pos[0],
+            solved[i].pos[1],
+            solved[i].pos[2],
+        ));
+        q_obj[i] = yaw_inv.mul(q_w).normalize();
+        t_obj[i] = t_w.sub(world_pos0).rotate_z(-world_yaw0);
+        let s = unsafe { rd::<[f32; 3]>(obj_base + slots[i] * 0x30 + 0x20) }.unwrap_or([1.0; 3]);
+        s_obj[i] = Vec3::new(s[0], s[1], s[2]);
+    }
+
+    // Parent objet de chaque os : `SKEL_Pelvis` pour la base, puis l'os précédent résolu.
+    let part0_count = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
+    let sd0 = unsafe { rd::<usize>(skel + 0x18) }.unwrap_or(0);
+    let part0_parents = if is_valid_ptr(sd0) { unsafe { rd::<usize>(sd0 + 0x40) }.unwrap_or(0) } else { 0 };
+    let extra_parents = unsafe { rd::<usize>(skel + 0x198) }.unwrap_or(0);
+    let pelvis_idx = unsafe {
+        get_bone_parent(actor.penis_bones[0].bone_idx, part0_count, part0_parents, extra_parents)
+    };
+    let Some(pelvis_slot) = slot_of(pelvis_idx) else { return false };
+    let pp = obj_base + pelvis_slot * 0x30;
+    let pq_r = unsafe { rd::<[f32; 4]>(pp) }.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let pt_r = unsafe { rd::<[f32; 3]>(pp + 0x10) }.unwrap_or([0.0; 3]);
+    let ps_r = unsafe { rd::<[f32; 3]>(pp + 0x20) }.unwrap_or([1.0; 3]);
+    let mut parents = [(Quat::IDENTITY, Vec3::ZERO, Vec3::ONE); PENIS_CHAIN.len()];
+    parents[0] = (
+        Quat::new(pq_r[0], pq_r[1], pq_r[2], pq_r[3]).normalize(),
+        Vec3::new(pt_r[0], pt_r[1], pt_r[2]),
+        Vec3::new(ps_r[0], ps_r[1], ps_r[2]),
+    );
+    for i in 1..PENIS_CHAIN.len() {
+        parents[i] = (q_obj[i - 1], t_obj[i - 1], s_obj[i - 1]);
+    }
+
+    for i in 0..PENIS_CHAIN.len() {
+        let dst = pose_buf + slots[i] * 0x30;
+        // `q_local = Q_parent⁻¹ * Q'`, `t_local = R(Q_parent)ᵀ (T' − T_parent) / S_parent`.
+        // `t_w` (+0x1C), l'échelle locale (+0x20) et `s_w` (+0x2C) restent ceux de VISF.
+        let (lq, lt) = local_from_object(parents[i], q_obj[i], t_obj[i]);
+        unsafe { write_local_qt(dst, lq, lt) };
+    }
+    let lo = actor.penis_bones.iter().map(|b| b.bone_idx).min().unwrap_or(0);
+    let hi = actor.penis_bones.iter().map(|b| b.bone_idx).max().unwrap_or(0);
+    unsafe { rebuild_object_matrices_range(skel, lo, hi + 1) };
+    true
+}
+
+/// `secondary_retract` : légère rétraction locale de `FB_Tongue01..03` (acteur 1).
+unsafe fn apply_chain_ik_tongue(skel: usize, st: &DriverState) {
+    use crate::oral_addon::chain_ik;
+
+    if !chain_ik::valid() {
+        return;
+    }
+    let Some(actor) = st.actors[1].as_ref() else { return };
+    if actor.skel != skel || actor.oral_rig.tongues.is_empty() {
+        return;
+    }
+    let retract = chain_ik::weights().secondary_retract;
+    let (Some(pose_buf), Some(total_bones), Some(active_slots)) = (
+        unsafe { rd::<usize>(skel) },
+        unsafe { rd::<i32>(skel + 0x1D4) },
+        unsafe { rd::<i32>(skel + 0x1D8) },
+    ) else {
+        return;
+    };
+    if !is_valid_ptr(pose_buf) || total_bones <= 0 || active_slots <= 0 {
+        return;
+    }
+    let n = active_slots as usize;
+    let remap_base = pose_buf + n * 0x60 + 0x30;
+    let mut lo = i32::MAX;
+    let mut hi = i32::MIN;
+    for (i, tongue) in actor.oral_rig.tongues.iter().take(3).enumerate() {
+        if tongue.bone_idx < 0 || tongue.bone_idx >= total_bones {
+            continue;
+        }
+        let slot = unsafe { rd::<i16>(remap_base + (tongue.bone_idx as usize) * 2) }.unwrap_or(-1);
+        if slot < 0 || (slot as i32) >= active_slots {
+            continue;
+        }
+        lo = lo.min(tongue.bone_idx);
+        hi = hi.max(tongue.bone_idx);
+        let w = retract[i.min(2)];
+        if w <= 0.001 {
+            continue;
+        }
+        let dst = pose_buf + (slot as usize) * 0x30;
+        let t_r = unsafe { rd::<[f32; 3]>(dst + 0x10) }.unwrap_or([0.0; 3]);
+        let t_w = unsafe { rd::<f32>(dst + 0x1C) }.unwrap_or(0.0);
+        // Recul le long de l'axe local du segment (-X), 3 mm au maximum.
+        let t = Vec3::new(t_r[0] - 0.003 * w, t_r[1], t_r[2]);
+        unsafe {
+            std::ptr::write_unaligned((dst + 0x10) as *mut [f32; 4], [t.x, t.y, t.z, t_w]);
+        }
+    }
+    if lo <= hi {
+        unsafe { rebuild_object_matrices_range(skel, lo, hi + 1) };
+    }
+}
+
 /// Rebuilds `part0` base body bones, runs live breast/butt jiggle physics + oral mouth tracking on
 /// actor 1, then rebuilds `part1+` attached drawable/clothing/facial/genital bones so any clothing
 /// parented under `SEC_*_Breast` or `MH_*_Butt` moves in lockstep with zero clipping, and finally
 /// runs oral penis tracking on actor 0.
-unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
+unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize, from_pose_tick: bool) {
     let part0 = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
     let total = unsafe { rd::<i32>(skel + 0x1D4) }.unwrap_or(0);
     let split = part0.clamp(0, total);
@@ -1587,13 +1843,15 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
             if st.oral_role.female_gives_oral() {
                 unsafe { publish_oral_mouth_target(skel, &st) };
             } else {
-                ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
+                clear_oral_mouth_target();
             }
             if st.oral_role.male_gives_oral() {
                 unsafe { publish_oral_vagina_target(skel, &st) };
             } else {
                 ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
             }
+            // `secondary_retract` : la langue d'actor 1 suit le solveur, jamais `FB_Jaw`.
+            unsafe { apply_chain_ik_tongue(skel, &st) };
             if BREAST_PHYSICS_ENABLED.load(Ordering::Relaxed) || BUTT_PHYSICS_ENABLED.load(Ordering::Relaxed) {
                 unsafe { apply_breast_physics(skel, &mut st) };
                 unsafe { apply_butt_physics(skel, &mut st) };
@@ -1611,11 +1869,26 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
     if unremapped_total > 0 {
         UNREMAPPED_PARENTS[idx].store(unremapped_total, Ordering::Relaxed);
     }
-    if idx == 0 && ORAL_MOUTH_TARGET_VALID.load(Ordering::Acquire) {
-        if let Ok(st) = DRIVER.lock() {
-            if st.oral_role.female_gives_oral() {
-                unsafe { apply_oral_penis_lock(skel, &st) };
+    if idx == 0 {
+        let mut handled = false;
+        if ORAL_MOUTH_TARGET_VALID.load(Ordering::Acquire) {
+            if let Ok(st) = DRIVER.lock() {
+                if st.oral_role.female_gives_oral() {
+                    if crate::oral_addon::active() {
+                        if let Some(a) = st.actors[0].as_ref().filter(|a| a.skel == skel) {
+                            unsafe { crate::oral_addon::chain(skel, a.penis_bones.iter().map(|b| b.bone_idx)) };
+                        }
+                    }
+                    handled = unsafe { apply_chain_ik(skel, &st, from_pose_tick) };
+                    if !handled {
+                        unsafe { apply_oral_penis_lock(skel, &st) };
+                    }
+                }
             }
+        }
+        if !handled {
+            // Hors conditions valides (non oral, `< 6/6`, désarmé) : VISF stock, solveur vidé.
+            crate::oral_addon::chain_ik::reset();
         }
     }
 }
@@ -2384,8 +2657,8 @@ unsafe fn apply_butt_physics(skel: usize, st: &mut DriverState) {
     }
 }
 
-/// Minimum-arc unit quaternion rotating unit vector `from` onto unit vector `to`,
-/// with rotation angle clamped to `max_rad` so stage cross-fades stay smooth.
+/// Minimum-arc unit quaternion rotating `from` onto `to`, with rotation angle clamped
+/// to `max_rad`, including a deterministic perpendicular axis for antiparallel vectors.
 fn quat_from_to_clamped(from: Vec3, to: Vec3, max_rad: f32) -> Quat {
     let u = from.normalize();
     let v = to.normalize();
@@ -2395,23 +2668,51 @@ fn quat_from_to_clamped(from: Vec3, to: Vec3, max_rad: f32) -> Quat {
     }
     let cross = u.cross(v);
     let clen = cross.len_sq().sqrt();
-    if clen < 1e-6 {
-        return Quat::IDENTITY;
+    let (axis, angle) = if clen < 1e-6 {
+        if dot >= 0.0 {
+            return Quat::IDENTITY;
+        }
+        let reference = if u.x.abs() < 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        (u.cross(reference).normalize(), dot.acos())
+    } else {
+        (cross.scale(1.0 / clen), dot.acos())
+    };
+    Quat::from_axis_angle(axis, angle.min(max_rad)).normalize()
+}
+
+/// Pré-oriente la base du solveur (`+X` = axe de la tige) vers `target` par rotation minimale,
+/// interpolée depuis l'orientation squelette brute par `weight` (`0..=1`).
+fn aim_base_quat(base_q: Quat, target: Vec3, weight: f32) -> Quat {
+    let raw = base_q.normalize();
+    let w = weight.clamp(0.0, 1.0);
+    let target_len_sq = target.len_sq();
+    if w <= 0.0 || !target_len_sq.is_finite() || target_len_sq <= 1e-12 {
+        return raw;
     }
-    let axis = cross.scale(1.0 / clen);
-    let angle = dot.acos().min(max_rad);
-    Quat::from_axis_angle(axis, angle).normalize()
+    let dir = target.scale(1.0 / target_len_sq.sqrt());
+    let shaft = raw.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+    let delta = quat_from_to_clamped(shaft, dir, std::f32::consts::PI);
+    let aimed = delta.mul(raw).normalize();
+    raw.slerp(aimed, w).normalize()
+}
+
+/// Invalide la cible bouche (position et orientation) : plus aucun canal n'est publié.
+fn clear_oral_mouth_target() {
+    ORAL_MOUTH_TARGET_Q[0].store(0, Ordering::Relaxed);
+    ORAL_MOUTH_TARGET_Q[1].store(0, Ordering::Relaxed);
+    ORAL_MOUTH_TARGET_Q[2].store(0, Ordering::Relaxed);
+    ORAL_MOUTH_TARGET_Q[3].store(1.0f32.to_bits(), Ordering::Relaxed);
+    ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
 }
 
 /// Computes actor 1's (Mandy's) live world-space open-mouth center (`SKEL_Head` local `(-0.022, +0.088, 0.0)`)
 /// right after `rebuild_object_matrices_exact` and publishes it lock-free so actor 0's penis shaft locks
 /// straight into her mouth on every frame of the bobbing cycle.
 unsafe fn publish_oral_mouth_target(skel: usize, st: &DriverState) {
-    let open = f32::from_bits(ORAL_MOUTH_OPEN_BITS.load(Ordering::Relaxed));
-    if open <= 0.005 {
-        ORAL_MOUTH_TARGET_VALID.store(false, Ordering::Release);
-        return;
-    }
     let Some(actor) = st.actors[1].as_ref() else { return };
     if actor.skel != skel {
         return;
@@ -2451,11 +2752,31 @@ unsafe fn publish_oral_mouth_target(skel: usize, st: &DriverState) {
     let world_pos = st.anchor.add(interp_off.add(actor.nudge_xyz).rotate_z(st.anchor_yaw));
     let world_yaw = st.anchor_yaw + interp_yaw + actor.nudge_yaw;
     let mouth_w = world_pos.add(mouth_obj.rotate_z(world_yaw));
-    if mouth_w.x.is_finite() && mouth_w.y.is_finite() && mouth_w.z.is_finite() {
+    // Orientation monde du canal bouche : `+X` du canal pointera vers `-Y` de la tête.
+    let mouth_q_w = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), world_yaw).mul(hq).normalize();
+    if mouth_w.x.is_finite()
+        && mouth_w.y.is_finite()
+        && mouth_w.z.is_finite()
+        && mouth_q_w.x.is_finite()
+        && mouth_q_w.y.is_finite()
+        && mouth_q_w.z.is_finite()
+        && mouth_q_w.w.is_finite()
+    {
+        if crate::oral_addon::active() {
+            unsafe { crate::oral_addon::mouth(skel, actor.oral_rig.fb_jaw.map(|j| j.bone_idx), hq, ht, mouth_obj, mouth_w) };
+        }
         ORAL_MOUTH_TARGET_W[0].store(mouth_w.x.to_bits(), Ordering::Relaxed);
         ORAL_MOUTH_TARGET_W[1].store(mouth_w.y.to_bits(), Ordering::Relaxed);
         ORAL_MOUTH_TARGET_W[2].store(mouth_w.z.to_bits(), Ordering::Relaxed);
+        ORAL_MOUTH_TARGET_Q[0].store(mouth_q_w.x.to_bits(), Ordering::Relaxed);
+        ORAL_MOUTH_TARGET_Q[1].store(mouth_q_w.y.to_bits(), Ordering::Relaxed);
+        ORAL_MOUTH_TARGET_Q[2].store(mouth_q_w.z.to_bits(), Ordering::Relaxed);
+        ORAL_MOUTH_TARGET_Q[3].store(mouth_q_w.w.to_bits(), Ordering::Relaxed);
         ORAL_MOUTH_TARGET_VALID.store(true, Ordering::Release);
+    } else {
+        // Cible non finie : seule cette invalidation explicite vide aussi le solveur.
+        clear_oral_mouth_target();
+        crate::oral_addon::chain_ik::reset();
     }
 }
 
@@ -2467,9 +2788,6 @@ unsafe fn apply_oral_penis_lock(skel: usize, st: &DriverState) {
         return;
     }
     let open = f32::from_bits(ORAL_MOUTH_OPEN_BITS.load(Ordering::Relaxed));
-    if open <= 0.005 {
-        return;
-    }
     let Some(actor) = st.actors[0].as_ref() else { return };
     if actor.skel != skel || actor.penis_bones.len() < 2 {
         return;
@@ -2795,10 +3113,11 @@ pub extern "system" fn hook_pose_update(skel: usize, frame_data: usize, map: usi
         if skel == a0 || skel == a1 {
             let idx = usize::from(skel == a1);
             POSE_HITS[idx].fetch_add(1, Ordering::Relaxed);
+            crate::oral_addon::pose(idx);
             if let Ok(st) = DRIVER.lock() {
                 unsafe { apply_pose_to_skeleton(skel, &st, idx, true) };
             }
-            unsafe { rebuild_skeleton_with_physics(skel, idx) };
+            unsafe { rebuild_skeleton_with_physics(skel, idx, true) };
         }
     }
 }
@@ -2814,7 +3133,7 @@ pub extern "C" fn hook_skel_update(skel: usize) {
             if let Ok(st) = DRIVER.lock() {
                 unsafe { apply_pose_to_skeleton(skel, &st, idx, false) };
             }
-            unsafe { rebuild_skeleton_with_physics(skel, idx) };
+            unsafe { rebuild_skeleton_with_physics(skel, idx, false) };
             return;
         }
     }
@@ -3320,6 +3639,434 @@ mod tests {
         let aimed = dq.rotate_vec(from);
         let err = aimed.sub(to).len_sq().sqrt();
         assert!(err < 1e-4, "aim err={err}");
+
+        // Antiparallèle : axe perpendiculaire déterministe, rotation complète à PI.
+        let back = quat_from_to_clamped(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0), std::f32::consts::PI);
+        let err_back = back.rotate_vec(Vec3::new(0.0, 1.0, 0.0)).sub(Vec3::new(0.0, -1.0, 0.0)).len_sq().sqrt();
+        assert!(err_back < 1e-4, "antiparallel aim err={err_back}");
+    }
+
+    #[test]
+    fn aim_base_quat_preorients_shaft_with_weight() {
+        let raw = Quat::IDENTITY;
+        let target = Vec3::new(0.0978, 0.9771, 0.1890).normalize();
+        let aimed = aim_base_quat(raw, target, 1.0);
+        let err = aimed.rotate_vec(Vec3::new(1.0, 0.0, 0.0)).sub(target).len_sq().sqrt();
+        assert!(err < 1e-4, "aimed shaft err={err}");
+        // Poids nul : orientation squelette brute inchangée.
+        let unchanged = aim_base_quat(raw, target, 0.0);
+        assert!(unchanged.rotate_vec(Vec3::new(1.0, 0.0, 0.0)).sub(Vec3::new(1.0, 0.0, 0.0)).len_sq().sqrt() < 1e-6);
+        // Cible dégénérée : aucune rotation.
+        let tiny = aim_base_quat(raw, Vec3::ZERO, 1.0);
+        assert!(tiny.rotate_vec(Vec3::new(1.0, 0.0, 0.0)).sub(Vec3::new(1.0, 0.0, 0.0)).len_sq().sqrt() < 1e-6);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ReplayProbe {
+        mouth: Vec<ReplayMouth>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ReplayMouth {
+        time_s: f64,
+        value: ReplayMouthValue,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ReplayMouthValue {
+        target_head: [f32; 3],
+        jaw_head: [f32; 3],
+        target_world: [f32; 3],
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ReplayConfig {
+        chain_ik: ReplayChainIk,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ReplayChainIk {
+        mouth_offset_up_m: f32,
+        mouth_offset_fwd_m: f32,
+        mouth_pitch_deg: f32,
+        channel_radius_m: f32,
+        base_aim_weight: f32,
+        solver: toml::Value,
+        face: crate::oral_addon::chain_ik::FaceRanges,
+    }
+
+    struct ReplayStatics {
+        head: i32,
+        open_bits: u32,
+        valid: bool,
+    }
+
+    impl ReplayStatics {
+        fn arm() -> Self {
+            let saved = Self {
+                head: ACTOR_HEAD_IDX[1].swap(0, Ordering::AcqRel),
+                open_bits: ORAL_MOUTH_OPEN_BITS.swap(0.5f32.to_bits(), Ordering::AcqRel),
+                valid: ORAL_MOUTH_TARGET_VALID.swap(false, Ordering::AcqRel),
+            };
+            clear_oral_mouth_target();
+            saved
+        }
+    }
+
+    impl Drop for ReplayStatics {
+        fn drop(&mut self) {
+            ACTOR_HEAD_IDX[1].store(self.head, Ordering::Release);
+            ORAL_MOUTH_OPEN_BITS.store(self.open_bits, Ordering::Release);
+            clear_oral_mouth_target();
+            ORAL_MOUTH_TARGET_VALID.store(self.valid, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn local_channel_tracks_rotated_head_and_positive_pitch() {
+        let head = Quat::from_axis_angle(Vec3::new(0.,1.,0.), 1.2);
+        let raw = Vec3::new(0.1, 0.2, 0.3);
+        let (entry, channel) = calibrated_channel(raw, head, [0.012, 0.005, 10.]);
+        let up = head.rotate_vec(Vec3::new(1.,0.,0.));
+        let forward = head.rotate_vec(Vec3::new(0.,1.,0.));
+        assert!((entry.sub(raw).dot(up) - 0.012).abs() < 1e-6);
+        assert!((entry.sub(raw).dot(forward) - 0.005).abs() < 1e-6);
+        let axis = channel.rotate_vec(Vec3::new(1.,0.,0.));
+        assert!(axis.dot(up) > 0.17 && axis.dot(forward) < -0.98);
+    }
+
+    #[test]
+    fn oral_probe_replay_keeps_target_and_tip_contained_through_withdrawal() {
+        // Optional local capture fixture: game captures are not shipped with the source tree.
+        // Set VISF_ORAL_PROBE_JSON to an `oral_probe.json` recorded with the telemetry capture
+        // profile (enabled = true, probe_only = true) to replay the validated withdrawal cycle.
+        let Some(probe_path) = std::env::var_os("VISF_ORAL_PROBE_JSON").map(std::path::PathBuf::from)
+        else {
+            eprintln!("oral_probe replay skipped: VISF_ORAL_PROBE_JSON is not set");
+            return;
+        };
+        let raw = std::fs::read_to_string(&probe_path)
+            .unwrap_or_else(|e| panic!("lecture {}: {e}", probe_path.display()));
+        let probe: ReplayProbe = serde_json::from_str(&raw).expect("sonde JSON valide");
+
+        let mut config: ReplayConfig =
+            toml::from_str(include_str!("../../../config.toml")).expect("config.toml valide");
+        assert_eq!(config.chain_ik.solver["curvature_smooth"].as_float(), Some(0.35));
+        check_oral_replay(&probe, &config, 0.75, 0.022);
+        config.chain_ik.solver["curvature_smooth"] = 0.50.into();
+        check_oral_replay(&probe, &config, 0.55, 0.004);
+    }
+
+    fn check_oral_replay(probe: &ReplayProbe, config: &ReplayConfig, share_limit: f32, radial_limit: f32) {
+        use crate::oral_addon::chain_ik;
+        assert_eq!(config.chain_ik.base_aim_weight, 1.0);
+        let mut solver = chain_ik_solver::Solver::default();
+        solver
+            .configure(&toml::to_string(&config.chain_ik.solver).unwrap())
+            .unwrap();
+
+        // Les 21 premières lignes sont la transition de démarrage/fondu ; le cycle oral stable
+        // (insertion + retrait) commence ensuite.
+        let start = 21usize;
+        assert!(probe.mouth.len() > start + 32, "sonde trop courte");
+        let stable = &probe.mouth[start..];
+        assert_eq!(stable.len(), 245);
+        // Repères dentaires SKEL_Head : incisives hautes -4.3 mm, basses -44 mm.
+        for sample in &probe.mouth {
+            let [x,y,z] = sample.value.target_head;
+            let [jx,jy,_] = sample.value.jaw_head;
+            assert!(jx > x && y > jy && (x + 0.022).abs() < 1e-5 && (y - 0.088).abs() < 1e-5);
+            let up = config.chain_ik.mouth_offset_up_m;
+            let (shift, q) = calibrated_channel(Vec3::new(x,y,z), Quat::IDENTITY, [up,0.,0.]);
+            assert!(shift.x > x && shift.x < -0.0043 && shift.x > -0.044);
+            assert!((shift.x - x - up).abs() < 1e-6 && shift.y == y && shift.z == z);
+            assert!(q.rotate_vec(Vec3::new(1.,0.,0.)).y < -0.999);
+        }
+
+        let n = stable.len() as f64;
+        let mut mean = [0.0f64; 3];
+        for row in stable {
+            for k in 0..3 {
+                mean[k] += row.value.target_world[k] as f64 / n;
+            }
+        }
+        let mut cov = [[0.0f64; 3]; 3];
+        for row in stable {
+            let d = std::array::from_fn::<f64, 3, _>(|k| row.value.target_world[k] as f64 - mean[k]);
+            for i in 0..3 {
+                for j in 0..3 {
+                    cov[i][j] += d[i] * d[j] / n;
+                }
+            }
+        }
+        let mut axis64 = [1.0f64, 0.3, 0.1];
+        for _ in 0..128 {
+            let next = std::array::from_fn::<f64, 3, _>(|i| (0..3).map(|j| cov[i][j] * axis64[j]).sum());
+            let len = next.iter().map(|v| v * v).sum::<f64>().sqrt();
+            axis64 = next.map(|v| v / len);
+        }
+        if axis64[1] < 0.0 {
+            axis64 = axis64.map(|v| -v);
+        }
+        let axis = Vec3::new(axis64[0] as f32, axis64[1] as f32, axis64[2] as f32).normalize();
+        // Base déterministe synthétique : ~10.5 cm derrière la bouche moyenne stable.
+        let d0 = 0.105f32;
+        let base_w = Vec3::new(
+            mean[0] as f32 - axis.x * d0,
+            mean[1] as f32 - axis.y * d0,
+            mean[2] as f32 - axis.z * d0,
+        );
+
+        // Squelette factice acteur 1 : 1 os (tête) au slot objet 0.
+        let mut skel = vec![0u8; 0x200];
+        let mut buf = vec![0u8; 0x100];
+        skel[..8].copy_from_slice(&(buf.as_ptr() as usize).to_ne_bytes());
+        skel[0x1d4..0x1d8].copy_from_slice(&1i32.to_ne_bytes());
+        skel[0x1d8..0x1dc].copy_from_slice(&1i32.to_ne_bytes());
+        // `buf + 1*0x60 + 0x30` = table de remap ; os 0 -> slot 0.
+        buf[0x90..0x92].copy_from_slice(&0i16.to_ne_bytes());
+        let skel_ptr = skel.as_ptr() as usize;
+
+        let actor = ActorPoseSlot {
+            ped: 0,
+            skel: skel_ptr,
+            clip: ActorClip {
+                root_offset: Vec3::ZERO,
+                root_yaw: 0.0,
+                rig_kind: 0,
+                tracks: Vec::new(),
+            },
+            resolved: Vec::new(),
+            prev_clip: None,
+            prev_resolved: Vec::new(),
+            prev_root_offset: Vec3::ZERO,
+            prev_root_yaw: 0.0,
+            penis_bones: Vec::new(),
+            breast_rig: [None, None],
+            butt_rig: ButtRig::empty(),
+            limb_helpers: LimbHelperRig {
+                wrists: [None, None],
+                feet: [None, None],
+                reset_helpers: Vec::new(),
+            },
+            oral_rig: OralMouthRig::empty(),
+            nudge_xyz: Vec3::ZERO,
+            nudge_yaw: 0.0,
+        };
+        let driver = DriverState {
+            base_anchor: Vec3::ZERO,
+            base_anchor_yaw: 0.0,
+            scene_offset: Vec3::ZERO,
+            scene_yaw_offset: 0.0,
+            anchor: Vec3::ZERO,
+            anchor_yaw: 0.0,
+            prev_stage_lift_z: 0.0,
+            stage_lift_z: 0.0,
+            fps: 30.0,
+            frame_count: 1,
+            looping: true,
+            time_secs: 0.0,
+            prev_time_secs: 0.0,
+            blend: 1.0,
+            blend_duration: 0.35,
+            stage_penis_bend_deg: 0.0,
+            penis_bend_deg: 0.0,
+            prev_oral_mouth_open: 1.0,
+            oral_mouth_open: 1.0,
+            oral_role: OralRole::FemaleToMale,
+            last_dt_secs: 1.0 / 30.0,
+            sim_frame: 0,
+            breast_phys: BreastPhysicsState::new(),
+            butt_phys: ButtPhysicsState::new(),
+            actors: [None, Some(actor)],
+        };
+
+        let head_local = Vec3::new(-0.022, 0.088, 0.0);
+        let hq = quat_from_to_clamped(
+            Vec3::new(0.0, -1.0, 0.0),
+            axis,
+            std::f32::consts::PI,
+        );
+        let _restore = ReplayStatics::arm();
+
+        let mut min_tip = f32::INFINITY;
+        let mut max_tip = f32::NEG_INFINITY;
+        let mut min_jaw = f32::INFINITY;
+        let mut max_jaw = f32::NEG_INFINITY;
+        let mut min_open = f32::INFINITY;
+        let mut max_open = f32::NEG_INFINITY;
+        let mut min_depth = f32::INFINITY;
+        let mut max_depth = f32::NEG_INFINITY;
+        let mut peak = 0f32;
+        let mut lip_error = 0f32;
+        let mut share = 0f32;
+        let mut min_engagement = 1f32;
+        let mut withdrawal_frames = 0usize;
+        let mut prev_ticks = 0u64;
+        let mut prev_target = Vec3::new(
+            probe.mouth[start - 1].value.target_world[0],
+            probe.mouth[start - 1].value.target_world[1],
+            probe.mouth[start - 1].value.target_world[2],
+        );
+
+        for (offset, row) in stable.iter().enumerate() {
+            let frame_idx = start + offset;
+            let target_world = Vec3::new(
+                row.value.target_world[0],
+                row.value.target_world[1],
+                row.value.target_world[2],
+            );
+            let moving_out = target_world.sub(prev_target).dot(axis) > 0.0;
+            // Retrait : force la porte d'ouverture stock à zéro ; l'ancien code effaçait la cible
+            // et réinitialisait le solveur ici. Le nouveau doit rester valide et continu.
+            let open: f32 = if moving_out { 0.0 } else { 1.0 };
+            if moving_out {
+                withdrawal_frames += 1;
+            }
+            ORAL_MOUTH_OPEN_BITS.store(open.to_bits(), Ordering::Release);
+            prev_target = target_world;
+
+            let ht = target_world.sub(hq.rotate_vec(head_local));
+            for (k, v) in [hq.x, hq.y, hq.z, hq.w].into_iter().enumerate() {
+                buf[0x60 + k * 4..0x60 + k * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+            for (k, v) in [ht.x, ht.y, ht.z].into_iter().enumerate() {
+                buf[0x70 + k * 4..0x70 + k * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+            unsafe { publish_oral_mouth_target(skel_ptr, &driver) };
+            assert!(
+                ORAL_MOUTH_TARGET_VALID.load(Ordering::Acquire),
+                "frame {frame_idx}: cible bouche invalidée pendant le cycle (open={open})"
+            );
+
+            let mouth_w = Vec3::new(
+                f32::from_bits(ORAL_MOUTH_TARGET_W[0].load(Ordering::Relaxed)),
+                f32::from_bits(ORAL_MOUTH_TARGET_W[1].load(Ordering::Relaxed)),
+                f32::from_bits(ORAL_MOUTH_TARGET_W[2].load(Ordering::Relaxed)),
+            );
+            let mouth_q_w = Quat::new(
+                f32::from_bits(ORAL_MOUTH_TARGET_Q[0].load(Ordering::Relaxed)),
+                f32::from_bits(ORAL_MOUTH_TARGET_Q[1].load(Ordering::Relaxed)),
+                f32::from_bits(ORAL_MOUTH_TARGET_Q[2].load(Ordering::Relaxed)),
+                f32::from_bits(ORAL_MOUTH_TARGET_Q[3].load(Ordering::Relaxed)),
+            )
+            .normalize();
+            assert!(
+                mouth_w.dist(target_world) < 2e-4,
+                "frame {frame_idx}: mouth_w publié {:?} != sonde {:?}",
+                mouth_w,
+                target_world
+            );
+            let (entrance, channel) = calibrated_channel(mouth_w.sub(base_w), mouth_q_w, [
+                config.chain_ik.mouth_offset_up_m, config.chain_ik.mouth_offset_fwd_m,
+                config.chain_ik.mouth_pitch_deg,
+            ]);
+            let aimed = aim_base_quat(
+                Quat::IDENTITY,
+                entrance,
+                config.chain_ik.base_aim_weight,
+            );
+            let dt = if offset == 0 {
+                1.0 / 30.0
+            } else {
+                (row.time_s - stable[offset - 1].time_s).max(1e-3) as f32
+            };
+            solver.step(
+                dt,
+                chain_ik_solver::Input {
+                    base: chain_ik::vec3(Vec3::ZERO),
+                    rotation: chain_ik::quat(aimed),
+                    linear_accel: chain_ik::vec3(Vec3::ZERO),
+                    angular_accel: chain_ik::vec3(Vec3::ZERO),
+                    entrance: chain_ik::vec3(entrance),
+                    channel_rotation: chain_ik::quat(channel),
+                    channel_radius_m: config.chain_ik.channel_radius_m,
+                    valid: [true; 6],
+                },
+            );
+            let ticks = solver.ticks();
+            assert!(
+                ticks > prev_ticks,
+                "frame {frame_idx}: solveur réinitialisé (ticks {ticks} <= {prev_ticks})"
+            );
+            prev_ticks = ticks;
+            let solved = solver.transforms().copied().expect("pose résolue");
+            let tip = Vec3::new(solved[5].pos[0], solved[5].pos[1], solved[5].pos[2]);
+            let tip_mouth_m = tip.dist(entrance);
+            let pts = solved.map(|t| chain_ik_solver::Vec3::from_array(t.pos));
+            let axis_in = chain_ik::quat(channel) * chain_ik_solver::Vec3::X;
+            let mut crossed = false;
+            for pair in pts.windows(2) {
+                let v = pair[0] - chain_ik::vec3(entrance);
+                let seg = pair[1] - pair[0];
+                let t = -v.dot(axis_in) / seg.dot(axis_in);
+                if (0.0..=1.0).contains(&t) {
+                    crossed = true;
+                    let radial = (v + t * seg).length();
+                    assert!(radial <= config.chain_ik.channel_radius_m, "frame {frame_idx}: {radial}");
+                    lip_error = lip_error.max(radial);
+                }
+            }
+            assert!(crossed, "frame {frame_idx}: aucune traversée du plan");
+            let angles: [f32; 4] = std::array::from_fn(|i| {
+                (pts[i+1]-pts[i]).angle_between(pts[i+2]-pts[i+1]).to_degrees()
+            });
+            let largest = angles.into_iter().fold(0f32, f32::max);
+            let total = angles.iter().sum::<f32>();
+            peak = peak.max(largest);
+            if total > 2.0 {
+                share = share.max(largest / total);
+            }
+            assert_eq!(solver.metrics().engagement, 1.0, "frame {frame_idx}");
+            min_engagement = min_engagement.min(solver.metrics().engagement);
+            assert!(tip_mouth_m.is_finite(), "frame {frame_idx}: tip_mouth non fini");
+            let outputs = *solver.cached_outputs();
+            let jaw_y = config.chain_ik.face.jaw_y(outputs.primary_open).clamp(-1.4, 0.0);
+            let depth = solver.metrics().depth_m;
+            min_tip = min_tip.min(tip_mouth_m);
+            max_tip = max_tip.max(tip_mouth_m);
+            min_jaw = min_jaw.min(jaw_y);
+            max_jaw = max_jaw.max(jaw_y);
+            min_open = min_open.min(outputs.primary_open);
+            max_open = max_open.max(outputs.primary_open);
+            min_depth = min_depth.min(depth);
+            max_depth = max_depth.max(depth);
+        }
+
+        eprintln!(
+            "ORAL_REPLAY frames={} withdrawal_frames={} tip_mouth_m={:.4}..{:.4} jaw_y={:.3}..{:.3} primary_open={:.3}..{:.3} depth_m={:.4}..{:.4} ticks={}",
+            stable.len(),
+            withdrawal_frames,
+            min_tip,
+            max_tip,
+            min_jaw,
+            max_jaw,
+            min_open,
+            max_open,
+            min_depth,
+            max_depth,
+            prev_ticks,
+        );
+
+        eprintln!("BEND lip_error={lip_error} peak={peak} share={share} min_engagement={min_engagement}");
+        let limit = config.chain_ik.solver["max_joint_bend_deg"].as_float().unwrap() as f32;
+        assert!(peak > 1.0 && peak <= (limit + 0.01).min(18.5));
+        assert!(share < share_limit, "share {share} >= {share_limit}");
+        assert!(lip_error <= radial_limit, "écart au plan des lèvres {lip_error}");
+        assert!(min_engagement == 1.0 && min_open >= 0.35);
+        assert!(withdrawal_frames > 20, "le cycle doit inclure des frames de retrait");
+        assert!(
+            min_tip > 0.02 && max_tip < 0.13,
+            "tip_mouth_m hors enveloppe : {min_tip:.4}..{max_tip:.4}"
+        );
+        assert!(
+            max_jaw <= config.chain_ik.face.jaw_y_closed + 1e-4 && min_jaw >= config.chain_ik.face.jaw_y_open - 1e-4,
+            "jaw_y hors plage configurée : {min_jaw:.3}..{max_jaw:.3}"
+        );
+        assert!(
+            min_jaw < -0.80,
+            "ouverture de mâchoire insuffisante : min jaw_y={min_jaw:.3}"
+        );
     }
 
     #[test]
@@ -3381,5 +4128,61 @@ mod tests {
         assert!((cowgirl - 0.148).abs() < 0.002, "cowgirl lift={cowgirl}");
         let prone = compute_stage_floor_lift_z(&[make_clip(0.029, -0.743), make_clip(-0.013, -0.903)]);
         assert!((prone - 0.156).abs() < 0.002, "prone lift={prone}");
+    }
+
+    #[test]
+    fn object_transform_round_trips_into_rage_local_slot() {
+        // Parent objet : rotation, translation et échelle non uniformes (base du pénis).
+        let pq = Quat::from_axis_angle(Vec3::new(0.2, -0.5, 0.84).normalize(), 0.7);
+        let pt = Vec3::new(1.5, -2.25, 0.75);
+        let ps = Vec3::new(1.45, 1.15, 1.15);
+        // Slot local d'origine à retrouver après l'aller-retour.
+        let lq = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.9);
+        let lt = Vec3::new(0.21, 0.0, -0.05);
+        // Composition RAGE (même loi que `rebuild_object_matrices_range`) :
+        // `q_obj = q_parent * q_local`, `t_obj = t_parent + R(q_parent) * (s_parent ⊙ t_local)`.
+        let oq = pq.mul(lq).normalize();
+        let ot = pt.add(pq.rotate_vec(Vec3::new(
+            ps.x * lt.x,
+            ps.y * lt.y,
+            ps.z * lt.z,
+        )));
+        let (rq, rt) = local_from_object((pq, pt, ps), oq, ot);
+        assert!(
+            (rq.x - lq.x).abs() < 1e-5
+                && (rq.y - lq.y).abs() < 1e-5
+                && (rq.z - lq.z).abs() < 1e-5
+                && (rq.w - lq.w).abs() < 1e-5,
+            "q_local={rq:?} != {lq:?}"
+        );
+        assert!(
+            (rt.x - lt.x).abs() < 1e-5
+                && (rt.y - lt.y).abs() < 1e-5
+                && (rt.z - lt.z).abs() < 1e-5,
+            "t_local={rt:?} != {lt:?}"
+        );
+
+        // Écriture dans un slot local 48 o : seuls q/t bougent, `t_w`, l'échelle et `s_w` restent.
+        let mut slot = [0u8; 0x30];
+        let put = |slot: &mut [u8; 0x30], off: usize, vals: [f32; 4]| {
+            for (i, v) in vals.iter().enumerate() {
+                slot[off + i * 4..off + i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+        };
+        put(&mut slot, 0x00, [0.0, 0.0, 0.0, 1.0]);
+        put(&mut slot, 0x10, [9.0, 9.0, 9.0, 0.37]);
+        put(&mut slot, 0x20, [1.02, 0.98, 1.04, -1.0]);
+        unsafe { write_local_qt(slot.as_mut_ptr() as usize, rq, rt) };
+        let read = |slot: &[u8; 0x30], off: usize| -> [f32; 4] {
+            std::array::from_fn(|i| {
+                f32::from_ne_bytes(slot[off + i * 4..off + i * 4 + 4].try_into().unwrap())
+            })
+        };
+        let q = read(&slot, 0x00);
+        let t = read(&slot, 0x10);
+        assert!((q[0] - rq.x).abs() < 1e-6 && (q[3] - rq.w).abs() < 1e-6);
+        assert!((t[0] - rt.x).abs() < 1e-6 && (t[2] - rt.z).abs() < 1e-6);
+        assert_eq!(t[3], 0.37, "t_w (+0x1C) doit être préservé");
+        assert_eq!(read(&slot, 0x20), [1.02, 0.98, 1.04, -1.0], "échelle locale et s_w intacts");
     }
 }
