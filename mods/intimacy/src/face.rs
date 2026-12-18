@@ -626,7 +626,14 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
     // `step()` ici. Seul l'acteur receveur est déformé, et seulement quand les 6 os ont été
     // résolus pour la frame courante ; sinon la pose expressive VISF reste intacte.
     if chain_ik::valid() && chain_ik::actor() == Some(actor_idx) {
-        apply_chain_ik_pose(&mut pose, &chain_ik::weights(), chain_ik::face());
+        let ranges = chain_ik::face();
+        apply_chain_ik_pose(&mut pose, &chain_ik::weights(), ranges);
+        if let Some(layer) = crate::oral_addon::oral_expression::current(actor_idx) {
+            layer.face(
+                &mut pose.jaw_y, ranges.jaw_y_open, &mut pose.eye_lid,
+                &mut pose.eye_squint, &mut pose.brow_furrow,
+            );
+        }
     }
 
     let mut ctrl_hits = 0usize;

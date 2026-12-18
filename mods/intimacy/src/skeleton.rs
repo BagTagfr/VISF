@@ -179,21 +179,9 @@ fn clear_groom_tables() {
 }
 
 /// Verified hand/wrist/finger/foot/toe/limb helper bones (`packs.rpf @ 0x45417010` fr1 & mr1)
-/// reset cleanly to bind defaults every frame so public NPCs who were walking, holding items,
-/// or wearing high heels never retain stale vanilla expression deformations on bare hands/feet.
-const HELPER_RESET_BONES: &[&str] = &[
-    // Feet, heels & toes (clears high-heel/footwear/locomotion expressions on stripped public NPCs)
-    "EO_L_Foot", "EO_R_Foot", "EO_L_Toe", "EO_R_Toe",
-    "BM_L_Foot", "BM_R_Foot", "BM_L_Metatarsals", "BM_R_Metatarsals",
-    "BM_L_Sole", "BM_R_Sole", "BM_L_ToeCrease", "BM_R_ToeCrease",
-    "MH_L_HeelFoot", "MH_R_HeelFoot",
-    "SKEL_L_Toe10", "SKEL_L_Toe20", "SKEL_R_Toe10", "SKEL_R_Toe20",
-    "MH_L_Toe", "MH_R_Toe",
-    // Wrist volume & finger crease/bulge helpers (clears phone/bag/idle hand expressions)
-    "MH_L_WristVolumeTop", "MH_L_WristVolumeSide", "MH_L_WristVolumeLow",
-    "MH_L_WristVolumeIn", "MH_L_WristVolumeOut",
-    "MH_R_WristVolumeTop", "MH_R_WristVolumeSide", "MH_R_WristVolumeLow",
-    "MH_R_WristVolumeIn", "MH_R_WristVolumeOut",
+/// follow verified digit links. Only unlinked, untracked helpers reset to bind.
+const DIGIT_HELPERS: &[&str] = &[
+    "BM_L_ToeCrease", "BM_R_ToeCrease", "MH_L_Toe", "MH_R_Toe",
     "MH_L_Finger00", "MH_L_Finger01", "MH_L_Finger01Top", "MH_L_Finger01Bulge",
     "MH_L_Finger10Bulge", "MH_L_Finger10Stretch", "MH_L_Finger10Top", "MH_L_Finger11",
     "MH_L_Finger20Bulge", "MH_L_Finger20Top", "MH_L_Finger21",
@@ -204,6 +192,19 @@ const HELPER_RESET_BONES: &[&str] = &[
     "MH_R_Finger20Bulge", "MH_R_Finger20Top", "MH_R_Finger21",
     "MH_R_Finger30Bulge", "MH_R_Finger30Top", "MH_R_Finger31",
     "MH_R_Finger40Bulge", "MH_R_Finger40Top", "MH_R_Finger41", "MH_R_HandSide",
+];
+
+const HELPER_RESET_BONES: &[&str] = &[
+    // Feet, heels & toes (clears high-heel/footwear/locomotion expressions on stripped public NPCs)
+    "EO_L_Foot", "EO_R_Foot", "EO_L_Toe", "EO_R_Toe",
+    "BM_L_Foot", "BM_R_Foot", "BM_L_Metatarsals", "BM_R_Metatarsals",
+    "BM_L_Sole", "BM_R_Sole",
+    "MH_L_HeelFoot", "MH_R_HeelFoot",
+    // Wrist volume helpers (clears phone/bag/idle hand expressions)
+    "MH_L_WristVolumeTop", "MH_L_WristVolumeSide", "MH_L_WristVolumeLow",
+    "MH_L_WristVolumeIn", "MH_L_WristVolumeOut",
+    "MH_R_WristVolumeTop", "MH_R_WristVolumeSide", "MH_R_WristVolumeLow",
+    "MH_R_WristVolumeIn", "MH_R_WristVolumeOut",
     // Limb roll, forearm, calf, elbow & knee helpers
     "BM_L_Forearm", "BM_R_Forearm", "BM_L_Calf", "BM_R_Calf",
     "MH_L_ElbowLower", "MH_R_ElbowLower", "MH_L_ElbowUpper", "MH_R_ElbowUpper",
@@ -461,6 +462,7 @@ struct ResolvedPenisBone {
 
 #[derive(Clone, Copy)]
 struct ResolvedBone {
+    reference: Option<(Quat, Vec3)>,
     bone_hash: u32,
     track_idx: usize,
     bone_idx: i32,
@@ -537,13 +539,3000 @@ impl OralMouthRig {
     }
 }
 
+const SCAPULA_PROTRACTION_FRACTION: f32 = 0.82;
+const SHOULDER_HELPER_PROTRACTION_FRACTION: f32 = 0.68;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScapulaMode {
+    InheritClavicle,
+    DriveSpine6,
+    BindOther,
+    Missing,
+}
+
+impl ScapulaMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::InheritClavicle => "inherit",
+            Self::DriveSpine6 => "spine6",
+            Self::BindOther => "bind",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+struct ScapulaRig {
+    def: BreastBoneDef,
+    bridge: Option<BreastBoneDef>,
+    parent_name: String,
+    mode: ScapulaMode,
+    q_parent_rel_spine6: Quat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShoulderHelperMode {
+    BindInherited,
+    DriveSpine6,
+    BindSpineDescendant,
+    BindOther,
+}
+
+impl ShoulderHelperMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::BindInherited => "inherit",
+            Self::DriveSpine6 => "spine6",
+            Self::BindSpineDescendant => "descendant",
+            Self::BindOther => "bind",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShoulderHelperRig {
+    def: BreastBoneDef,
+    mode: ShoulderHelperMode,
+    q_parent_rel_spine6: Quat,
+}
+
+struct ShoulderChainRig {
+    helpers: Vec<ShoulderHelperRig>,
+    summary: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ReferenceBone {
+    hash: u32,
+    local_rot: [f32; 4],
+    local_pos: [f32; 3],
+}
+
+impl ReferenceBone {
+    fn q(&self) -> Quat {
+        let [x, y, z, w] = self.local_rot;
+        Quat::new(x, y, z, w).normalize()
+    }
+    fn t(&self) -> Vec3 {
+        let [x, y, z] = self.local_pos;
+        Vec3::new(x, y, z)
+    }
+}
+
+type BindMap = std::collections::HashMap<u32, ReferenceBone>;
+
+fn reference_bind(kind: u16) -> Option<&'static BindMap> {
+    use std::sync::OnceLock;
+    static BINDS: [OnceLock<BindMap>; 2] = [const { OnceLock::new() }; 2];
+    let json = [
+        include_str!("../../../tools/intimacy/rigs/gta6_mr1_bind.json"),
+        include_str!("../../../tools/intimacy/rigs/gta6_fr1_bind.json"),
+    ]
+    .get(kind as usize)
+    .copied()?;
+    Some(BINDS.get(kind as usize)?.get_or_init(|| {
+        serde_json::from_str::<std::collections::HashMap<String, ReferenceBone>>(json)
+            .unwrap_or_default()
+            .into_values()
+            .map(|b| (b.hash, b))
+            .collect()
+    }))
+}
+
+type Cursor = (usize, usize, f32);
+
+// For a closed clip with a repeated endpoint, use a single knot at the
+// seam. Only shorten the grid when both actors agree, keeping wall time.
+fn loop_grid(clips: &[ActorClip], count: u32, fps: f32, looping: bool) -> (u32, f32) {
+    let repeated = looping
+        && count >= 4
+        && !clips.is_empty()
+        && clips.iter().take(2).all(|actor| {
+            !actor.tracks.is_empty()
+                && actor.tracks.iter().all(|tr| {
+                    let rot = tr.rot.as_ref().is_none_or(|v| {
+                        v.len() == count as usize
+                            && v.first().zip(v.last()).is_some_and(|(a, b)| {
+                                let d = a.conj().mul(*b);
+                                d.x * d.x + d.y * d.y + d.z * d.z < 7.61e-11
+                            })
+                    });
+                    rot && tr.trans.as_ref().is_none_or(|v| {
+                        v.len() == count as usize
+                            && v.first()
+                                .zip(v.last())
+                                .is_some_and(|(a, b)| a.dist(*b) < 1e-5)
+                    })
+                })
+        });
+    if repeated {
+        (count - 1, fps * ((count - 1) as f32 / count as f32))
+    } else {
+        (count.max(1), fps)
+    }
+}
+
+fn four_keys<T: Copy>(keys: &[T], a: usize, b: usize, period: Option<usize>) -> Option<[T; 4]> {
+    let n = period.unwrap_or(keys.len()).min(keys.len());
+    let last = n.checked_sub(1)?;
+    let i = a.min(last);
+    let j = b.min(last);
+    let prev = i
+        .checked_sub(1)
+        .unwrap_or(if period.is_some() { last } else { 0 });
+    let next = if j < last {
+        j + 1
+    } else if period.is_some() {
+        0
+    } else {
+        last
+    };
+    Some([
+        *keys.get(prev)?,
+        *keys.get(i)?,
+        *keys.get(j)?,
+        *keys.get(next)?,
+    ])
+}
+
+// Uniform Catmull-Rom in Hermite form. Limit the shared knot tangent
+// rather than clipping the output (which would break C1 at reversals).
+fn cubic_scalar([a, b, c, d]: [f32; 4], t: f32) -> f32 {
+    let slope = |l: f32, r: f32| {
+        if l.signum() != r.signum() {
+            return 0.;
+        }
+        ((l + r) * 0.5)
+            .abs()
+            .min(2. * l.abs().min(r.abs()))
+            .copysign(l)
+    };
+    let m = slope(b - a, c - b);
+    let n = slope(c - b, d - c);
+    b + t * (m + t * (3. * (c - b) - 2. * m - n + t * (m + n - 2. * (c - b))))
+}
+
+fn cubic_position(v: [Vec3; 4], t: f32) -> Option<Vec3> {
+    let p = Vec3::new(
+        cubic_scalar(v.map(|x| x.x), t),
+        cubic_scalar(v.map(|x| x.y), t),
+        cubic_scalar(v.map(|x| x.z), t),
+    );
+    finite_vec(p).then_some(p)
+}
+
+fn aligned(a: Quat, b: Quat) -> Quat {
+    if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0. {
+        Quat::new(-b.x, -b.y, -b.z, -b.w)
+    } else {
+        b
+    }
+}
+
+// A normalized cubic quaternion spline. Match hemispheres before taking
+// differences. Normalization projects the shared tangent onto S3.
+fn cubic_rotation([prev, start, end, next]: [Quat; 4], t: f32) -> Option<Quat> {
+    let b = unit_quat(start)?;
+    let c = aligned(b, unit_quat(end).unwrap_or(b));
+    let v = [
+        aligned(b, unit_quat(prev).unwrap_or(b)),
+        b,
+        c,
+        aligned(c, unit_quat(next).unwrap_or(c)),
+    ];
+    unit_quat(Quat::new(
+        cubic_scalar(v.map(|q| q.x), t),
+        cubic_scalar(v.map(|q| q.y), t),
+        cubic_scalar(v.map(|q| q.z), t),
+        cubic_scalar(v.map(|q| q.w), t),
+    ))
+    .or(Some(b))
+}
+
+impl ResolvedBone {
+    fn sample_checked(
+        &self,
+        clip: &ActorClip,
+        (a, b, t): Cursor,
+        period: Option<usize>,
+    ) -> (Option<Quat>, Option<Vec3>) {
+        let Some(track) = clip.tracks.get(self.track_idx) else {
+            return (None, None);
+        };
+        let t = if t.is_finite() { t.clamp(0., 1.) } else { 0. };
+        // Exact keys require no tangents. The legacy sampler assumes nonempty channels.
+        let (q, p) = if (a == b || t == 0.)
+            && !track.rot.as_ref().is_some_and(Vec::is_empty)
+            && !track.trans.as_ref().is_some_and(Vec::is_empty)
+        {
+            let (q, p) = track.sample(a, a, 0.);
+            (q.and_then(unit_quat), p.filter(|p| finite_vec(*p)))
+        } else {
+            let q = track
+                .rot
+                .as_deref()
+                .and_then(|v| cubic_rotation(four_keys(v, a, b, period)?, t));
+            let p = track
+                .trans
+                .as_deref()
+                .and_then(|v| cubic_position(four_keys(v, a, b, period)?, t));
+            (q, p)
+        };
+        self.rebase((q, p))
+    }
+}
+
+// Exact critically damped two-pole response to a linearly swept target.
+// The two states are cascaded one-pole filters, with omega = 2 / group delay.
+// All coefficients are nonnegative. No Euler steps or unbounded angular velocity.
+#[derive(Clone, Copy)]
+struct RotationSpring {
+    input: Quat,
+    first: Quat,
+    output: Quat,
+}
+
+fn motion_dt(dt: f32) -> f32 {
+    if dt.is_finite() {
+        dt.clamp(0., 0.056)
+    } else {
+        0.
+    }
+}
+
+impl RotationSpring {
+    fn new(q: Quat) -> Self {
+        let q = unit_quat(q).unwrap_or(Quat::IDENTITY);
+        Self {
+            input: q,
+            first: q,
+            output: q,
+        }
+    }
+
+    fn step(&mut self, q: Quat, dt: f32, delay_ms: f32) -> Quat {
+        let dt = motion_dt(dt);
+        let Some(target) = unit_quat(q) else {
+            return self.output;
+        };
+        if dt < 1e-6 || !delay_ms.is_finite() {
+            return self.output;
+        }
+        let h = 2000. * dt as f64 / delay_ms.clamp(10., 100.) as f64;
+        let e = (-h).exp();
+        let k = (1. - e) / h;
+        let mix = |terms: [(Quat, f64); 4]| {
+            let mut s = Quat::new(0., 0., 0., 0.);
+            for (p, w) in terms {
+                let v = aligned(target, p);
+                let w = w.max(0.) as f32;
+                s.x += w * v.x;
+                s.y += w * v.y;
+                s.z += w * v.z;
+                s.w += w * v.w;
+            }
+            unit_quat(s).unwrap_or(target)
+        };
+        let next = 1. + e - 2. * k;
+        self.output = mix([
+            (self.output, e),
+            (self.first, h * e),
+            (self.input, 1. - (1. + h) * e - next),
+            (target, next),
+        ]);
+        self.first = mix([
+            (self.first, e),
+            (self.input, k - e),
+            (target, 1. - k),
+            (target, 0.),
+        ]);
+        self.input = target;
+        self.output
+    }
+}
+
+const UPPER: [&str; 14] = [
+    "SKEL_Spine_Root",
+    "SKEL_Spine0",
+    "SKEL_Spine1",
+    "SKEL_Spine2",
+    "SKEL_Spine3",
+    "SKEL_Spine4",
+    "SKEL_Spine5",
+    "SKEL_Spine6",
+    "SKEL_Neck0",
+    "SKEL_Neck1",
+    "SKEL_Neck2",
+    "SKEL_Head",
+    "SKEL_L_Clavicle",
+    "SKEL_R_Clavicle",
+];
+const DELAYS: [f32; 14] = [
+    0., 0., 15., 21., 27., 33., 39., 45., 48., 51., 54., 58., 49., 49.,
+];
+type UpperPose = [Option<Quat>; UPPER.len()];
+
+#[derive(Clone, Copy, Default)]
+struct UpperState {
+    frame: Option<u64>,
+    phase: f32,
+    springs: [Option<RotationSpring>; UPPER.len()],
+    pose: UpperPose,
+}
+
+#[derive(Default)]
+struct UpperRig {
+    indices: [Option<usize>; UPPER.len()],
+    rest: UpperPose,
+    bind: UpperPose,
+    flat: [bool; UPPER.len()],
+    period: Option<usize>,
+    previous_period: Option<usize>,
+    outgoing: UpperPose,
+    state: std::cell::Cell<UpperState>,
+}
+
+fn parent_slot(i: usize) -> Option<usize> {
+    if i == 12 || i == 13 {
+        Some(7)
+    } else {
+        i.checked_sub(1)
+    }
+}
+
+// Split only the moving part relative to the first authored pose. Inserting
+// D^-1 D at the joint preserves the exact product even on nonparallel binds.
+fn share_bend(pose: &mut UpperPose, rest: &UpperPose, flat: &[bool; UPPER.len()], gain: f32) {
+    for i in [1usize, 2, 3, 4, 5, 6, 8, 9] {
+        let j = i + 1;
+        let (Some(a), Some(b), Some(a0), Some(b0)) = (pose[i], pose[j], rest[i], rest[j]) else {
+            continue;
+        };
+        if flat[i] == flat[j] {
+            continue;
+        }
+        let d = if flat[j] {
+            a0.conj().mul(a)
+        } else {
+            b.mul(b0.conj())
+        };
+        let weight = (0.24 * gain).min(0.026 / quat_angle_rad(d).max(0.001));
+        let shift = Quat::IDENTITY.slerp(d.normalize(), weight);
+        let transfer = if flat[j] { shift.conj() } else { shift };
+        pose[i] = unit_quat(a.mul(transfer));
+        pose[j] = unit_quat(transfer.conj().mul(b));
+    }
+}
+
+// Both reference rigs point the spine, neck and clavicle segments along local X.
+// A correction moves the axis, but must not roll the mesh around it.
+fn bend_only(q: Quat) -> Quat {
+    let Some(q) = unit_quat(q) else {
+        return Quat::IDENTITY;
+    };
+    let Some(twist) = unit_quat(Quat::new(q.x, 0., 0., q.w)) else {
+        return Quat::IDENTITY;
+    };
+    q.mul(twist.conj()).normalize()
+}
+
+fn limited_bend(delta: Quat, radians: f32) -> Quat {
+    let swing = bend_only(delta);
+    let angle = quat_angle_rad(swing);
+    Quat::IDENTITY.slerp(swing, (radians / angle.max(1e-6)).min(1.))
+}
+
+// Convert a parent-space delta to a right multiplier on the posed child.
+// Its current orientation is bind * pose_relative_to_bind, not bind alone.
+fn local_bend(parent_delta: Quat, bind: Quat, posed: Quat) -> Quat {
+    let rel = bind.conj().mul(posed).normalize();
+    let in_bind = parent_frame_delta(parent_delta, bind);
+    bend_only(parent_frame_delta(in_bind, rel))
+}
+
+impl UpperRig {
+    fn redistribute(&self, local: &mut UpperPose) {
+        // One exchange per bone. Do not pipe a correction into the next
+        // joint, or borrow from the Spine0 / pelvis junction.
+
+        let mut busy = [false; UPPER.len()];
+        for i in [6usize, 5, 4, 3, 2, 9, 8] {
+            let mut anchors = [None; UPPER.len()];
+            let j = i + 1;
+            if busy[i] || busy[j] || self.flat[i] == self.flat[j] {
+                continue;
+            }
+            let (Some(a), Some(b), Some(a0), Some(b0), Some(bind)) =
+                (local[i], local[j], self.rest[i], self.rest[j], self.bind[j])
+            else {
+                continue;
+            };
+            // The exchange kernel measures motion relative to these anchors.
+            // Remove axial motion in the donor frame, then again in the
+            // recipient frame. Invert the exchange on the adjacent bone.
+            if self.flat[j] {
+                let donor = bend_only(a0.conj().mul(a));
+                let child = local_bend(donor, bind, b);
+                if child.y * child.y + child.z * child.z < 1e-10 {
+                    continue;
+                }
+                let shared = b.mul(child).mul(b.conj()).normalize();
+                anchors[i] = Some(a.mul(shared.conj()).normalize());
+                anchors[j] = Some(b);
+            } else {
+                let donor = bend_only(b0.conj().mul(b));
+                let shared = bend_only(b0.mul(donor).mul(b0.conj()));
+                if shared.y * shared.y + shared.z * shared.z < 1e-10 {
+                    continue;
+                }
+                anchors[i] = Some(a);
+                anchors[j] = Some(shared.conj().mul(b).normalize());
+            }
+            share_bend(local, &anchors, &self.flat, 0.65);
+            busy[i] = true;
+            busy[j] = true;
+        }
+    }
+}
+#[cfg(test)]
+mod deform_tests {
+    use super::*;
+    const X: Vec3 = Vec3::new(1., 0., 0.);
+    const Y: Vec3 = Vec3::new(0., 1., 0.);
+    const Z: Vec3 = Vec3::new(0., 0., 1.);
+    fn close(a: Quat, b: Quat) {
+        let e = a.conj().mul(b);
+        assert!(
+            finite_quat(e) && e.x.abs() + e.y.abs() + e.z.abs() < 2e-5,
+            "{a:?} {b:?}"
+        );
+    }
+
+    #[test]
+    fn spine_and_neck_exchange_bend_but_never_copy_axial_roll() {
+        for kind in [0, 1] {
+            let map = reference_bind(kind).unwrap();
+            let bind = UPPER.map(|name| Some(map[&joaat32(name)].q()));
+            for (donor, receiver) in [(6, 7), (9, 10), (4, 3), (3, 4)] {
+                let mut rig = UpperRig {
+                    bind,
+                    rest: bind,
+                    ..UpperRig::default()
+                };
+                rig.flat[receiver] = true;
+                // A fixed authored pose need not equal bind. Tilt its local X
+                // away from the adjacent X to expose frame conversion errors.
+                rig.rest[receiver] =
+                    Some(bind[receiver].unwrap().mul(Quat::from_axis_angle(Z, 0.42)));
+                let mut pose = rig.rest;
+                pose[donor] = Some(bind[donor].unwrap().mul(Quat::from_axis_angle(X, 0.74)));
+                let before = pose;
+                rig.redistribute(&mut pose);
+                for (a, b) in before.into_iter().zip(pose) {
+                    close(a.unwrap(), b.unwrap());
+                }
+                pose[donor] = Some(
+                    bind[donor]
+                        .unwrap()
+                        .mul(Quat::from_axis_angle(Y, 0.56))
+                        .mul(Quat::from_axis_angle(X, 0.35)),
+                );
+                let product = |p: UpperPose| {
+                    p.into_iter()
+                        .skip(1)
+                        .take(10)
+                        .flatten()
+                        .fold(Quat::IDENTITY, |a, b| a.mul(b))
+                };
+                let old = product(pose);
+                rig.redistribute(&mut pose);
+                close(old, product(pose));
+                close(bind[1].unwrap(), pose[1].unwrap());
+                let d = rig.rest[receiver]
+                    .unwrap()
+                    .conj()
+                    .mul(pose[receiver].unwrap());
+                assert!(
+                    d.x.abs() < 1e-5 && (0.01..0.0261).contains(&quat_angle_rad(d)),
+                    "rig {kind}, {donor} to {receiver}: {d:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn local_spring_limits_hold_on_both_clavicles_and_waist() {
+        for kind in [0, 1] {
+            let map = reference_bind(kind).unwrap();
+            let bind = UPPER.map(|name| Some(map[&joaat32(name)].q()));
+            let rig = UpperRig {
+                bind,
+                rest: bind,
+                ..UpperRig::default()
+            };
+            for frame in 0..60 {
+                let root = Quat::from_axis_angle(X, if frame % 2 == 0 { 0.6 } else { -0.6 });
+                let pose = rig.filter(bind, 0, root, 1., frame, 0.055);
+                for (i, cap) in [
+                    (2, 0.0081),
+                    (3, 0.0081),
+                    (7, 0.0141),
+                    (12, 0.0121),
+                    (13, 0.0121),
+                ] {
+                    let mut base = bind[i].unwrap();
+                    if i >= 12 {
+                        let lift = Quat::from_axis_angle(
+                            Y,
+                            if i == 12 { -0.0105 } else { 0.0105 } * rig.state.get().phase.sin(),
+                        );
+                        base = base.mul(local_bend(lift, base, base));
+                    }
+                    let d = base.conj().mul(pose[i].unwrap());
+                    assert!(d.x.abs() < 1e-5 && quat_angle_rad(d) < cap, "{i} {d:?}");
+                }
+            }
+        }
+    }
+
+    fn actor_body() -> Body {
+        let q = Quat::from_axis_angle(Y, -std::f32::consts::FRAC_PI_2);
+        let spine = [0., 0.08, 0.16, 0.24, 0.32, 0.38, 0.55, 0.43]
+            .map(|z| Some((q, Vec3::new(0.48, 0., z))));
+        let mut b = Body::default();
+        b.add_torso(spine, 1.);
+        b.add_front(spine, 1.);
+        for (i, x) in [0.39, 0.57].into_iter().enumerate() {
+            b.add_thigh(i, Vec3::new(x, 0., 0.), Vec3::new(x, 0., -0.4), 1.);
+        }
+        assert_eq!(b.iter().count(), 14);
+        b
+    }
+    fn arm(z: f32) -> ArmChainState {
+        ArmChainState {
+            shoulder: Vec3::new(0., 0.22, z),
+            elbow: Vec3::new(0.22, 0.36, z),
+            wrist: Vec3::new(0.46, 0.152, z),
+            hand_orientation: Quat::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn self_chest_and_partner_abdomen_clear_after_reach() {
+        for (side, z) in [(0, 0.32), (1, 0.13)] {
+            let mut bodies = [Body::default(); 2];
+            bodies[side] = actor_body();
+            let arm = arm(z);
+            let palm = X.scale(0.062);
+            let goal =
+                contact_goal(arm, palm, &bodies, HandHistory::default(), 0.016, -1.).unwrap();
+            assert!(goal.wrist.y > arm.wrist.y + 0.01);
+            for c in bodies[side].iter() {
+                for (offset, r) in [(0., 0.026), (0.5, 0.032), (1., 0.035)] {
+                    assert!(c.push(goal.wrist.add(palm.scale(offset)), r, Y).len_sq() < 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn roll_and_muscle_follow_final_arm_after_spring_and_contact() {
+        let rig = UpperRig::default();
+        let base = [Some(Quat::IDENTITY); UPPER.len()];
+        rig.filter(base, 0, Quat::IDENTITY, 1., 0, 0.05);
+        let mut input = base;
+        input[12] = Some(Quat::from_axis_angle(Z, 0.16));
+        let clav = rig.filter(input, 0, Quat::IDENTITY, 1., 1, 0.05)[12].unwrap();
+        assert_ne!(clav, input[12].unwrap());
+        let a = arm(0.32);
+        let g = contact_goal(
+            a,
+            X.scale(0.062),
+            &[actor_body(), Body::default()],
+            HandHistory::default(),
+            0.016,
+            -1.,
+        )
+        .unwrap();
+        let du = quat_from_to_clamped(a.elbow.sub(a.shoulder), g.elbow.sub(a.shoulder), 3.);
+        let df = quat_from_to_clamped(a.wrist.sub(a.elbow), g.wrist.sub(g.elbow), 3.);
+        let twist = Quat::from_axis_angle(X, 0.32);
+        let final_arm = clav.conj().mul(du).mul(clav).mul(twist);
+        let final_fore = du.conj().mul(df);
+        let def = |bone_idx| BreastBoneDef {
+            bone_idx,
+            q_def: Quat::IDENTITY,
+            t_def: Vec3::ZERO,
+            s_def: Vec3::ONE,
+        };
+        let link = |i, bend| RollLink {
+            bone: def(i + 2),
+            driver: def(i),
+            axis: X,
+            parent_bind: Quat::IDENTITY,
+            parent_weight: -1.,
+            weight: 0.5,
+            bend,
+            parent_bend: false,
+        };
+        let links = [link(0, false), link(1, true)];
+        let apply = |arm, fore| {
+            let result = std::cell::Cell::new([Quat::IDENTITY; 2]);
+            drive_final_rolls(
+                &links,
+                |i| [arm, fore].get(i as usize).copied(),
+                |b, q| {
+                    let mut v = result.get();
+                    v[(b.bone_idx - 2) as usize] = q;
+                    result.set(v);
+                },
+            );
+            result.get()
+        };
+        let pre = apply(twist, Quat::IDENTITY);
+        let post = apply(final_arm, final_fore);
+        assert!(post[0].rotate_vec(X).dist(pre[0].rotate_vec(X)) > 0.001);
+        assert!(post[1].rotate_vec(X).dist(pre[1].rotate_vec(X)) > 0.001);
+        assert!(post[0].rotate_vec(X).dist(final_arm.rotate_vec(X)) < 1e-5);
+        close(post[1].mul(post[1]), final_fore);
+        assert_eq!(post, apply(final_arm, final_fore));
+    }
+
+    #[test]
+    fn final_pass_reads_remapped_clavicle_thigh_and_calf() {
+        let def = |bone_idx| BreastBoneDef {
+            bone_idx,
+            q_def: Quat::IDENTITY,
+            t_def: Vec3::ZERO,
+            s_def: Vec3::ONE,
+        };
+        let segment = |i, j, bend| RollLink {
+            bone: def(j),
+            driver: def(i),
+            axis: X,
+            parent_bind: Quat::IDENTITY,
+            parent_weight: -1.,
+            weight: 0.5,
+            bend,
+            parent_bend: false,
+        };
+        let bridge = Quat::from_axis_angle(Y, 0.34);
+        let actor = ActorPoseSlot {
+            upper: UpperRig::default(),
+            ped: 0,
+            skel: 0,
+            clip: ActorClip {
+                root_offset: Vec3::ZERO,
+                root_yaw: 0.,
+                rig_kind: 0,
+                tracks: vec![],
+            },
+            resolved: vec![],
+            prev_clip: None,
+            prev_resolved: vec![],
+            prev_root_offset: Vec3::ZERO,
+            prev_root_yaw: 0.,
+            penis_bones: vec![],
+            breast_rig: [None, None],
+            butt_rig: ButtRig::empty(),
+            limb_helpers: LimbHelperRig {
+                digits: DigitRig::default(),
+                contacts: ContactRig::resolve(0),
+                rolls: vec![
+                    segment(1, 5, false),
+                    segment(1, 6, true),
+                    segment(2, 7, true),
+                ],
+                wrists: [None, None],
+                feet: [None, None],
+                scapulae: [
+                    Some(ScapulaRig {
+                        def: def(3),
+                        bridge: None,
+                        parent_name: String::new(),
+                        mode: ScapulaMode::DriveSpine6,
+                        q_parent_rel_spine6: bridge,
+                    }),
+                    None,
+                ],
+                shoulders: [
+                    Some(ShoulderChainRig {
+                        helpers: vec![ShoulderHelperRig {
+                            def: def(4),
+                            mode: ShoulderHelperMode::DriveSpine6,
+                            q_parent_rel_spine6: bridge,
+                        }],
+                        summary: String::new(),
+                    }),
+                    None,
+                ],
+                reset_helpers: vec![def(4), def(5), def(6), def(7)],
+            },
+            oral_rig: OralMouthRig::empty(),
+            nudge_xyz: Vec3::ZERO,
+            nudge_yaw: 0.,
+        };
+        let mut buf = [[0_f32; 12]; 8];
+        let remap = [7i16, 6, 5, 4, 3, 2, 1, 0];
+        let authored = Quat::from_axis_angle(Y, 0.42);
+        for sign in [1., -1.] {
+            let delta = Quat::from_axis_angle(Z, sign * 0.12);
+            let thigh = Quat::from_axis_angle(X, sign * 0.64);
+            let calf = Quat::from_axis_angle(Z, sign * 0.8);
+            for (i, q) in [delta.mul(authored), thigh, calf].into_iter().enumerate() {
+                buf[remap[i] as usize][..4].copy_from_slice(&[q.x, q.y, q.z, q.w]);
+            }
+            let frame = DigitFrame {
+                contacts: Default::default(),
+                cursor: (0, 0, 0.),
+                previous: (0, 0, 0.),
+                blend: 1.,
+            };
+            unsafe {
+                apply_limb_helpers(
+                    &actor,
+                    &[Some((0, authored)), None],
+                    buf.as_mut_ptr() as usize,
+                    remap.as_ptr() as usize,
+                    8,
+                    8,
+                    frame,
+                )
+            };
+            let read = |i: usize| {
+                let v = buf[remap[i] as usize];
+                Quat::new(v[0], v[1], v[2], v[3])
+            };
+            close(
+                read(3),
+                parent_frame_delta(
+                    scaled_quat_delta(delta, SCAPULA_PROTRACTION_FRACTION),
+                    bridge,
+                ),
+            );
+            close(
+                read(4),
+                parent_frame_delta(
+                    scaled_quat_delta(delta, SHOULDER_HELPER_PROTRACTION_FRACTION),
+                    bridge,
+                ),
+            );
+            close(read(5).mul(read(5)), thigh);
+            close(read(6).mul(read(6)), thigh);
+            close(read(7).mul(read(7)), calf);
+        }
+    }
+}
+
+impl UpperRig {
+    fn resolve(
+        clip: &ActorClip,
+        bones: &[ResolvedBone],
+        period: Option<usize>,
+        previous_period: Option<usize>,
+        old: Option<UpperState>,
+    ) -> Self {
+        let mut rig = Self {
+            period,
+            previous_period,
+            ..Self::default()
+        };
+        if let Some(old) = old {
+            rig.outgoing = old.pose;
+            rig.state.get_mut().phase = old.phase;
+        }
+        for (i, name) in UPPER.iter().enumerate() {
+            let hash = joaat32(name);
+            let Some((index, bone)) = bones.iter().enumerate().find(|(_, b)| b.bone_hash == hash)
+            else {
+                continue;
+            };
+            rig.indices[i] = Some(index);
+            rig.bind[i] = unit_quat(bone.q_def);
+            rig.rest[i] = Some(
+                bone.sample_checked(clip, (0, 0, 0.), period)
+                    .0
+                    .unwrap_or(bone.q_def),
+            );
+            rig.flat[i] = clip
+                .tracks
+                .get(bone.track_idx)
+                .and_then(|tr| tr.rot.as_deref())
+                .is_none_or(|keys| {
+                    keys.first().is_none_or(|first| {
+                        keys.iter().all(|q| {
+                            let d = first.conj().mul(*q);
+                            d.x * d.x + d.y * d.y + d.z * d.z < 4.76e-6 // 0.25 degrees
+                        })
+                    })
+                });
+        }
+        rig
+    }
+
+    fn prepare(
+        &self,
+        actor: &ActorPoseSlot,
+        st: &DriverState,
+        idx: usize,
+        root: Quat,
+        cursor: Cursor,
+        blend: f32,
+    ) -> UpperPose {
+        let state = self.state.get();
+        if state.frame == Some(st.sim_frame) {
+            return state.pose;
+        }
+        let mut local = [None; UPPER.len()];
+        for (i, index) in self.indices.iter().enumerate() {
+            let Some(rb) = index.and_then(|k| actor.resolved.get(k)) else {
+                continue;
+            };
+            let (a, b, t) = cursor;
+            let (q, _) = if self.outgoing[i].is_some() {
+                rb.sample_checked(&actor.clip, cursor, self.period)
+            } else {
+                sample_resolved_bone(actor, rb, a, b, t, blend, st.prev_cursor)
+            };
+            local[i] = unit_quat(q.unwrap_or(rb.q_def));
+        }
+        self.filter(local, idx, root, blend, st.sim_frame, st.last_dt_secs)
+    }
+
+    fn filter(
+        &self,
+        mut local: UpperPose,
+        idx: usize,
+        root: Quat,
+        blend: f32,
+        frame: u64,
+        dt: f32,
+    ) -> UpperPose {
+        let mut state = self.state.get();
+        if state.frame == Some(frame) {
+            return state.pose;
+        }
+        let dt = motion_dt(dt);
+        let reset = state.frame != Some(frame.wrapping_sub(1));
+        if state.frame.is_some() {
+            state.phase =
+                (state.phase + dt * std::f32::consts::TAU * 0.29).rem_euclid(std::f32::consts::TAU);
+        }
+        state.frame = Some(frame);
+        self.redistribute(&mut local);
+        let air = (state.phase + if idx == 0 { 0. } else { 2.1 }).sin();
+        // Filter accumulated rotations relative to the scene, then recover locals.
+        // A rigid child thus absorbs parent motion even with a constant track.
+        let mut raw = [None; UPPER.len()];
+        let mut filtered = [None; UPPER.len()];
+        for (i, delay) in DELAYS.iter().copied().enumerate() {
+            let Some(mut q) = local[i] else { continue };
+            if (4..=6).contains(&i) {
+                q = q.mul(Quat::from_axis_angle(Vec3::new(0., 0., 1.), air * 0.0058));
+            } else if i == 12 || i == 13 {
+                let sign = if i == 12 { -1. } else { 1. };
+                let lift = Quat::from_axis_angle(Vec3::new(0., 1., 0.), sign * air * 0.0105);
+                let local_lift = local_bend(lift, self.bind[i].unwrap_or(q), q);
+                q = q.mul(local_lift).normalize();
+            }
+            if blend < 1.
+                && let Some(old) = self.outgoing[i]
+            {
+                q = old.slerp(q, blend);
+            }
+            local[i] = unit_quat(q);
+            let parent = parent_slot(i);
+            let input_parent = parent
+                .and_then(|k| raw.get(k).copied().flatten())
+                .unwrap_or(root);
+            let output_parent = parent
+                .and_then(|k| filtered.get(k).copied().flatten())
+                .unwrap_or(root);
+            let input = input_parent.mul(q).normalize();
+            raw[i] = Some(input);
+            if delay == 0. {
+                filtered[i] = Some(input);
+                continue;
+            }
+            let mut spring = state.springs[i].unwrap_or_else(|| RotationSpring::new(input));
+            if reset {
+                spring = RotationSpring::new(input);
+            }
+            let lagged = spring.step(input, dt, delay);
+            state.springs[i] = Some(spring);
+            // Bound the deviation on abrupt transitions and fast rotations.
+            let error = input.conj().mul(lagged).normalize();
+            let limit = match i {
+                2..=3 => 0.012,
+                4..=7 => 0.024,
+                12..=13 => 0.020,
+                _ => 0.045,
+            };
+            let angle = quat_angle_rad(error);
+            let weight = if angle <= 0.75 * limit {
+                1.
+            } else {
+                let t = (angle - 0.75 * limit) / (0.25 * limit);
+                limit * (0.75 + 0.25 * t.tanh()) / angle
+            };
+            let out = input.mul(Quat::IDENTITY.slerp(error, weight));
+            let candidate = output_parent.conj().mul(out).normalize();
+            // The difference between two independently delayed world rotations
+            // can exceed either cap. Bound the actual local correction too.
+            let result = if i == 11 {
+                candidate
+            } else {
+                let cap = match i {
+                    2..=3 => 0.008,
+                    4..=7 => 0.014,
+                    12..=13 => 0.012,
+                    _ => 0.022,
+                };
+                q.mul(limited_bend(q.conj().mul(candidate), cap)).normalize()
+            };
+            local[i] = unit_quat(result).or(local[i]);
+            filtered[i] = Some(output_parent.mul(result).normalize());
+        }
+        state.pose = local;
+        self.state.set(state);
+        local
+    }
+
+    fn rotation(
+        &self,
+        pose: &UpperPose,
+        bone: &ResolvedBone,
+        bones: &[ResolvedBone],
+    ) -> Option<Quat> {
+        self.indices.iter().zip(pose).find_map(|(index, q)| {
+            let b = bones.get((*index)?)?;
+            (b.track_idx == bone.track_idx).then_some(*q).flatten()
+        })
+    }
+}
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::*;
+    fn rz(x: f32) -> Quat {
+        Quat::from_axis_angle(Vec3::new(0., 0., 1.), x)
+    }
+    fn angle(q: Quat) -> f32 {
+        2. * q.z.atan2(q.w)
+    }
+    #[test]
+    fn loop_tangents_are_c1_in_position_and_rotation() {
+        let v = [0., 0.22, 0.31, -0.17];
+        let r = v.map(rz);
+        let mut r = r;
+        r[3] = Quat::new(0., 0., -r[3].z, -r[3].w);
+        let p = v.map(|x| Vec3::new(x, 0., 0.));
+        let sample = |i, j, t| {
+            let pos = cubic_position(four_keys(&p, i, j, Some(4)).unwrap(), t).unwrap();
+            let q = cubic_rotation(four_keys(&r, i, j, Some(4)).unwrap(), t).unwrap();
+            (pos.x, angle(aligned(Quat::IDENTITY, q)))
+        };
+        let h = 0.001;
+        let l = sample(3, 0, 1. - h);
+        let m = sample(0, 1, 0.);
+        let r = sample(0, 1, h);
+        let end = sample(3, 0, 1.);
+        assert!((m.0 - end.0).abs() < 1e-6 && (m.1 - end.1).abs() < 1e-6);
+        for (a, b, c) in [(l.0, m.0, r.0), (l.1, m.1, r.1)] {
+            let left = (b - a) / h;
+            let right = (c - b) / h;
+            assert!(
+                left > 0.18 && (left - right).abs() < 0.002,
+                "{left} {right}"
+            );
+        }
+        for i in 0..=100 {
+            let x = cubic_scalar([0., 1., 1.02, -1.], i as f32 / 100.);
+            assert!((1.0..=1.020001).contains(&x));
+        }
+    }
+
+    #[test]
+    fn closed_grid_preserves_period_and_clamps_open_ends() {
+        let clip = ActorClip {
+            root_offset: Vec3::ZERO,
+            root_yaw: 0.,
+            rig_kind: 0,
+            tracks: vec![crate::pack::BoneTrack {
+                bone_hash: joaat32("SKEL_ROOT"),
+                rot: Some(vec![rz(0.), rz(1.), rz(-1.), rz(0.)]),
+                trans: None,
+            }],
+        };
+        let (n, fps) = loop_grid(&[clip], 4, 30., true);
+        assert_eq!(n, 3);
+        assert!((n as f32 / fps - 4. / 30.).abs() < 1e-6);
+        assert_eq!(four_keys(&[1, 2, 3, 1], 2, 0, Some(3)), Some([2, 3, 1, 2]));
+        assert_eq!(four_keys(&[1, 2, 3], 0, 1, None), Some([1, 1, 2, 3]));
+        assert_eq!(four_keys::<u8>(&[], usize::MAX, 0, Some(0)), None);
+    }
+
+    #[test]
+    fn critically_damped_no_overshoot_at_18_20_60_fps() {
+        for dt in [0.05556, 0.05, 1. / 60.] {
+            for delay in [15., 30., 45., 58.] {
+                let mut s = RotationSpring::new(Quat::IDENTITY);
+                let mut last = 0.;
+                for _ in 0..90 {
+                    let q = s.step(rz(1.), dt, delay);
+                    let x = angle(q);
+                    assert!(finite_quat(q) && x >= last - 1e-6 && x <= 1.000001);
+                    last = x;
+                }
+                assert!((last - 1.).abs() < 1e-5);
+                for i in 0..500 {
+                    let q = s.step(rz(if i % 2 == 0 { -1. } else { 1. }), dt, delay);
+                    assert!(finite_quat(q) && angle(q).abs() <= 1.000001);
+                }
+                let q = s.step(Quat::new(f32::NAN, 0., 0., 1.), dt, delay);
+                assert!(finite_quat(q));
+                assert_eq!(s.step(rz(2.), f32::NAN, delay), q);
+            }
+        }
+    }
+
+    #[test]
+    fn ramp_phase_lag_matches_across_frame_rates() {
+        for delay in [15., 27., 45., 58.] {
+            for hz in [20, 60] {
+                let mut s = RotationSpring::new(Quat::IDENTITY);
+                let dt = 1. / hz as f32;
+                for i in 1..=hz {
+                    s.step(rz(i as f32 * dt), dt, delay);
+                }
+                let lag = 1. - angle(s.output);
+                assert!((lag - delay * 0.001).abs() < 0.0002, "{hz} Hz: {lag}");
+            }
+        }
+    }
+
+    #[test]
+    fn spine0_to_6_shares_motion_without_changing_chain_orientation() {
+        let mut rest = [None; UPPER.len()];
+        for (i, key) in UPPER.iter().enumerate().take(8).skip(1) {
+            rest[i] = Some(reference_bind(1).unwrap()[&joaat32(key)].q());
+        }
+        let mut pose = rest;
+        let mut flat = [false; UPPER.len()];
+        flat[4] = true;
+        flat[7] = true;
+        pose[3] = Some(
+            rest[3]
+                .unwrap()
+                .mul(Quat::from_axis_angle(Vec3::new(1., 0., 0.), 0.12)),
+        );
+        pose[6] = Some(rest[6].unwrap().mul(rz(0.20)));
+        let total = |p: UpperPose| {
+            p.into_iter()
+                .flatten()
+                .fold(Quat::IDENTITY, |a, b| a.mul(b))
+        };
+        let before = total(pose);
+        share_bend(&mut pose, &rest, &flat, 1.);
+        assert_eq!(rest[1], pose[1]);
+        for i in [4, 7] {
+            let shift = quat_angle_rad(rest[i].unwrap().conj().mul(pose[i].unwrap()));
+            assert!((0.02..0.056).contains(&shift));
+        }
+        let delta = before.conj().mul(total(pose));
+        assert!(delta.x.abs() + delta.y.abs() + delta.z.abs() < 1e-5);
+    }
+
+    #[test]
+    fn repeat_hooks_and_stage_changes_keep_pose_and_reset_momentum() {
+        let rig = UpperRig::default();
+        let base = [Some(Quat::IDENTITY); UPPER.len()];
+        let a = rig.filter(base, 0, rz(0.), 1., 0, 0.055);
+        let b = rig.filter(base, 0, rz(0.08), 1., 1, 0.055);
+        assert_ne!(a, b);
+        assert_eq!(b, rig.filter(base, 0, rz(0.08), 1., 1, 0.055));
+        let old = rig.state.get();
+        let next = UpperRig {
+            outgoing: b,
+            ..UpperRig::default()
+        };
+        let result = next.filter([Some(rz(0.4)); UPPER.len()], 0, rz(0.08), 0., 1, 0.055);
+        for (u, v) in result.into_iter().zip(old.pose) {
+            assert!((u.unwrap().z - v.unwrap().z).abs() < 1e-5);
+        }
+        let other = UpperRig::default().filter(base, 1, rz(0.), 1., 0, 0.055);
+        assert_ne!(other[5], a[5]);
+        assert_eq!(other[1], a[1]);
+    }
+
+    #[test]
+    fn bundled_clips_cross_seam_with_finite_upper_pose() {
+        let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        if !packs.is_dir() {
+            return;
+        }
+        let mut count = 0;
+        for dir in std::fs::read_dir(packs).unwrap().flatten() {
+            if !dir.path().is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                let path = file.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("panim") {
+                    continue;
+                }
+                let clip = crate::pack::parse_panim(&std::fs::read(path).unwrap()).unwrap();
+                let (n, _) = loop_grid(&clip.actors, clip.frame_count, clip.fps, clip.looping);
+                let period = clip.looping.then_some(n as usize);
+                for (idx, actor) in clip.actors.iter().enumerate() {
+                    let Some(bind) = reference_bind(actor.rig_kind) else {
+                        continue;
+                    };
+                    let bones: Vec<_> = actor
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, tr)| {
+                            let def = bind.get(&tr.bone_hash)?;
+                            Some(ResolvedBone {
+                                reference: None,
+                                bone_hash: tr.bone_hash,
+                                track_idx: i,
+                                bone_idx: i as i32,
+                                q_def: def.q(),
+                                t_def: def.t(),
+                                s_def: Vec3::ONE,
+                            })
+                        })
+                        .collect();
+                    let rig = UpperRig::resolve(actor, &bones, period, None, None);
+                    for frame in 0..6 {
+                        let a = (n as usize * 3 + frame - 3) % n as usize;
+                        let b = (a + 1) % n as usize;
+                        let local = rig.indices.map(|j| {
+                            j.and_then(|k| {
+                                bones.get(k)?.sample_checked(actor, (a, b, 0.5), period).0
+                            })
+                        });
+                        let out = rig.filter(local, idx, Quat::IDENTITY, 1., frame as u64, 0.055);
+                        for (q, src) in out.into_iter().zip(local) {
+                            if src.is_some() {
+                                let v = q.unwrap();
+                                assert!(finite_quat(v) && (v.conj().mul(v).w - 1.).abs() < 1e-5);
+                            }
+                        }
+                    }
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 0);
+    }
+}
+
+impl ResolvedBone {
+    // Rebase each clip before blending. ROOT is authored scene motion.
+    fn rebase(&self, (q, t): (Option<Quat>, Option<Vec3>)) -> (Option<Quat>, Option<Vec3>) {
+        // Both reference rigs contain only skeletal tracks. Keep facial and
+        // accessory channels outside these maps independent of this policy.
+        let fixed = self.bone_hash != joaat32("SKEL_ROOT")
+            && self.bone_hash != joaat32("SKEL_Pelvis")
+            && (self.reference.is_some()
+                || reference_bind(0).is_some_and(|m| m.contains_key(&self.bone_hash))
+                || reference_bind(1).is_some_and(|m| m.contains_key(&self.bone_hash)));
+        let Some((basis, origin)) = self.reference else {
+            return (q, if fixed { Some(self.t_def) } else { t });
+        };
+        (
+            q.map(|v| basis.mul(v).normalize()),
+            if fixed { Some(self.t_def) } else {
+                t.map(|v| self.t_def.add(basis.rotate_vec(v.sub(origin))))
+            },
+        )
+    }
+}
+
+// The child of a rotating segment inherits all its twist. A sibling inherits
+// none. Store absolute follow weights for both ends of each helper edge.
+struct RollLink {
+    bone: BreastBoneDef,
+    driver: BreastBoneDef,
+    axis: Vec3,
+    parent_bind: Quat,
+    parent_weight: f32,
+    weight: f32,
+    bend: bool,
+    parent_bend: bool,
+}
+
+impl RollLink {
+    fn local(&self, rotation: Quat) -> Option<Quat> {
+        let q = unit_quat(rotation)?;
+        let bind = self.driver.q_def;
+        let delta = unit_quat(bind.conj().mul(q))?;
+        let v = Vec3::new(delta.x, delta.y, delta.z);
+        let p = self.axis.scale(v.dot(self.axis));
+        let twist = unit_quat(Quat::new(p.x, p.y, p.z, delta.w)).unwrap_or(Quat::IDENTITY);
+        let follow = |w: f32, bend: bool| {
+            if bend {
+                scaled_quat_delta(delta, w)
+            } else {
+                delta.mul(twist.conj()).mul(scaled_quat_delta(twist, w))
+            }
+        };
+        // Negative weight denotes the fixed parent of a sibling.
+        let parent = if self.parent_weight < 0.0 {
+            Quat::IDENTITY
+        } else {
+            follow(self.parent_weight, self.parent_bend)
+        };
+        let frame = self.parent_bind.conj().mul(bind);
+        unit_quat(
+            frame
+                .mul(parent.conj().mul(follow(self.weight, self.bend)))
+                .mul(frame.conj())
+                .mul(self.bone.q_def),
+        )
+    }
+}
+
+fn resolve_rolls(skel: usize) -> Vec<RollLink> {
+    let mut links = Vec::new();
+    let count = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
+    // Resolve variant-specific muscle names once per stage. Hierarchy checks
+    // below reject unrelated branches even when the name matches.
+    let mut muscles = Vec::new();
+    if (1..=8192).contains(&count) {
+        for i in 0..count {
+            let Some(name) = read_part0_bone_name(skel, i) else {
+                continue;
+            };
+            if name.starts_with("MH_") {
+                muscles.push((i, name.clone()));
+            }
+            if tracing::enabled!(target:"intimacy[helpers]", tracing::Level::DEBUG)
+                && (name.starts_with("RB_") || name.starts_with("BM_") || name.starts_with("MH_")) {
+                let parent = part0_parent(skel, i);
+                tracing::debug!(target:"intimacy[helpers]", "{name} idx={i} parent={parent} reset={}", HELPER_RESET_BONES.contains(&name.as_str()));
+            }
+        }
+    }
+    for side in ["L", "R"] {
+        for (segment, end) in [
+            ("Thigh", "Calf"),
+            ("UpperArm", "Forearm"),
+            ("Forearm", "Hand"),
+            ("Calf", "Foot"),
+            ("Clavicle", "UpperArm"),
+        ] {
+            let get = |s: &str| resolve_bone_def_by_name(skel, &format!("SKEL_{side}_{s}"));
+            let (Some(driver), Some(tip)) = (get(segment), get(end)) else {
+                continue;
+            };
+            let base = part0_parent(skel, driver.bone_idx);
+            if base < 0 || part0_parent(skel, tip.bone_idx) != driver.bone_idx {
+                continue;
+            }
+            let Some(axis) = unit_vec(tip.t_def) else {
+                continue;
+            };
+            let mut candidates = Vec::new();
+            for (prefix, stem) in match segment {
+                "Thigh" => [("RB", "Thigh"), ("RB", "Hip")],
+                "UpperArm" => [("RB", "UpperArm"), ("RB", "Shoulder")],
+                "Forearm" => [("MH", "Elbow"), ("RB", "Forearm")],
+                "Calf" => [("MH", "Knee"), ("", "")],
+                _ => [("", ""), ("", "")],
+            } {
+                if prefix.is_empty() {
+                    continue;
+                }
+                let key = format!("{prefix}_{side}_{stem}");
+                let suffixes: &[&str] = match stem {
+                    "Hip" => &[""],
+                    "Shoulder" => &["01", "02", "03"],
+                    "Elbow" => &["Upper", "Lower", "Crease"],
+                    "Knee" => &["", "Rear", "Crease"],
+                    _ => &["", "01", "02", "03", "Roll"],
+                };
+                for &suffix in suffixes {
+                    let name = format!("{key}{suffix}");
+                    let Some(b) = resolve_bone_def_by_name(skel, &name) else {
+                        continue;
+                    };
+                    if b.bone_idx < 0
+                        || b.bone_idx >= count
+                        || bone_chain_has(skel, tip.bone_idx, b.bone_idx)
+                    {
+                        continue;
+                    }
+                    let weight = match suffix {
+                        "01" | "Upper" => 0.25,
+                        "03" | "Lower" => 0.75,
+                        "" if stem == "Hip" => 0.15,
+                        _ => 0.5,
+                    };
+                    candidates.push((b, weight, name));
+                }
+            }
+            let stem = match segment {
+                "Thigh" => "Hip",
+                "Forearm" => "Elbow",
+                "Calf" => "Knee",
+                _ => "Shoulder",
+            };
+            let prefix = format!("MH_{side}_{stem}");
+            for (idx, name) in &muscles {
+                if !name.starts_with(&prefix)
+                    || candidates.iter().any(|(b,_,_)| b.bone_idx == *idx)
+                    || links.iter().any(|l: &RollLink| l.bone.bone_idx == *idx)
+                    || bone_chain_has(skel, tip.bone_idx, *idx)
+                { continue; }
+                let (q_def, t_def, s_def) = read_bone_default(skel, *idx);
+                let weight = match stem {
+                    "Hip" => 0.20,
+                    "Shoulder" => 0.35,
+                    _ => 0.50,
+                };
+                candidates.push((BreastBoneDef {bone_idx:*idx,q_def,t_def,s_def},weight,name.clone()));
+            }
+            // Accept only chains made entirely of known helpers, rooted on
+            // the segment or its parent. Leave independent Spine6 branches alone.
+            candidates.sort_by_key(|(b, _, _)| b.bone_idx);
+            let mut accepted = Vec::new();
+            for (bone, weight, name) in candidates {
+                let parent = part0_parent(skel, bone.bone_idx);
+                let (parent_weight, parent_bind, parent_bend) = if parent == driver.bone_idx {
+                    (1.0, driver.q_def, false)
+                } else if parent == base {
+                    (-1.0, Quat::IDENTITY, false)
+                } else if let Some(&(_, w, q, pb)) =
+                    accepted.iter().find(|(i, _, _, _)| *i == parent)
+                {
+                    (w, q, pb)
+                } else {
+                    continue;
+                };
+                let bend = name.ends_with("_Hip") || name.starts_with("MH_");
+                accepted.push((bone.bone_idx, weight, parent_bind.mul(bone.q_def), bend));
+                tracing::debug!(target:"intimacy[helpers]", "{name} driver={segment} parent={parent} weight={weight}");
+                links.push(RollLink {
+                    bone,
+                    driver,
+                    axis,
+                    parent_bind,
+                    parent_weight,
+                    weight,
+                    bend,
+                    parent_bend,
+                });
+            }
+        }
+    }
+    links
+}
+
+#[derive(Clone, Copy, Default)]
+struct Capsule {
+    a: Vec3,
+    b: Vec3,
+    r: f32,
+}
+
+impl Capsule {
+    fn push(self, p: Vec3, radius: f32, preferred: Vec3) -> Vec3 {
+        let ab = self.b.sub(self.a);
+        let t = (p.sub(self.a).dot(ab) / ab.len_sq().max(1e-10)).clamp(0.0, 1.0);
+        let d = p.sub(self.a.add(ab.scale(t)));
+        let depth = self.r + radius - d.len_sq().sqrt();
+        if depth <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let n = unit_vec(d).unwrap_or_else(|| {
+            let axis = unit_vec(ab).unwrap_or_default();
+            unit_vec(preferred.sub(axis.scale(preferred.dot(axis))))
+                .or_else(|| unit_vec(axis.cross(Vec3::new(0., 0., 1.))))
+                .unwrap_or(Vec3::new(1., 0., 0.))
+        });
+        n.scale(depth + 0.004 * smoothstep(depth / 0.008))
+    }
+}
+
+// Full actor: 7 axial + 3 anterior + 4 thigh capsules = 14.
+const MAX_BODY_CAPSULES: usize = 16;
+
+#[derive(Clone, Copy, Default)]
+struct Body {
+    frame: u64,
+    capsules: [Capsule; MAX_BODY_CAPSULES],
+    thighs: [Option<Capsule>; 2],
+    len: usize,
+}
+impl Body {
+    fn add(&mut self, a: Vec3, b: Vec3, r: f32) {
+        if self.len < self.capsules.len() {
+            self.capsules[self.len] = Capsule { a, b, r };
+            self.len += 1;
+        }
+    }
+    fn add_torso(&mut self, spine: [Option<(Quat, Vec3)>; 8], scale: f32) {
+        let [pelvis, s1, s2, s3, s4, s5, head, neck] = spine;
+        for (start, end, r) in [
+            (s1, s2, 0.105), (s2, s3, 0.115), (s3, s4, 0.13), (s4, s5, 0.142),
+        ] {
+            if let (Some((_, a)), Some((_, b))) = (start, end) {
+                self.add(a, b, r * scale);
+            }
+        }
+        if let Some((q, p)) = pelvis {
+            let side = q.rotate_vec(Vec3::new(0., 0., 0.065 * scale));
+            self.add(p.sub(side), p.add(side), 0.105 * scale);
+        }
+        if let Some((q, p)) = head {
+            if let Some((_, n)) = neck.or(s5) {
+                self.neck(n, p, scale);
+            }
+            self.add(p, p.add(q.rotate_vec(Vec3::new(0.095 * scale, 0., 0.))), 0.093 * scale);
+        }
+    }
+
+    // +Y in each spine frame points anteriorly, also for supine actors.
+    // Keep the existing back radii; cover the pelvis gap and lateral chest
+    // without enlarging the clearance behind the trunk or in the armpit.
+    fn add_front(&mut self, spine: [Option<(Quat, Vec3)>; 8], scale: f32) {
+        let [pelvis, s1, s2, s3, s4, s5, _, _] = spine;
+        if let (Some((_, p)), Some((q, a))) = (pelvis,s1) {
+            let f = q.rotate_vec(Vec3::new(0.,0.024*scale,0.));
+            self.add(p.add(f),a.add(f),0.105*scale);
+        }
+        if let (Some((q,a)), Some((r,b))) = (s1,s3.or(s2)) {
+            let f = Vec3::new(0.,0.041*scale,0.);
+            self.add(a.add(q.rotate_vec(f)),b.add(r.rotate_vec(f)),0.102*scale);
+        }
+        if let Some((q,p)) = s4.or(s5) {
+            let center = p.add(q.rotate_vec(Vec3::new(0.,0.062*scale,0.)));
+            let side = q.rotate_vec(Vec3::new(0.,0.,0.064*scale));
+            self.add(center.sub(side),center.add(side),0.105*scale);
+        }
+    }
+
+    fn add_thigh(&mut self, side: usize, hip: Vec3, end: Vec3, scale: f32) {
+        // Never recover the thigh via len - 1: a full buffer rejects inserts.
+        let Some(slot) = self.thighs.get_mut(side) else { return };
+        let r = 0.085 * scale;
+        *slot = Some(Capsule { a: hip, b: end, r });
+        self.add(hip, end, r);
+        self.add(hip, hip.lerp(end, 0.42), 0.096 * scale);
+    }
+
+    fn neck(&mut self, neck: Vec3, head: Vec3, scale: f32) {
+        self.add(neck, head, 0.066 * scale);
+    }
+    fn iter(&self) -> impl Iterator<Item = Capsule> + '_ {
+        self.capsules[..self.len.min(self.capsules.len())].iter().copied()
+    }
+}
+
+// Tangential support only. Measure in stage axes so moving the scene does
+// not pin a hand or foot to its old world position. Never modify Z here.
+#[derive(Clone, Copy, Default)]
+struct SupportSample {
+    frame: Option<u64>,
+    point: Vec3,
+    accumulated: Vec3,
+    offset: Vec3,
+    confidence: f32,
+}
+
+#[derive(Default)]
+struct SupportMemory(std::cell::Cell<(SupportSample, SupportSample)>);
+
+impl SupportMemory {
+    fn offset(&self, frame: u64, dt: f32, point: Vec3, gap: f32, enabled: bool) -> Vec3 {
+        let (prior, last) = self.0.get();
+        let prev = if last.frame == Some(frame) {
+            prior
+        } else if last.frame == Some(frame.wrapping_sub(1)) {
+            last
+        } else {
+            SupportSample::default()
+        };
+        let dt = motion_dt(dt);
+        if !enabled || !finite_vec(point) || !gap.is_finite() || gap > 0.040 || gap < -0.12 {
+            self.0
+                .set((SupportSample::default(), SupportSample::default()));
+            return Vec3::ZERO;
+        }
+        if dt == 0. && prev.frame.is_some() {
+            self.0.set((
+                prev,
+                SupportSample {
+                    frame: Some(frame),
+                    point,
+                    ..prev
+                },
+            ));
+            return prev.offset;
+        }
+        let mut sample = SupportSample {
+            frame: Some(frame),
+            point,
+            ..Default::default()
+        };
+        if prev.frame.is_some() && dt > 0. && prev.point.dist(point) < 0.060 {
+            let d = prev.point.sub(point);
+            let xy = Vec3::new(d.x, d.y, 0.);
+            let speed = xy.len_sq().sqrt() / dt;
+            let near = 1. - smoothstep((gap - 0.004) / 0.022);
+            let slow = 1. - smoothstep((speed - 0.045) / 0.12);
+            let planted = near * slow * (1. - smoothstep((d.z.abs() / dt - 0.08) / 0.16));
+            let tau = if planted > prev.confidence {
+                0.052
+            } else {
+                0.023
+            };
+            sample.confidence = planted + (prev.confidence - planted) * (-dt / tau).exp();
+            // Integrate the leaky anchor over this time interval. Feeding the
+            // displayed (attenuated) offset back into the state would apply
+            // the height fade and soft limit once per rendered frame.
+            // Match the old release rate at 60 Hz for partial contact so
+            // lifting a palm does not create a stronger horizontal hold.
+            let release = -60. * near.max(1e-6).ln();
+            let decay = dt * (1. / (0.020 + 0.29 * planted) + release);
+            let gain = -(-decay).exp_m1() / decay.max(f32::MIN_POSITIVE);
+            let confidence = 0.5 * (prev.confidence + sample.confidence);
+            let candidate = prev.accumulated.scale((-decay).exp())
+                .add(xy.scale(confidence * planted * gain));
+            let length = candidate.len_sq().sqrt();
+            let cap = 0.012;
+            let weight = if length > 0.008 {
+                (0.008 + 0.004 * ((length - 0.008) / 0.004).tanh()) / length
+            } else {
+                1.
+            };
+            // Keep a small headroom for the soft limit, never store hidden
+            // pressure while airborne or after an abrupt change of direction.
+            sample.accumulated = candidate.scale((0.016 / length.max(0.016)).min(1.));
+            if near <= 0. {
+                sample.accumulated = Vec3::ZERO;
+                sample.confidence = 0.;
+            }
+            sample.offset = candidate.scale(weight.min(cap / length.max(1e-6)) * near);
+        }
+        self.0.set((prev, sample));
+        sample.offset
+    }
+}
+
+fn support_offset(
+    memory: &SupportMemory,
+    frame: u64,
+    dt: f32,
+    origin: Vec3,
+    yaw: f32,
+    point: Vec3,
+    gap: f32,
+    enabled: bool,
+) -> Vec3 {
+    if !yaw.is_finite() {
+        return memory.offset(frame, dt, Vec3::ZERO, gap, false);
+    }
+    memory
+        .offset(frame, dt, point.sub(origin).rotate_z(-yaw), gap, enabled)
+        .rotate_z(yaw)
+}
+
+fn foot_support(ankle: Vec3, foot: Quat, scale: f32, floor_z: f32) -> (Vec3, f32) {
+    // Use the metatarsal area rather than the animated tip of a toe.
+    let ball = ankle.add(foot.rotate_vec(Vec3::new(0.115 * scale, 0., 0.)));
+    let gap = (ankle.z - 0.048 * scale).min(ball.z - 0.020 * scale) - floor_z;
+    (ankle.lerp(ball, 0.65), gap)
+}
+
+fn palm_support(wrist: Vec3, palm: Vec3, floor_z: f32) -> (Vec3, f32) {
+    let gap = (wrist.z - 0.030).min(wrist.z + palm.z - 0.035) - floor_z;
+    (wrist.add(palm.scale(0.75)), gap)
+}
+
+// Avoid the 0.08 degree dead band of the general aiming helper. A tiny
+// change at the shoulder can otherwise become a visible step at the palm.
+fn contact_delta(from: Vec3, to: Vec3) -> Quat {
+    let (Some(a), Some(b)) = (unit_vec(from), unit_vec(to)) else {
+        return Quat::IDENTITY;
+    };
+    let axis = a.cross(b);
+    let dot = a.dot(b).clamp(-1., 1.);
+    if dot < -0.9999 {
+        return quat_from_to_clamped(from, to, std::f32::consts::PI);
+    }
+    unit_quat(Quat::new(axis.x, axis.y, axis.z, 1. + dot)).unwrap_or(Quat::IDENTITY)
+}
+
+fn support_reach_weight(s: Vec3, e: Vec3, w: Vec3) -> f32 {
+    let (Some(a), Some(b)) = (unit_vec(e.sub(s)), unit_vec(w.sub(e))) else {
+        return 0.;
+    };
+    // Do not turn a sub-millimetre support offset into a forced opening
+    // of an already tightly folded limb at the IK solver's 150 degree limit.
+    let cos = a.dot(b);
+    // Also fade out near full extension where a tiny shift can buckle a knee.
+    smoothstep((cos + 0.84) / 0.12) * smoothstep((0.999 - cos) / 0.04)
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+    fn drift(fps: u64, gap: f32, speed: f32) -> f32 {
+        let m = SupportMemory::default();
+        let dt = 1. / fps as f32;
+        let mut a = Vec3::ZERO;
+        for i in 0..=fps * 2 {
+            let p = Vec3::new(speed * i as f32 * dt, 0., gap);
+            a = m.offset(i, dt, p, gap, true);
+        }
+        -a.x * 1000.
+    }
+
+    #[test]
+    fn partial_contact_matches_across_frame_rates() {
+        for gap in [0., 0.008, 0.012, 0.016] {
+            let reference = drift(60, gap, 0.042);
+            if gap == 0.008 {
+                assert!((3.0..4.2).contains(&reference));
+            }
+            for fps in [18, 20, 30, 60, 120] {
+                let mm = drift(fps, gap, 0.042);
+                println!("DRIFT;{gap};{fps};{mm:.4}");
+                assert!((mm - reference).abs() < 0.05);
+            }
+        }
+    }
+
+    #[test]
+    fn paused_motion_does_not_create_velocity_on_resume() {
+        let m = SupportMemory::default();
+        for i in 0..=30 {
+            m.offset(i, 0.02, Vec3::new(i as f32 * 0.0006, 0., 0.), 0., true);
+        }
+        let p = Vec3::new(0.030, 0., 0.);
+        let paused = m.offset(31, 0., p, 0., true);
+        let resumed = m.offset(32, 0.02, p, 0., true);
+        assert!(paused.x < -0.003 && resumed.dist(paused) < 0.0007);
+    }
+
+    #[test]
+    fn planted_wrist_after_ik() {
+        for fps in [18, 20, 30, 60, 120] {
+            let mem = SupportMemory::default();
+            let dt = 1. / fps as f32;
+            let s = Vec3::new(0., 0., 0.49);
+            let e = Vec3::new(0.20, 0., 0.30);
+            let mut before = 0.;
+            let mut after = 0.;
+            let mut old = (0f32, 0f32);
+            let mut prev = HandHistory::default();
+            for i in 0..=fps * 5 {
+                let x = 0.003 * (3. * std::f32::consts::PI * i as f32 * dt).sin();
+                let w = Vec3::new(x, 0., 0.028);
+                let palm = Vec3::new(0.07, 0., 0.);
+                let (point, gap) = palm_support(w, palm, 0.);
+                prev.support = mem
+                    .offset(i, dt, point, gap, true)
+                    .scale(support_reach_weight(s, e, w));
+                let arm = ArmChainState {
+                    shoulder: s,
+                    elbow: e,
+                    wrist: w,
+                    hand_orientation: Quat::IDENTITY,
+                };
+                let goal = contact_goal(arm, palm, &[Body::default(); 2], prev, dt, 0.).unwrap();
+                let (g, _, _) = contact_rotations(s, e, w, goal, [0.79, 0.87], 0.036);
+                assert!(g.wrist.z >= 0.03599);
+                assert!((g.elbow.dist(g.wrist) - e.dist(w)).abs() < 1e-5);
+                prev.pole = g.pole;
+                prev.offset = g.wrist.sub(w).sub(prev.support);
+                if i > fps {
+                    before += (x - old.0).abs();
+                    after += (g.wrist.x - old.1).abs();
+                }
+                old = (x, g.wrist.x);
+            }
+            println!("APPUI;{fps};{:.3};{:.3}", before * 1000., after * 1000.);
+            assert!(after < before * 0.50);
+        }
+    }
+    #[test]
+    fn foot_drift_bounded_and_liftoff_resets() {
+        let m = SupportMemory::default();
+        for i in 0..300 {
+            let (p, g) = foot_support(
+                Vec3::new(0.0007 * i as f32, 0., 0.048),
+                Quat::IDENTITY,
+                1.,
+                0.,
+            );
+            let a = m.offset(i, 0.02, p, g, true);
+            assert!(a.z == 0. && a.len_sq() <= 0.01201f32.powi(2));
+            if i > 100 {
+                assert!(a.x < -0.003);
+            }
+            assert!(m.offset(i, 0.02, p, g, true).dist(a) < 1e-7);
+        }
+        for (i, g) in [(300, 0.06), (301, 0.), (302, f32::NAN), (304, 0.)] {
+            assert_eq!(
+                m.offset(i, 0.02, Vec3::new(0.21, 0., 0.), g, true).len_sq(),
+                0.
+            );
+        }
+    }
+    #[test]
+    fn anchor_follows_stage_and_releases_fast_motion() {
+        let m = SupportMemory::default();
+        let p = Vec3::new(0.4, 0.3, 0.);
+        let origin = Vec3::new(1., 2., 3.);
+        m.offset(0, 0.02, p, 0., true);
+        assert!(
+            support_offset(
+                &m,
+                1,
+                0.02,
+                origin,
+                1.,
+                origin.add(p.rotate_z(1.)),
+                0.,
+                true
+            )
+            .len_sq()
+                < 1e-12
+        );
+        for i in 2..40 {
+            m.offset(
+                i,
+                0.02,
+                p.add(Vec3::new(i as f32 * 0.0006, 0., 0.)),
+                0.,
+                true,
+            );
+        }
+        assert!(m.offset(40, 0.02, p, 0., true).len_sq() < 0.005f32.powi(2));
+        assert_eq!(m.offset(41, 0.02, p, 0., false).len_sq(), 0.);
+    }
+    #[test]
+    fn tiny_aim_change_and_straight_guard() {
+        let a = Vec3::new(1., 0., 0.);
+        let b = Vec3::new(1., 0.0003, 0.);
+        assert!(contact_delta(a, b).rotate_vec(a).dist(b) < 1e-6);
+        assert_eq!(support_reach_weight(Vec3::ZERO, a, a.scale(2.)), 0.);
+        assert_eq!(support_reach_weight(Vec3::ZERO, a, Vec3::ZERO), 0.);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct HandHistory {
+    support: Vec3,
+    frame: Option<u64>,
+    offset: Vec3,
+    pole: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct ArmGoal {
+    elbow: Vec3,
+    wrist: Vec3,
+    pole: Vec3,
+}
+
+// +X points along the palm / metatarsals on both reference rigs.
+fn bound_distal(bind: Quat, local: Quat, ankle: bool, soften: bool) -> Quat {
+    let d = bind.conj().mul(local).normalize();
+    let twist = unit_quat(Quat::new(d.x, 0., 0., d.w)).unwrap_or(Quat::IDENTITY);
+    let swing = d.mul(twist.conj()).normalize();
+    let soft = |q: Quat, cap: f32| {
+        let angle = quat_angle_rad(q).to_degrees();
+        if !soften {
+            return if angle > cap { scaled_quat_delta(q, cap / angle) } else { q };
+        }
+        let start = cap * 0.78;
+        if angle <= start {
+            q
+        } else {
+            let width = cap - start;
+            let limited = start + width * ((angle - start) / width).tanh();
+            scaled_quat_delta(q, limited / angle)
+        }
+    };
+    let (bend, roll) = if ankle { (52., 24.) } else { (80., 68.) };
+    bind.mul(soft(swing, bend)).mul(soft(twist, roll)).normalize()
+}
+
+// Smooth maximum with a 6 degree minimum and identity above 8 degrees.
+fn guarded_bend(deg: f32) -> f32 {
+    if deg < 8. { 6. + (deg - 4.).max(0.).powi(2) / 8. } else { deg }
+}
+
+fn nearly_straight(s: Vec3, e: Vec3, w: Vec3) -> bool {
+    let a = e.sub(s);
+    let b = w.sub(e);
+    a.dot(b) > 8_f32.to_radians().cos() * (a.len_sq() * b.len_sq()).sqrt()
+}
+
+// A C1 spline still has to cross any gap between its end keys in one
+// sample. Repair only statistical outliers on the private playback copy.
+fn rotation_gap(a: Quat, b: Quat) -> f32 {
+    let d = a.conj().mul(b);
+    2. * (d.x * d.x + d.y * d.y + d.z * d.z).sqrt().atan2(d.w.abs())
+}
+
+fn seam_width<T: Copy>(
+    v: &[T],
+    fps: f32,
+    minimum: f32,
+    rate: f32,
+    distance: impl Fn(T, T) -> f32,
+) -> usize {
+    if v.len() < 12 || !fps.is_finite() || fps <= 0. {
+        return 0;
+    }
+    let (Some(&a), Some(&b)) = (v.first(), v.last()) else {
+        return 0;
+    };
+    let jump = distance(a, b);
+    if !jump.is_finite() || jump <= minimum {
+        return 0;
+    }
+    // Stop scanning as soon as the jump is consistent with the authored motion.
+    if v.windows(2).any(|p| distance(p[0], p[1]) * 1.5 >= jump) {
+        return 0;
+    }
+    let seconds = (0.75 * jump / rate).clamp(0.12, 0.65);
+    ((seconds * fps).ceil() as usize).max(3).min(v.len() / 4)
+}
+
+fn bridge_edges<T: Copy>(v: &mut [T], width: usize, apply: impl Fn(T, f32) -> T) {
+    if width == 0 || width > v.len() / 2 {
+        return;
+    }
+    let (start, end) = v.split_at_mut(width);
+    for (i, (a, b)) in start.iter_mut().zip(end.iter_mut().rev()).enumerate() {
+        let x = (i as f32 + 0.5) / width as f32;
+        // Symmetric half-Hermite offset, with zero slope at the inner ends.
+        let w = 0.5 - 0.75 * x + 0.25 * x * x * x;
+        *a = apply(*a, w);
+        *b = apply(*b, -w);
+    }
+}
+
+fn repair_loop(clip: &mut ActorClip, fps: f32) {
+    let root = joaat32("SKEL_ROOT");
+    let pelvis = joaat32("SKEL_Pelvis");
+    for tr in &mut clip.tracks {
+        if let Some(keys) = tr.rot.as_deref_mut() {
+            let width = seam_width(
+                keys,
+                fps,
+                2_f32.to_radians(),
+                110_f32.to_radians(),
+                rotation_gap,
+            );
+            if width > 0
+                && let (Some(&a), Some(&b)) = (keys.first(), keys.last())
+                && let Some(d) = unit_quat(a.conj().mul(aligned(a, b)))
+            {
+                bridge_edges(keys, width, |q, w| {
+                    let step = Quat::IDENTITY.slerp(d, w.abs());
+                    q.mul(if w < 0. { step.conj() } else { step }).normalize()
+                });
+            }
+        }
+        if (tr.bone_hash == root || tr.bone_hash == pelvis)
+            && let Some(keys) = tr.trans.as_deref_mut()
+        {
+            let width = seam_width(keys, fps, 0.002, 0.085, Vec3::dist);
+            if width > 0
+                && let (Some(&a), Some(&b)) = (keys.first(), keys.last())
+            {
+                let d = b.sub(a);
+                bridge_edges(keys, width, |v, w| v.add(d.scale(w)));
+            }
+        }
+    }
+}
+
+// Project the historical bend plane onto the new reach axis. At near-zero
+// flexion, a few millimetres of tracking noise can reverse the measured pole.
+fn stable_pole(bend: Vec3, dir: Vec3, old: Vec3) -> Option<Vec3> {
+    let project = |p: Vec3| unit_vec(p.sub(dir.scale(dir.dot(p))));
+    let Some(prior) = project(old) else {
+        return project(bend);
+    };
+    let Some(measured) = project(bend) else {
+        return Some(prior);
+    };
+    let length = bend.len_sq().sqrt();
+    let t = smoothstep((length - 0.004) / 0.011);
+    if t <= 0. {
+        return Some(prior);
+    }
+    if t >= 1. {
+        return Some(measured);
+    }
+    let sin = dir.dot(prior.cross(measured));
+    let cos = prior.dot(measured).clamp(-1., 1.);
+    let angle = if cos < -0.99999 {
+        std::f32::consts::PI
+    } else {
+        sin.atan2(cos)
+    };
+    unit_vec(Quat::from_axis_angle(dir, t * angle).rotate_vec(prior))
+}
+
+// Fade into a shared angular limit instead of discarding the entire IK
+// correction when a single segment crosses the threshold.
+fn contact_rotations(
+    s: Vec3,
+    e: Vec3,
+    w: Vec3,
+    goal: ArmGoal,
+    limits: [f32; 2],
+    floor: f32,
+) -> (ArmGoal, Quat, Quat) {
+    let u = e.sub(s);
+    let f = w.sub(e);
+    let du = contact_delta(u, goal.elbow.sub(s));
+    let df = contact_delta(f, goal.wrist.sub(goal.elbow));
+    let ratio = (quat_angle_rad(du) / limits[0]).max(quat_angle_rad(df) / limits[1]);
+    let pose = |amount: f32| {
+        let a = Quat::IDENTITY.slerp(du, amount);
+        let b = Quat::IDENTITY.slerp(df, amount);
+        let elbow = s.add(a.rotate_vec(u));
+        let wrist = elbow.add(b.rotate_vec(f));
+        let n = unit_vec(wrist.sub(s)).unwrap_or_default();
+        let v = elbow.sub(s);
+        let pole = unit_vec(v.sub(n.scale(v.dot(n)))).unwrap_or(goal.pole);
+        (ArmGoal { elbow, wrist, pole }, a, b)
+    };
+    if ratio <= 0.85 {
+        return pose(1.);
+    }
+    let mut lo = (0.85 + 0.15 * ((ratio - 0.85) / 0.15).tanh()) / ratio;
+    let limited = pose(lo);
+    if limited.0.wrist.z >= floor {
+        return limited;
+    }
+    // A supporting palm takes precedence. Restore only the fraction
+    // necessary to clear the plane, never scale the lengths of the bones.
+    let mut hi = 1.;
+    let mut clear = pose(hi);
+    if clear.0.wrist.z < floor {
+        return clear;
+    }
+    for _ in 0..10 {
+        let mid = (lo + hi) * 0.5;
+        let candidate = pose(mid);
+        if candidate.0.wrist.z >= floor {
+            hi = mid;
+            clear = candidate;
+        } else {
+            lo = mid;
+        }
+    }
+    clear
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+    const X: Vec3 = Vec3::new(1., 0., 0.);
+    const Y: Vec3 = Vec3::new(0., 1., 0.);
+    const Z: Vec3 = Vec3::new(0., 0., 1.);
+
+    #[test]
+    fn pole_does_not_flip_across_extension() {
+        let w = X.scale(0.56);
+        let mut pole = Y;
+        let mut last = None;
+        for mm in (-4..=4).rev() {
+            let e = Vec3::new(0.30, mm as f32 * 0.001, 0.);
+            let g = reach(Vec3::ZERO, e, w, w, pole).unwrap();
+            assert!(g.pole.dot(Y) > 0.999);
+            if let Some(p) = last {
+                assert!(g.elbow.dist(p) < 0.001);
+            }
+            last = Some(g.elbow);
+            pole = g.pole;
+        }
+    }
+
+    #[test]
+    fn angular_limit_is_continuous_for_hands_and_feet() {
+        for limits in [[0.35, 0.35], [0.79, 0.87]] {
+            let e = X.scale(0.29);
+            let w = X.scale(0.55);
+            let mut last = None;
+            for step in -25..=25 {
+                let r = Quat::from_axis_angle(Z, limits[0] + step as f32 * 0.001);
+                let goal = ArmGoal {
+                    elbow: r.rotate_vec(e),
+                    wrist: r.rotate_vec(w),
+                    pole: Y,
+                };
+                let (g, a, b) = contact_rotations(Vec3::ZERO, e, w, goal, limits, -1.);
+                assert!(
+                    quat_angle_rad(a) <= limits[0] + 1e-5 && quat_angle_rad(b) <= limits[1] + 1e-5
+                );
+                assert!(g.wrist.y > 0.15);
+                assert!((g.elbow.dist(Vec3::ZERO) - 0.29).abs() < 1e-5);
+                assert!((g.wrist.dist(g.elbow) - 0.26).abs() < 1e-5);
+                if let Some(p) = last {
+                    assert!(g.wrist.dist(p) < 0.001);
+                }
+                last = Some(g.wrist);
+            }
+        }
+    }
+
+    #[test]
+    fn floor_has_priority_over_soft_joint_limit() {
+        let e = X.scale(0.3);
+        let w = X.scale(0.56);
+        let g = ArmGoal {
+            elbow: Z.scale(0.30),
+            wrist: Z.scale(0.56),
+            pole: Y,
+        };
+        let (actual, _, _) = contact_rotations(Vec3::ZERO, e, w, g, [0.79, 0.87], 0.49);
+        assert!(actual.wrist.z >= 0.49 && actual.wrist.z < 0.491);
+    }
+
+    #[test]
+    fn smooth_and_antipodal_channels_remain_intact() {
+        let mut keys = vec![Quat::IDENTITY; 40];
+        keys[39] = Quat::new(0., 0., 0., -1.);
+        assert_eq!(seam_width(&keys, 30., 0.035, 2., rotation_gap), 0);
+        let mut v = vec![Vec3::ZERO; 40];
+        v[39] = X.scale(0.004);
+        assert_eq!(seam_width(&v, 30., 0.002, 0.1, Vec3::dist), 0);
+        assert_eq!(seam_width::<Vec3>(&[], 30., 0.002, 0.1, Vec3::dist), 0);
+        let mut line: Vec<_> = (0..60).map(|i| X.scale(0.001 * i as f32)).collect();
+        let initial = line.clone();
+        let width = seam_width(&line, 30., 0.002, 0.085, Vec3::dist);
+        let gap = line[59].sub(line[0]);
+        bridge_edges(&mut line, width, |v, w| v.add(gap.scale(w)));
+        assert_eq!(&line[15..45], &initial[15..45]);
+        assert!(line[0].dist(line[59]) < 0.004);
+    }
+
+    fn peak<T: Copy>(v: &[T], dist: impl Fn(T, T) -> f32) -> (f32, f32) {
+        let gap = dist(v[0], v[v.len() - 1]);
+        let interior = v.windows(2).map(|x| dist(x[0], x[1])).fold(0_f32, f32::max);
+        (gap, interior)
+    }
+    #[test]
+    fn measure_bundled_loop_edges() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        if !root.is_dir() {
+            return;
+        }
+        let mut total = 0;
+        for dir in std::fs::read_dir(&root).unwrap().flatten() {
+            if !dir.path().is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                let path = file.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("panim") {
+                    continue;
+                }
+                let clip = crate::pack::parse_panim(&std::fs::read(&path).unwrap()).unwrap();
+                total += 1;
+                let (n, _) = loop_grid(&clip.actors, clip.frame_count, clip.fps, clip.looping);
+                if !clip.looping || n != clip.frame_count {
+                    continue;
+                }
+                for (id, actor) in clip.actors.iter().enumerate() {
+                    let mut out = actor.clone();
+                    repair_loop(&mut out, clip.fps);
+                    for (a, b) in actor.tracks.iter().zip(&out.tracks) {
+                        let report =
+                            |unit: &str, (old, inside): (f32, f32), (new, after): (f32, f32)| {
+                                assert!(new < old && after <= old + 1e-4);
+                                println!(
+                                    "EDGE;{};{id};{};{unit};{old:.5};{new:.5};{inside:.5};{after:.5}",
+                                    path.strip_prefix(&root).unwrap().display(),
+                                    a.bone_hash
+                                );
+                            };
+                        if let (Some(x), Some(y)) = (&a.rot, &b.rot)
+                            && x != y
+                        {
+                            let angle = |p, q| rotation_gap(p, q).to_degrees();
+                            assert!(y.iter().all(|q| finite_quat(*q)));
+                            assert_eq!(x[x.len() / 2], y[y.len() / 2]);
+                            report("deg", peak(x, angle), peak(y, angle));
+                        }
+                        if let (Some(x), Some(y)) = (&a.trans, &b.trans)
+                            && x != y
+                        {
+                            let mm = |p: Vec3, q| 1000. * p.dist(q);
+                            assert!(y.iter().all(|p| finite_vec(*p)));
+                            report("mm", peak(x, mm), peak(y, mm));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(total > 0);
+    }
+}
+
+fn reach(s: Vec3, e: Vec3, w: Vec3, target: Vec3, old_pole: Vec3) -> Option<ArmGoal> {
+    let a = s.dist(e);
+    let b = e.dist(w);
+    if !(0.05..1.0).contains(&a) || !(0.05..1.0).contains(&b) {
+        return None;
+    }
+    let initial = unit_vec(w.sub(s)).or_else(|| unit_vec(e.sub(s)))?;
+    let direction = unit_vec(target.sub(s)).unwrap_or(initial);
+    let rejection = |p: Vec3, n: Vec3| p.sub(n.scale(n.dot(p)));
+    let bend = rejection(e.sub(s), initial);
+    let pole = stable_pole(bend, direction, old_pole)
+        .or_else(|| unit_vec(rejection(Vec3::new(0., 0., -1.), direction)))
+        .or_else(|| unit_vec(rejection(Vec3::new(0., 1., 0.), direction)))?;
+    // Never stretch a segment. Preserve ordinary bends exactly.
+    let radius = |deg: f32| (a * a + b * b + 2. * a * b * deg.to_radians().cos()).sqrt();
+    let d = s.dist(target).clamp(radius(150.), a + b);
+    let d = if d > radius(8.) {
+        let cos = ((d * d - a * a - b * b) / (2. * a * b)).clamp(-1., 1.);
+        radius(guarded_bend(cos.acos().to_degrees()))
+    } else { d };
+    let x = (a * a - b * b + d * d) / (2. * d);
+    let y = (a * a - x * x).max(0.).sqrt();
+    Some(ArmGoal {
+        elbow: s.add(direction.scale(x)).add(pole.scale(y)),
+        wrist: s.add(direction.scale(d)),
+        pole,
+    })
+}
+
+fn contact_goal(
+    arm: ArmChainState,
+    palm: Vec3,
+    bodies: &[Body; 2],
+    prev: HandHistory,
+    dt: f32,
+    floor_z: f32,
+) -> Option<ArmGoal> {
+    let ArmChainState {
+        shoulder: s,
+        elbow: e,
+        wrist: w,
+        ..
+    } = arm;
+    let min_z = floor_z + 0.030_f32.max(0.035 - palm.z) + 0.001;
+    let probes = [(Vec3::ZERO, 0.026), (palm.scale(0.5), 0.032), (palm, 0.035)];
+    let project = |mut p: Vec3| {
+        for c in bodies.iter().flat_map(Body::iter) {
+            for (off, r) in probes {
+                p = p.add(c.push(p.add(off), r, s.sub(p)));
+            }
+        }
+        p.z = p.z.max(min_z);
+        p
+    };
+    let penetration = |p: Vec3| {
+        bodies
+            .iter()
+            .flat_map(Body::iter)
+            .flat_map(|c| probes.map(|(off,r)| c.push(p.add(off), r, s.sub(p)).len_sq()))
+            .fold(0.0_f32, f32::max)
+            .sqrt()
+    };
+    // Stabilize the intended support first. Body collisions and the floor
+    // remain authoritative. Do not feed the anchor back into collision history.
+    let supported = w.add(prev.support);
+    let raw = project(supported).sub(supported);
+    // Allow deep intersections to reach the surface. Keep the 14 cm budget
+    // for ordinary contacts, including release of the filtered offset.
+    let budget = raw.len_sq().sqrt().clamp(0.14, 0.195);
+    let offset = prev
+        .offset
+        .lerp(raw, 1. - (-dt.clamp(0.004, 0.05) / 0.055).exp());
+    if offset.len_sq().max(raw.len_sq()).max(prev.support.len_sq()) < 1e-10 && !nearly_straight(s, e, w) {
+        return None;
+    }
+    let mut target = supported.add(offset);
+    let mut best = None;
+    let mut score = f32::INFINITY;
+    // Re-project after filtering so smoothing cannot leave a feasible
+    // contact inside. Alternate reach and contact for intersecting proxies.
+    for _ in 0..6 {
+        let p = project(target);
+        let delta = p.sub(w);
+        let mut constrained = w.add(delta.scale(budget / delta.len_sq().sqrt().max(budget)));
+        // Floor takes precedence over smoothing, the collision budget and reach.
+        constrained.z = constrained.z.max(min_z);
+        let mut goal = reach(s, e, w, constrained, prev.pole)?;
+        if goal.wrist.z < min_z {
+            // Intersect the reachable sphere with the floor plane.
+            let r = s.dist(goal.wrist);
+            let dz = (min_z - s.z).min(r);
+            let xy = (r * r - dz * dz).max(0.).sqrt();
+            let dir = unit_vec(Vec3::new(constrained.x - s.x, constrained.y - s.y, 0.))
+                .unwrap_or(Vec3::new(1., 0., 0.));
+            let mut projected = s.add(dir.scale(xy));
+            projected.z = s.z + dz;
+            goal = reach(s, e, w, projected, prev.pole)?;
+        }
+        let error = penetration(goal.wrist);
+        if error < score {
+            score = error;
+            best = Some(goal)
+        }
+        if error < 0.0001 {
+            break;
+        }
+        target = goal.wrist;
+    }
+    // Do not trade a shallow contact for a deeper one in a narrow gap.
+    if w.z >= min_z && score > penetration(w) + 0.0001 {
+        None
+    } else {
+        best
+    }
+}
+
+struct ContactRig {
+    palm_supports: [SupportMemory; 2],
+    foot_supports: [SupportMemory; 2],
+    torso: [i32; 8],
+    legs: [[i32; 3]; 2],
+    arms: [Option<[i32; 4]>; 2],
+    body: std::cell::Cell<Body>,
+    // Retain the previous input as well as this frame's output so a second
+    // hook in one frame never filters or flexes the same target twice.
+    hands: [std::cell::Cell<(HandHistory, HandHistory)>; 2],
+}
+
+impl ContactRig {
+    fn resolve(skel: usize) -> Self {
+        let id = |name: &str| {
+            if skel == 0 {
+                -1
+            } else {
+                bone_index_from_tag(skel, joaat32(name)).unwrap_or(-1)
+            }
+        };
+        let limb = |side: &str, n: &str| id(&format!("SKEL_{side}_{n}"));
+        let arms = ["L", "R"].map(|side| {
+            let ids = ["Clavicle", "UpperArm", "Forearm", "Hand"].map(|n| limb(side, n));
+            (ids[0] >= 0
+                && ids
+                    .windows(2)
+                    .all(|p| p[1] >= 0 && part0_parent(skel, p[1]) == p[0]))
+            .then_some(ids)
+        });
+        Self {
+            palm_supports: Default::default(),
+            foot_supports: Default::default(),
+            torso: [
+                "SKEL_Pelvis",
+                "SKEL_Spine1",
+                "SKEL_Spine2",
+                "SKEL_Spine3",
+                "SKEL_Spine4",
+                "SKEL_Spine5",
+                "SKEL_Head",
+                "SKEL_Neck0",
+            ]
+            .map(id),
+            legs: ["L", "R"].map(|side| ["Thigh", "Calf", "Foot"].map(|n| limb(side, n))),
+            arms,
+            body: Default::default(),
+            hands: Default::default(),
+        }
+    }
+}
+
+// Object buffers belong exclusively to the current hook. Exchange only
+// value snapshots in a common world frame under DRIVER, never partner pointers.
+unsafe fn solve_contacts(
+    st: &DriverState,
+    idx: usize,
+    actor: &ActorPoseSlot,
+    origin: Vec3,
+    yaw: f32,
+    contacts: &mut [FingerContact; 2],
+) {
+    let skel = actor.skel;
+    let rig = &actor.limb_helpers.contacts;
+    let (Some(buf), Some(n), Some(count)) = (
+        unsafe { rd::<usize>(skel) },
+        unsafe { rd::<i32>(skel + 0x1D8) },
+        unsafe { rd::<i32>(skel + 0x1D0) },
+    ) else {
+        return;
+    };
+    if idx > 1
+        || !is_valid_ptr(buf)
+        || n <= 0
+        || count <= 0
+        || count > unsafe { rd::<i32>(skel + 0x1D4) }.unwrap_or(0)
+    {
+        return;
+    }
+    let n = n as usize;
+    let objects = buf + n * 0x30 + 0x30;
+    let remap = objects + n * 0x30;
+    let slot = |i: i32| -> Option<usize> {
+        if !(0..count).contains(&i) {
+            return None;
+        }
+        let k = unsafe { rd::<i16>(remap + i as usize * 2) }? as usize;
+        (k < n).then_some(k)
+    };
+    let world = Quat::from_axis_angle(Vec3::new(0., 0., 1.), yaw);
+    let read = |i: i32| -> Option<(Quat, Vec3, usize)> {
+        let k = slot(i)?;
+        let ptr = objects + k * 0x30;
+        let [x, y, z, w] = unsafe { rd::<[f32; 4]>(ptr) }?;
+        let q = unit_quat(world.mul(Quat::new(x, y, z, w)))?;
+        let [x, y, z] = unsafe { rd::<[f32; 3]>(ptr + 0x10) }?;
+        let t = origin.add(world.rotate_vec(Vec3::new(x, y, z)));
+        finite_vec(t).then_some((q, t, buf + k * 0x30))
+    };
+    let mut body = Body {
+        frame: st.sim_frame,
+        ..Default::default()
+    };
+    let spine = rig.torso.map(read);
+    let scale = match (spine[1], spine[5]) {
+        (Some((_, a, _)), Some((_, b, _))) => (a.dist(b) / 0.30).clamp(0.8, 1.2),
+        _ => 1.,
+    };
+    let torso = spine.map(|entry| entry.map(|(q, p, _)| (q, p)));
+    body.add_torso(torso, scale);
+    body.add_front(torso, scale);
+    let other = st.actors.get(1 - idx)
+        .and_then(Option::as_ref)
+        .map(|a| a.limb_helpers.contacts.body.get())
+        .filter(|b| st.sim_frame.wrapping_sub(b.frame) <= 1)
+        .unwrap_or_default();
+    // The actor origin already includes lift, clip offset and individual nudges.
+    // The shared support plane follows only the unlifted stage anchor.
+    let floor_z = st.anchor.z - 0.96;
+    let tracked = |i| actor.resolved.iter().find(|b| b.bone_idx == i);
+    let support = |memory: &SupportMemory, (point,gap): (Vec3,f32), weight:f32| {
+        support_offset(memory, st.sim_frame, st.last_dt_secs, st.anchor, st.anchor_yaw,
+            point, gap, st.blend >= 1. && weight > 0.).scale(weight)
+    };
+    for (side, (ids, memory)) in rig.legs.iter().zip(&rig.foot_supports).enumerate() {
+        let [Some((u, hip, up)), Some((f, knee, fp)), foot] = ids.map(read) else {
+            continue;
+        };
+        let mut end = knee;
+        if let (Some((parent, _, _)), Some((h, ankle, hp)), Some(rb)) =
+            (spine[0], foot, tracked(ids[2]))
+        {
+            if tracked(ids[0]).is_some() && tracked(ids[1]).is_some()
+                && part0_parent(skel, ids[0]) == rig.torso[0]
+                && part0_parent(skel, ids[1]) == ids[0]
+                && part0_parent(skel, ids[2]) == ids[1]
+            {
+                let toe = h.rotate_vec(Vec3::new(0.10 * scale, 0., 0.));
+                let shift = support(memory, foot_support(ankle, h, scale, floor_z),
+                    support_reach_weight(hip,knee,ankle));
+                let mut target = ankle.add(shift);
+                for c in other.thighs.iter().flatten() {
+                    for off in [Vec3::ZERO, toe] {
+                        let push = c.push(target.add(off), 0.038 * scale, hip.sub(ankle));
+                        let depth = push.len_sq().sqrt();
+                        target = target.add(push.scale(smoothstep((depth - 0.004) / 0.018)));
+                    }
+                }
+                let delta = target.sub(ankle);
+                let target = ankle.add(delta.scale(0.035 / ankle.dist(target).max(0.035)));
+                let pole = u.rotate_vec(Vec3::new(0., 1., 0.));
+                if (nearly_straight(hip, knee, ankle) || target.dist(ankle) > 0.0001)
+                    && let Some(g) = reach(hip, knee, ankle, target, pole)
+                {
+                    let (g, du, df) = contact_rotations(hip, knee, ankle, g, [0.35; 2], f32::NEG_INFINITY);
+                    if finite_quat(du) && finite_quat(df) {
+                        let thigh = du.mul(u);
+                        let calf = df.mul(f);
+                        let locals = [
+                            parent.conj().mul(thigh),
+                            thigh.conj().mul(calf),
+                            bound_distal(rb.q_def, calf.conj().mul(h), true, false),
+                        ];
+                        if locals.iter().all(|q| finite_quat(*q)) {
+                            for (dst, q) in [up, fp, hp].into_iter().zip(locals) {
+                                let q = q.normalize();
+                                unsafe { std::ptr::write_unaligned(dst as *mut [f32; 4], [q.x, q.y, q.z, q.w]) };
+                            }
+                            end = g.elbow;
+                        }
+                    }
+                }
+            }
+        }
+        body.add_thigh(side, hip, end, scale);
+    }
+    rig.body.set(body);
+    for (((chain, history), contact), memory) in rig.arms.iter().zip(&rig.hands)
+        .zip(contacts.iter_mut()).zip(&rig.palm_supports) {
+        let Some(ids) = chain else { continue };
+        let touch = |w: Vec3, h: Quat| {
+            let palm = w.add(h.rotate_vec(Vec3::new(0.062 * scale, 0., 0.)));
+            finger_contact(w, palm, floor_z, [&body, &other])
+        };
+        if let Some((h, w, _)) = read(ids[3]) {
+            *contact = touch(w, h);
+        }
+        // Every rotation written here must be restored by the clip on the
+        // next hook, including repeated updates of one simulation frame.
+        if !ids[1..]
+            .iter()
+            .all(|i| actor.resolved.iter().any(|b| b.bone_idx == *i))
+        {
+            continue;
+        }
+        let [
+            Some((parent, _, _)),
+            Some((u, s, up)),
+            Some((f, e, fp)),
+            Some((h, w, hp)),
+        ] = ids.map(read)
+        else {
+            continue;
+        };
+        let (prior, last) = history.get();
+        let mut prev = if last.frame == Some(st.sim_frame) {
+            prior
+        } else if last.frame == Some(st.sim_frame.wrapping_sub(1)) {
+            last
+        } else {
+            HandHistory::default()
+        };
+        // At full extension the elbow plane is undefined. The forearm
+        // bends toward local +Y on both rigs, so the elbow lies on -Y.
+        if unit_vec(prev.pole).is_none() {
+            prev.pole = u.rotate_vec(Vec3::new(0., -1., 0.));
+        }
+        let arm = ArmChainState {
+            shoulder: s,
+            elbow: e,
+            wrist: w,
+            hand_orientation: h,
+        };
+        history.set((prev, HandHistory {
+            frame: Some(st.sim_frame),
+            ..Default::default()
+        }));
+        let Some(hand) = tracked(ids[3]) else { continue };
+        let palm_axis = Vec3::new(0.062 * scale, 0., 0.);
+        let mut palm = h.rotate_vec(palm_axis);
+        prev.support = support(memory, palm_support(w, palm, floor_z),
+            support_reach_weight(s,e,w));
+        let mut result = None;
+        let mut required = floor_z + 0.030_f32.max(0.035 - palm.z);
+        for pass in 0..6 {
+            let goal = contact_goal(arm, palm, &[body, other], prev, st.last_dt_secs, floor_z);
+            let Some(g) = goal else { break };
+            let (g, du, df) = contact_rotations(s, e, w, g, [0.79, 0.87], required);
+            let un = du.mul(u);
+            let fore = df.mul(f);
+            // Do not compress an already softened rotation a second time.
+            let local = bound_distal(hand.q_def, fore.conj().mul(h), false, false);
+            let locals = [parent.conj().mul(un), un.conj().mul(fore), local];
+            result = Some((g, locals));
+            let actual = fore.mul(local).rotate_vec(palm_axis);
+            if g.wrist.z >= floor_z + 0.030_f32.max(0.035 - actual.z)
+                && actual.dist(palm) < 0.001
+            {
+                break;
+            }
+            palm = actual;
+            required = floor_z + 0.030_f32.max(0.035 - palm.z);
+            if pass == 4 && g.wrist.z < required {
+                // Last resort if wrist orientation and floor projection oscillate.
+                // Clear even a vertically downward palm on the final solve.
+                palm = Vec3::new(0., 0., -0.062 * scale);
+                required = floor_z + 0.035 - palm.z;
+            }
+        }
+        let Some((g, locals)) = result else { continue };
+        if !locals.iter().all(|q| finite_quat(*q)) {
+            continue;
+        }
+        for (dst, q) in [up, fp, hp].into_iter().zip(locals) {
+            let q = q.normalize();
+            unsafe { std::ptr::write_unaligned(dst as *mut [f32; 4], [q.x, q.y, q.z, q.w]) };
+        }
+        *contact = touch(g.wrist, parent.mul(locals[0]).mul(locals[1]).mul(locals[2]).normalize());
+        history.set((prev, HandHistory {
+            frame: Some(st.sim_frame),
+            offset: g.wrist.sub(w).sub(prev.support),
+            support: Vec3::ZERO,
+            pole: g.pole,
+        }));
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FingerContact {
+    floor: f32,
+    body: f32,
+}
+
+fn finger_contact(wrist: Vec3, palm: Vec3, floor_z: f32, bodies: [&Body; 2]) -> FingerContact {
+    let clearance = (wrist.z - 0.030).min(palm.z - 0.035) - floor_z;
+    let floor = 1. - smoothstep((clearance - 0.003) / 0.032);
+    let mut body = 0_f32;
+    for c in bodies.into_iter().flat_map(Body::iter) {
+        let ab = c.b.sub(c.a);
+        for (p, r) in [(wrist, 0.026), (palm, 0.035)] {
+            let t = (p.sub(c.a).dot(ab) / ab.len_sq().max(1e-10)).clamp(0., 1.);
+            let gap = p.dist(c.a.add(ab.scale(t))) - c.r - r;
+            body = body.max(1. - smoothstep((gap - 0.005) / 0.025));
+        }
+    }
+    FingerContact { floor, body }
+}
+
+// Maximum angular excursion from frame zero, measured once at stage load.
+// atan2 keeps sub-degree motion measurable even near the identity; q and -q agree.
+fn digit_weight(keys: Option<&[Quat]>, toe: bool) -> f32 {
+    let Some((first, rest)) = keys.and_then(|k| k.split_first()) else {
+        return 1.;
+    };
+    let mut peak = 0_f32;
+    for q in rest {
+        let d = first.conj().mul(*q);
+        let sin = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt();
+        peak = peak.max(2. * sin.atan2(d.w.abs()).to_degrees());
+        if peak >= if toe { 0.001 } else { 2. } {
+            return 0.;
+        }
+    }
+    if toe {
+        1.
+    } else {
+        1. - smoothstep((peak - 0.15) / 1.85)
+    }
+}
+
+fn finger_pose(
+    q: Quat,
+    digit: usize,
+    joint: usize,
+    side: usize,
+    c: FingerContact,
+    weight: f32,
+) -> Quat {
+    if weight <= 0. {
+        return q;
+    }
+    // Both rigs curl about -Z. Finger10/20/30/40 are metacarpals;
+    // their bind spread and roll must survive even on a flat track.
+    let z = Vec3::new(0., 0., 1.);
+    let mirror = if side == 0 { 1. } else { -1. };
+    let extra = (1. - c.floor) * (1. + 0.42 * c.body);
+    let delta = if digit == 0 && joint == 0 {
+        Quat::from_axis_angle(Vec3::new(0., 1., 0.), mirror * 0.085 * extra)
+    } else if joint == 0 {
+        Quat::from_axis_angle(z, -0.012 * digit as f32 * extra)
+    } else {
+        let rest = if digit == 0 {
+            [0., 19., 13.]
+        } else {
+            [0., 14. + 3. * digit as f32, 18. + 4. * digit as f32]
+        };
+        let Some(&angle) = rest.get(joint) else { return q };
+        let target = -angle * extra - 3. * c.floor;
+        let twist = wrap_clavicle_deg(2. * q.z.atan2(q.w).to_degrees());
+        // Retain intentional static grasps. Only bias their flexion, never erase them.
+        let limit = if digit == 0 {
+            6.
+        } else {
+            10. + 2. * digit as f32 + 7. * c.floor + 3. * c.body
+        };
+        Quat::from_axis_angle(
+            z,
+            ((target - twist).clamp(-limit, limit) * 0.78).to_radians(),
+        )
+    };
+    q.mul(scaled_quat_delta(delta, weight)).normalize()
+}
+
+fn toe_pose(q: Quat, toe: Quat, ankle: Quat, child: bool, outer: bool, weight: f32) -> Quat {
+    if weight <= 0. {
+        return q;
+    }
+    let pitch = |d: Quat| wrap_clavicle_deg(2. * d.z.atan2(d.w).to_degrees());
+    // Children already inherit 100% of Toe0. Allow slight lag, not a second full bend.
+    let follow = if child { -0.22 } else { 0.78 };
+    let gain = if outer { 0.80 } else { 1. };
+    let deg = (follow * pitch(toe) - 0.12 * pitch(ankle)).clamp(-10., 10.);
+    q.mul(Quat::from_axis_angle(
+        Vec3::new(0., 0., 1.),
+        (deg * gain * weight).to_radians(),
+    ))
+    .normalize()
+}
+
+#[derive(Clone, Copy)]
+enum DigitKind {
+    Finger(usize, usize),
+    Base,
+    Toe {
+        base: BreastBoneDef,
+        foot: BreastBoneDef,
+        child: bool,
+        outer: bool,
+    },
+}
+
+struct Digit {
+    bone: BreastBoneDef,
+    side: usize,
+    kind: DigitKind,
+    // Index into current/previous resolved bones and procedural influence.
+    tracks: [(Option<usize>, f32); 2],
+}
+
+#[derive(Default)]
+struct DigitRig {
+    bones: Vec<Digit>,
+    links: Vec<(RollLink, Option<BreastBoneDef>)>,
+}
+
+impl DigitRig {
+    fn resolve(
+        skel: usize,
+        clip: &ActorClip,
+        resolved: &[ResolvedBone],
+        old: Option<&ActorClip>,
+        prev: &[ResolvedBone],
+    ) -> Self {
+        let mut rig = Self::default();
+        let count = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
+        let def = |name: &str| {
+            resolve_bone_def_by_name(skel, name).filter(|b| (0..count).contains(&b.bone_idx))
+        };
+        let parent = |b: BreastBoneDef| part0_parent(skel, b.bone_idx);
+        for (side, label) in ["L", "R"].into_iter().enumerate() {
+            let mut add = |bone: BreastBoneDef, kind: DigitKind| {
+                let info = |src: Option<&ActorClip>, bones: &[ResolvedBone]| {
+                    let i = bones.iter().position(|b| b.bone_idx == bone.bone_idx);
+                    let keys = i.and_then(|j| src?.tracks.get(bones.get(j)?.track_idx)?.rot.as_deref());
+                    (
+                        i,
+                        digit_weight(keys, !matches!(kind, DigitKind::Finger(..))),
+                    )
+                };
+                rig.bones.push(Digit {
+                    bone,
+                    side,
+                    kind,
+                    tracks: [info(Some(clip), resolved), info(old, prev)],
+                });
+            };
+            let sk = |name: &str| def(&format!("SKEL_{label}_{name}"));
+            if let (Some(foot), Some(base)) = (sk("Foot"), sk("Toe0"))
+                && parent(base) == foot.bone_idx
+            {
+                add(base, DigitKind::Base);
+                for (outer, name) in [(false, "Toe10"), (true, "Toe20")] {
+                    let Some(bone) = sk(name) else { continue };
+                    let child = parent(bone) == base.bone_idx;
+                    if child || parent(bone) == foot.bone_idx {
+                        add(
+                            bone,
+                            DigitKind::Toe {
+                                base,
+                                foot,
+                                child,
+                                outer,
+                            },
+                        );
+                    }
+                }
+            }
+            if let Some(hand) = sk("Hand") {
+                for digit in 0..5 {
+                    let mut expected = hand.bone_idx;
+                    for joint in 0..3 {
+                        let Some(b) = sk(&format!("Finger{digit}{joint}")) else {
+                            break;
+                        };
+                        if parent(b) != expected {
+                            break;
+                        }
+                        add(b, DigitKind::Finger(digit, joint));
+                        expected = b.bone_idx;
+                    }
+                }
+            }
+            for &name in DIGIT_HELPERS {
+                let Some(tail) = name.get(5..).filter(|_| name.get(3..4) == Some(label)) else {
+                    continue;
+                };
+                let Some(bone) = def(name) else { continue };
+                let driver_name = match tail {
+                    "ToeCrease" | "Toe" => "Toe0",
+                    "HandSide" => "Finger40",
+                    _ => match tail.get(..8) { Some(prefix) => prefix, None => continue },
+                };
+                let Some(mut driver) = sk(driver_name) else {
+                    continue;
+                };
+                // A crease under a metacarpal is a sibling of the moving knuckle.
+                // Prefer that joint over the usually static metacarpal.
+                if driver_name.starts_with("Finger")
+                    && driver_name.ends_with('0')
+                    && driver_name != "Finger00"
+                    && parent(bone) == driver.bone_idx
+                    && let Some(stem) = driver_name.strip_suffix('0')
+                    && let Some(knuckle) = sk(&format!("{stem}1"))
+                    && parent(knuckle) == driver.bone_idx
+                {
+                    driver = knuckle;
+                }
+                if !rig.bones.iter().any(|d| d.bone.bone_idx == driver.bone_idx) {
+                    continue;
+                }
+                let child = parent(bone) == driver.bone_idx;
+                if !child && (parent(driver) < 0 || parent(bone) != parent(driver)) {
+                    continue;
+                }
+                let gain = if tail.starts_with("Toe") {
+                    0.48
+                } else if tail.ends_with("Stretch") || tail == "HandSide" {
+                    0.20
+                } else {
+                    0.34
+                };
+                let ankle = if driver_name == "Toe0" {
+                    sk("Foot")
+                } else {
+                    None
+                };
+                rig.links.push((
+                    RollLink {
+                        bone,
+                        driver,
+                        axis: Vec3::new(0., 0., 1.),
+                        parent_bind: if child { driver.q_def } else { Quat::IDENTITY },
+                        parent_weight: if child { 1. } else { -1. },
+                        weight: if child { 1. - gain } else { gain },
+                        bend: true,
+                        parent_bend: true,
+                    },
+                    ankle,
+                ));
+            }
+        }
+        rig
+    }
+}
+
+struct DigitFrame {
+    contacts: [FingerContact; 2],
+    cursor: (usize, usize, f32),
+    previous: (usize, usize, f32),
+    blend: f32,
+}
+
+fn apply_digits(
+    actor: &ActorPoseSlot,
+    frame: DigitFrame,
+    read: impl Fn(i32) -> Option<Quat>,
+    write: impl Fn(BreastBoneDef, Quat),
+) {
+    let rig = &actor.limb_helpers.digits;
+    for d in &rig.bones {
+        // Keep the main sampler's exact output for live rotation channels.
+        let [current, previous] = d.tracks;
+        if frame.blend >= 1. && current.1 == 0. {
+            continue;
+        }
+        let Some(&contact) = frame.contacts.get(d.side) else { continue };
+        let pose = |(index, weight): (Option<usize>, f32), clip: &ActorClip, bones: &[ResolvedBone], cursor, period| {
+            let q = index
+                .and_then(|i| bones.get(i))
+                .and_then(|rb| rb.sample_checked(clip, cursor, period).0)
+                .unwrap_or(d.bone.q_def)
+                .normalize();
+            match d.kind {
+                DigitKind::Finger(f, j) => {
+                    finger_pose(q, f, j, d.side, contact, weight)
+                }
+                DigitKind::Base => q,
+                DigitKind::Toe {
+                    base,
+                    foot,
+                    child,
+                    outer,
+                } => {
+                    let delta =
+                        |b: BreastBoneDef| b.q_def.conj().mul(read(b.bone_idx).unwrap_or(b.q_def));
+                    toe_pose(q, delta(base), delta(foot), child, outer, weight)
+                }
+            }
+        };
+        let mut q = pose(current, &actor.clip, &actor.resolved, frame.cursor, actor.upper.period);
+        if frame.blend < 1.
+            && let Some(old) = &actor.prev_clip
+        {
+            q = pose(previous, old, &actor.prev_resolved, frame.previous, actor.upper.previous_period).slerp(q, frame.blend);
+        }
+        if finite_quat(q) {
+            write(d.bone, q);
+        }
+    }
+    for (link, ankle) in &rig.links {
+        if actor
+            .resolved
+            .iter()
+            .any(|b| b.bone_idx == link.bone.bone_idx)
+        {
+            continue;
+        }
+        if let Some(mut q) = read(link.driver.bone_idx).and_then(|q| link.local(q)) {
+            if let Some(foot) = ankle
+                && let Some(local) = read(foot.bone_idx)
+            {
+                // Add a small crease response even when Toe0 is static.
+                let ankle_delta = foot.q_def.conj().mul(local);
+                let pitch = toe_pose(
+                    Quat::IDENTITY,
+                    Quat::IDENTITY,
+                    ankle_delta,
+                    true,
+                    false,
+                    0.45,
+                );
+                let basis = link.parent_bind.conj().mul(link.driver.q_def);
+                q = basis.mul(pitch).mul(basis.conj()).mul(q).normalize();
+            }
+            if finite_quat(q) {
+                write(link.bone, q);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod digit_tests {
+    use super::*;
+    fn bend(deg: f32) -> Quat {
+        Quat::from_axis_angle(Vec3::new(0., 0., 1.), deg.to_radians())
+    }
+
+    #[test]
+    fn missing_and_flat_fingers_relax_but_small_motion_fades_out() {
+        let q = bend(-4.);
+        let neg = Quat::new(-q.x, -q.y, -q.z, -q.w);
+        assert_eq!(digit_weight(None, false), 1.);
+        assert_eq!(digit_weight(Some(&[q, neg, q]), false), 1.);
+        let partial = digit_weight(Some(&[q, bend(-5.)]), false);
+        assert!(partial > 0. && partial < 1.);
+        let pose = |i| finger_pose(q, i, 1, 0, FingerContact::default(), 1.);
+        assert!(pose(1).z < q.z && pose(4).z < pose(1).z);
+        let thumb = |side| finger_pose(Quat::IDENTITY, 0, 0, side, FingerContact::default(), 1.);
+        assert!(thumb(0).y > 0. && thumb(1).y < 0.);
+    }
+
+    #[test]
+    fn animated_finger_and_toe_preserve_authored_rotation() {
+        let keys = [bend(-8.), bend(-16.), bend(-8.)];
+        for q in keys {
+            let w = digit_weight(Some(&keys), false);
+            assert_eq!(w, 0.);
+            let c = FingerContact {
+                floor: 1.,
+                body: 1.,
+            };
+            assert_eq!(finger_pose(q, 4, 2, 1, c, w).z, q.z);
+            let tw = digit_weight(Some(&[q, q.mul(bend(0.01))]), true);
+            assert_eq!(tw, 0.);
+            assert_eq!(toe_pose(q, bend(30.), bend(40.), true, false, tw).z, q.z);
+        }
+    }
+
+    #[test]
+    fn toe10_and_toe20_inherit_without_doubling_and_respond_to_ankle() {
+        let q = Quat::IDENTITY;
+        let w = digit_weight(Some(&[q, q]), true);
+        assert_eq!(w, 1.);
+        for outer in [false, true] {
+            let local = toe_pose(q, bend(20.), q, true, outer, w);
+            let net = bend(20.).mul(local);
+            assert!(net.z > 0. && net.z < bend(20.).z);
+            assert!(toe_pose(q, bend(20.), q, false, outer, w).z > 0.);
+            assert!(toe_pose(q, q, bend(20.), true, outer, w).z < 0.);
+            assert_eq!(toe_pose(q, q, q, true, outer, w).z, 0.);
+        }
+    }
+
+    #[test]
+    fn finger_floor_opens_even_with_body_contact() {
+        let mut b = Body::default();
+        b.add(Vec3::new(0.13, 0., 0.), Vec3::new(0.13, 0., 0.2), 0.095);
+        let p = Vec3::new(0., 0., 0.036);
+        let empty = Body::default();
+        let body = finger_contact(p, p, -1., [&empty, &b]);
+        let floor = finger_contact(p, p, 0., [&empty, &b]);
+        let rest = finger_contact(p, p, -1., [&empty, &empty]);
+        let pose = |c| finger_pose(bend(-20.), 2, 2, 0, c, 1.).z;
+        assert!(pose(body) < pose(rest) && pose(rest) < pose(floor));
+        assert_eq!(
+            pose(floor),
+            pose(FingerContact {
+                floor: 1.,
+                body: 0.
+            })
+        );
+    }
+
+    #[test]
+    fn digit_helpers_do_not_double_inherited_motion() {
+        let bone = BreastBoneDef {
+            bone_idx: 1,
+            q_def: Quat::IDENTITY,
+            t_def: Vec3::ZERO,
+            s_def: Vec3::ONE,
+        };
+        for child in [false, true] {
+            let link = RollLink {
+                bone,
+                driver: bone,
+                axis: Vec3::new(0., 0., 1.),
+                parent_bind: Quat::IDENTITY,
+                parent_weight: if child { 1. } else { -1. },
+                weight: 0.4,
+                bend: true,
+                parent_bend: true,
+            };
+            let local = link.local(bend(-30.)).unwrap();
+            let net = if child { bend(-30.).mul(local) } else { local };
+            assert!((net.z - bend(-12.).z).abs() < 1e-5);
+        }
+    }
+}
+
 struct LimbHelperRig {
+    digits: DigitRig,
+    rolls: Vec<RollLink>,
+    contacts: ContactRig,
     wrists: [Option<WristRollRig>; 2],
     feet: [Option<FootHelperRig>; 2],
+    scapulae: [Option<ScapulaRig>; 2],
+    shoulders: [Option<ShoulderChainRig>; 2],
     reset_helpers: Vec<BreastBoneDef>,
 }
 
 struct ActorPoseSlot {
+    upper: UpperRig,
     ped: usize,
     skel: usize,
     clip: ActorClip,
@@ -577,7 +3566,7 @@ struct DriverState {
     frame_count: u32,
     looping: bool,
     time_secs: f32,
-    prev_time_secs: f32,
+    prev_cursor: (usize, usize, f32),
     blend: f32, // 0..1 cross-fade from prev_clip -> clip
     blend_duration: f32,
     stage_penis_bend_deg: f32,
@@ -605,7 +3594,7 @@ static DRIVER: Mutex<DriverState> = Mutex::new(DriverState {
     frame_count: 1,
     looping: true,
     time_secs: 0.0,
-    prev_time_secs: 0.0,
+    prev_cursor: (0, 0, 0.0),
     blend: 1.0,
     blend_duration: 0.35,
     stage_penis_bend_deg: 0.0,
@@ -690,7 +3679,215 @@ fn resolve_bone_def_by_name(skel: usize, name: &str) -> Option<BreastBoneDef> {
     Some(BreastBoneDef { bone_idx, q_def, t_def, s_def })
 }
 
-fn resolve_limb_helpers(skel: usize) -> LimbHelperRig {
+fn read_part0_bone_name(skel: usize, bone_idx: i32) -> Option<String> {
+    let part0_count = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
+    if bone_idx < 0 || bone_idx >= part0_count {
+        return None;
+    }
+    let sd0 = unsafe { rd::<usize>(skel + 0x18) }.unwrap_or(0);
+    if !is_valid_ptr(sd0) {
+        return None;
+    }
+    let bones_ptr = unsafe { rd::<usize>(sd0 + 0x28) }.unwrap_or(0);
+    if !is_valid_ptr(bones_ptr) {
+        return None;
+    }
+    let rec = bones_ptr + (bone_idx as usize) * 0x50;
+    let name_ptr = unsafe { rd::<usize>(rec + 0x30) }.unwrap_or(0);
+    if !is_valid_ptr(name_ptr) {
+        return None;
+    }
+    let mut buf = [0u8; 64];
+    let mut len = 0usize;
+    while len < buf.len() {
+        let ch = unsafe { rd::<u8>(name_ptr + len) }?;
+        if ch == 0 {
+            break;
+        }
+        buf[len] = ch;
+        len += 1;
+    }
+    if len == 0 {
+        return None;
+    }
+    std::str::from_utf8(&buf[..len]).ok().map(str::to_owned)
+}
+
+fn part0_parent(skel: usize, bone_idx: i32) -> i32 {
+    if bone_idx < 0 {
+        return -1;
+    }
+    let part0_count = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
+    let sd0 = unsafe { rd::<usize>(skel + 0x18) }.unwrap_or(0);
+    let part0_parents = if is_valid_ptr(sd0) { unsafe { rd::<usize>(sd0 + 0x40) }.unwrap_or(0) } else { 0 };
+    let extra_parents = unsafe { rd::<usize>(skel + 0x198) }.unwrap_or(0);
+    unsafe { get_bone_parent(bone_idx, part0_count, part0_parents, extra_parents) }
+}
+
+fn bone_chain_has(skel: usize, bone_idx: i32, ancestor_idx: i32) -> bool {
+    if bone_idx < 0 || ancestor_idx < 0 {
+        return false;
+    }
+    let mut cur = bone_idx;
+    for _ in 0..64 {
+        let par = part0_parent(skel, cur);
+        if par < 0 || par == cur {
+            return false;
+        }
+        if par == ancestor_idx {
+            return true;
+        }
+        cur = par;
+    }
+    false
+}
+
+/// Bind-time rotation of `bone_idx` relative to its ancestor `ancestor_idx` (exclusive).
+fn bone_bind_rot_rel_ancestor(skel: usize, bone_idx: i32, ancestor_idx: i32) -> Option<Quat> {
+    if bone_idx < 0 || ancestor_idx < 0 {
+        return None;
+    }
+    let mut q = Quat::IDENTITY;
+    let mut cur = bone_idx;
+    for _ in 0..64 {
+        if cur == ancestor_idx {
+            return Some(q.normalize());
+        }
+        let (qb, _, _) = read_bone_default(skel, cur);
+        q = qb.mul(q).normalize();
+        let par = part0_parent(skel, cur);
+        if par < 0 || par == cur {
+            return None;
+        }
+        cur = par;
+    }
+    None
+}
+
+fn classify_scapula_mode(has_clavicle: bool, has_spine6: bool) -> ScapulaMode {
+    if has_clavicle {
+        ScapulaMode::InheritClavicle
+    } else if has_spine6 {
+        ScapulaMode::DriveSpine6
+    } else {
+        ScapulaMode::BindOther
+    }
+}
+
+fn classify_shoulder_mode(
+    has_clavicle: bool,
+    has_upperarm: bool,
+    has_spine6: bool,
+    parent_is_shoulder_helper: bool,
+) -> ShoulderHelperMode {
+    if has_clavicle || has_upperarm {
+        ShoulderHelperMode::BindInherited
+    } else if has_spine6 && parent_is_shoulder_helper {
+        ShoulderHelperMode::BindSpineDescendant
+    } else if has_spine6 {
+        ShoulderHelperMode::DriveSpine6
+    } else {
+        ShoulderHelperMode::BindOther
+    }
+}
+
+fn resolve_scapula_rig(skel: usize, side: &str) -> Option<ScapulaRig> {
+    let bone_idx = bone_index_from_tag(skel, joaat32(&format!("SKEL_{side}_Scapula")))?;
+    let (q_def, t_def, s_def) = read_bone_default(skel, bone_idx);
+    let parent_idx = part0_parent(skel, bone_idx);
+    let parent_name = read_part0_bone_name(skel, parent_idx).unwrap_or_else(|| {
+        if parent_idx >= 0 {
+            format!("idx{parent_idx}")
+        } else {
+            "none".to_owned()
+        }
+    });
+    let clavicle_idx = bone_index_from_tag(skel, joaat32(&format!("SKEL_{side}_Clavicle"))).unwrap_or(-1);
+    let spine6_idx = bone_index_from_tag(skel, joaat32("SKEL_Spine6")).unwrap_or(-1);
+    let mode = if parent_idx < 0 {
+        ScapulaMode::Missing
+    } else {
+        classify_scapula_mode(
+            bone_chain_has(skel, bone_idx, clavicle_idx),
+            bone_chain_has(skel, bone_idx, spine6_idx),
+        )
+    };
+    let q_parent_rel_spine6 = if mode == ScapulaMode::DriveSpine6 {
+        bone_bind_rot_rel_ancestor(skel, parent_idx, spine6_idx).unwrap_or(Quat::IDENTITY)
+    } else {
+        Quat::IDENTITY
+    };
+    let bridge = resolve_bone_def_by_name(skel, &format!("BM_{side}_Clavicle"))
+        .filter(|b| b.bone_idx == parent_idx);
+    Some(ScapulaRig {
+        def: BreastBoneDef { bone_idx, q_def, t_def, s_def },
+        bridge,
+        parent_name,
+        mode,
+        q_parent_rel_spine6,
+    })
+}
+
+fn resolve_shoulder_chain(skel: usize, side: &str) -> Option<ShoulderChainRig> {
+    let clavicle_idx = bone_index_from_tag(skel, joaat32(&format!("SKEL_{side}_Clavicle"))).unwrap_or(-1);
+    let upperarm_idx = bone_index_from_tag(skel, joaat32(&format!("SKEL_{side}_UpperArm"))).unwrap_or(-1);
+    let spine6_idx = bone_index_from_tag(skel, joaat32("SKEL_Spine6")).unwrap_or(-1);
+    let mut raw = Vec::new();
+    for i in 1..=3 {
+        let name = format!("RB_{side}_Shoulder0{i}");
+        let Some(bone_idx) = bone_index_from_tag(skel, joaat32(&name)) else { continue };
+        let (q_def, t_def, s_def) = read_bone_default(skel, bone_idx);
+        raw.push((
+            name,
+            bone_idx,
+            part0_parent(skel, bone_idx),
+            BreastBoneDef { bone_idx, q_def, t_def, s_def },
+        ));
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    let helper_indices: Vec<i32> = raw.iter().map(|r| r.1).collect();
+    let mut helpers = Vec::with_capacity(raw.len());
+    let mut summary = String::new();
+    for (name, bone_idx, parent_idx, def) in raw {
+        let has_clavicle = bone_chain_has(skel, bone_idx, clavicle_idx);
+        let has_upperarm = bone_chain_has(skel, bone_idx, upperarm_idx);
+        let has_spine6 = bone_chain_has(skel, bone_idx, spine6_idx);
+        let parent_is_shoulder_helper = helper_indices.contains(&parent_idx);
+        let mode = classify_shoulder_mode(
+            has_clavicle,
+            has_upperarm,
+            has_spine6,
+            parent_is_shoulder_helper,
+        );
+        let q_parent_rel_spine6 = if mode == ShoulderHelperMode::DriveSpine6 {
+            bone_bind_rot_rel_ancestor(skel, parent_idx, spine6_idx).unwrap_or(Quat::IDENTITY)
+        } else {
+            Quat::IDENTITY
+        };
+        let parent_name = read_part0_bone_name(skel, parent_idx).unwrap_or_else(|| {
+            if parent_idx >= 0 {
+                format!("idx{parent_idx}")
+            } else {
+                "none".to_owned()
+            }
+        });
+        let short_name = name.rsplit('_').next().unwrap_or(name.as_str());
+        if !summary.is_empty() {
+            summary.push(',');
+        }
+        summary.push_str(&format!("{short_name}:{parent_name}/{}", mode.label()));
+        helpers.push(ShoulderHelperRig {
+            def,
+            mode,
+            q_parent_rel_spine6,
+        });
+    }
+    Some(ShoulderChainRig { helpers, summary })
+}
+
+fn resolve_limb_helpers(skel: usize, digits: DigitRig) -> LimbHelperRig {
     let resolve_wrist = |side: &str| -> Option<WristRollRig> {
         let hand_idx = bone_index_from_tag(skel, joaat32(&format!("SKEL_{side}_Hand")))?;
         let (hand_q_def, _, _) = read_bone_default(skel, hand_idx);
@@ -718,14 +3915,21 @@ fn resolve_limb_helpers(skel: usize) -> LimbHelperRig {
         })
     };
     let mut reset_helpers = Vec::with_capacity(HELPER_RESET_BONES.len());
-    for &name in HELPER_RESET_BONES {
+    for &name in HELPER_RESET_BONES.iter().chain(DIGIT_HELPERS) {
         if let Some(def) = resolve_bone_def_by_name(skel, name) {
-            reset_helpers.push(def);
+            if !digits.links.iter().any(|(l, _)| l.bone.bone_idx == def.bone_idx) {
+                reset_helpers.push(def);
+            }
         }
     }
     LimbHelperRig {
+        digits,
+        rolls: resolve_rolls(skel),
+        contacts: ContactRig::resolve(skel),
         wrists: [resolve_wrist("L"), resolve_wrist("R")],
         feet: [resolve_foot("L"), resolve_foot("R")],
+        scapulae: [resolve_scapula_rig(skel, "L"), resolve_scapula_rig(skel, "R")],
+        shoulders: [resolve_shoulder_chain(skel, "L"), resolve_shoulder_chain(skel, "R")],
         reset_helpers,
     }
 }
@@ -1022,7 +4226,11 @@ fn resolve_tracks(skel: usize, clip: &ActorClip) -> Vec<ResolvedBone> {
         } else {
             (Quat::IDENTITY, Vec3::ZERO, Vec3::ONE)
         };
-        out.push(ResolvedBone { bone_hash: tr.bone_hash, track_idx: ti, bone_idx, q_def, t_def, s_def });
+        let reference = reference_bind(clip.rig_kind)
+            .and_then(|map| map.get(&tr.bone_hash))
+            .filter(|_| bone_idx < part0_count && tr.bone_hash != joaat32("SKEL_ROOT"))
+            .map(|b| (q_def.mul(b.q().conj()).normalize(), b.t()));
+        out.push(ResolvedBone { reference, bone_hash: tr.bone_hash, track_idx: ti, bone_idx, q_def, t_def, s_def });
     }
     out
 }
@@ -1086,7 +4294,8 @@ pub fn set_stage(
     crate::oral_addon::chain_ik::reset();
 
     let Ok(mut st) = DRIVER.lock() else { return false };
-    let prev_t = st.time_secs;
+    // Capture the outgoing frame before replacing its rate, length and loop mode.
+    st.prev_cursor = frame_cursor(st.time_secs, st.fps, st.frame_count, st.looping);
     let prev_blend = smoothstep(st.blend);
     let cur_oral = st.prev_oral_mouth_open + (st.oral_mouth_open - st.prev_oral_mouth_open) * prev_blend;
     let cur_lift_z = st.prev_stage_lift_z + (st.stage_lift_z - st.prev_stage_lift_z) * prev_blend;
@@ -1104,10 +4313,11 @@ pub fn set_stage(
     if new_lift_z > 0.001 {
         tracing::info!("intimacy[floor]: applied stage floor-clearance lift +{new_lift_z:.3}m");
     }
-    st.fps = fps;
-    st.frame_count = frame_count.max(1);
+    let previous_period = st.looping.then_some(st.frame_count as usize);
+    let (grid, rate) = loop_grid(actor_clips, frame_count, fps, looping);
+    st.fps = rate;
+    st.frame_count = grid;
     st.looping = looping;
-    st.prev_time_secs = prev_t;
     st.time_secs = 0.0;
     st.stage_penis_bend_deg = stage_penis_bend_deg;
     st.prev_oral_mouth_open = if crossfade { cur_oral } else { oral_mouth_open };
@@ -1134,7 +4344,13 @@ pub fn set_stage(
     let h_root = joaat32("SKEL_ROOT");
     let mut max_root_jump = 0.0f32;
     for i in 0..2 {
-        let clip = actor_clips[i].clone();
+        let mut clip = actor_clips[i].clone();
+        if looping && grid == frame_count {
+            repair_loop(&mut clip, fps);
+        }
+        let old_upper = st.actors[i].as_ref()
+            .filter(|old| crossfade && old.skel == skels[i])
+            .map(|old| old.upper.state.get());
         let (prev_clip, prev_res, prev_off, prev_yaw, nudge_xyz, nudge_yaw) =
             if let Some(old) = st.actors[i].take() {
                 let cur_off = old.prev_root_offset.lerp(old.clip.root_offset, prev_blend);
@@ -1171,9 +4387,12 @@ pub fn set_stage(
         let penis_bones = if i == 0 { resolve_penis_chain(skels[i]) } else { Vec::new() };
         let breast_rig = if i == 1 { resolve_breast_rig(skels[i]) } else { [None, None] };
         let butt_rig = if i == 1 { resolve_butt_rig(skels[i]) } else { ButtRig::empty() };
-        let limb_helpers = resolve_limb_helpers(skels[i]);
+        let digits = DigitRig::resolve(skels[i], &clip, &resolved, prev_clip.as_ref(), &prev_res);
+        let limb_helpers = resolve_limb_helpers(skels[i], digits);
         let oral_rig = resolve_oral_mouth_rig(skels[i]);
+        let upper = UpperRig::resolve(&clip, &resolved, looping.then_some(grid as usize), previous_period, old_upper);
         st.actors[i] = Some(ActorPoseSlot {
+            upper,
             ped: peds[i],
             skel: skels[i],
             clip,
@@ -1244,8 +4463,10 @@ pub fn advance_clock(dt_secs: f32, speed: f32) {
         return;
     }
     if let Ok(mut st) = DRIVER.try_lock() {
-        st.time_secs += dt_secs * speed;
-        st.last_dt_secs = dt_secs.clamp(0.004, 0.05);
+        let next = st.time_secs + dt_secs * speed;
+        if !next.is_finite() || dt_secs < 0. { return; }
+        st.time_secs = next;
+        st.last_dt_secs = motion_dt(dt_secs);
         st.sim_frame = st.sim_frame.wrapping_add(1);
         if st.blend < 1.0 {
             let dur = st.blend_duration.max(0.15);
@@ -1453,7 +4674,7 @@ unsafe fn anchor_ped_matrix(ped: usize, skel: usize, world_pos: Vec3, world_yaw:
 
 fn frame_cursor(time_secs: f32, fps: f32, frame_count: u32, looping: bool) -> (usize, usize, f32) {
     let fc = frame_count.max(1) as usize;
-    if fc == 1 || fps <= 0.0 {
+    if fc == 1 || fps <= 0.0 || !(time_secs * fps).is_finite() {
         return (0, 0, 0.0);
     }
     let f = if looping {
@@ -1704,6 +4925,12 @@ unsafe fn apply_chain_ik(skel: usize, st: &DriverState, from_pose_tick: bool) ->
         let receiver = if st.oral_role.female_gives_oral() { 1 } else { 0 };
         chain_ik::step(chain_ik::Frame {
             actor: receiver,
+            partner_local: unsafe { read_bone_obj_translation(skel, actor.oral_rig.head_idx) }
+                .map(|head| {
+                    crate::oral_addon::oral_expression::partner_local(
+                        head, world_pos0, world_yaw0, mouth_w, mouth_q_w,
+                    )
+                }),
             base: chain_ik::vec3(Vec3::ZERO),
             rotation: chain_ik::quat(base_q_w),
             entrance: chain_ik::vec3(entrance),
@@ -1833,11 +5060,11 @@ unsafe fn apply_chain_ik_tongue(skel: usize, st: &DriverState) {
 /// actor 1, then rebuilds `part1+` attached drawable/clothing/facial/genital bones so any clothing
 /// parented under `SEC_*_Breast` or `MH_*_Butt` moves in lockstep with zero clipping, and finally
 /// runs oral penis tracking on actor 0.
-unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize, from_pose_tick: bool) {
+unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize, from_pose_tick: bool, rebuilt: Option<u64>) {
     let part0 = unsafe { rd::<i32>(skel + 0x1D0) }.unwrap_or(0);
     let total = unsafe { rd::<i32>(skel + 0x1D4) }.unwrap_or(0);
     let split = part0.clamp(0, total);
-    let u0 = unsafe { rebuild_object_matrices_range(skel, 0, split) };
+    let u0 = rebuilt.unwrap_or_else(|| unsafe { rebuild_object_matrices_range(skel, 0, split) });
     if idx == 1 {
         if let Ok(mut st) = DRIVER.lock() {
             if st.oral_role.female_gives_oral() {
@@ -1893,6 +5120,600 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize, from_pose_tick:
     }
 }
 
+const CLAVICLE_RETRACTION_RECOVERY: f32 = 0.75;
+// Reduced from the initial 0.25 experiment: a 10-11 deg protraction on the `table` contact
+// pose drifted the wrist by ~94 mm in FK, so the arm-advancement contribution is damped.
+const CLAVICLE_PROTRACTION_GAIN: f32 = 0.15;
+const CLAVICLE_MAX_PROTRACTION_DEG: f32 = 28.0;
+const CLAVICLE_ELEVATION_RECOVERY: f32 = 0.65;
+const CLAVICLE_MAX_ELEVATION_DEG: f32 = 14.0;
+const CLAVICLE_DEADZONE_DEG: f32 = 3.0;
+
+/// Quadratic onset joins the original linear response with matching slope.
+fn clavicle_excess(deg: f32) -> f32 {
+    let x = deg - CLAVICLE_DEADZONE_DEG;
+    if x.abs() < 1.0 { 0.25 * (x + 1.0).powi(2) } else { x.max(0.0) }
+}
+
+fn clavicle_side(hash: u32) -> Option<f32> {
+    match hash {
+        4217502645 => Some(1.0),  // SKEL_L_Clavicle
+        2972730844 => Some(-1.0), // SKEL_R_Clavicle
+        _ => None,
+    }
+}
+
+/// Wraps an angle difference into `[-180, 180)` degrees.
+fn wrap_clavicle_deg(deg: f32) -> f32 {
+    (deg + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Clavicle +X azimuth in the parent `Spine6` frame, mirrored left/right around the chest.
+/// `+X up, +Y forward, +Z left`; the lateral axis is `side * Z`.
+fn clavicle_azimuth_deg(v: Vec3, side: f32) -> f32 {
+    v.y.atan2(side * v.z).to_degrees()
+}
+
+/// Clavicle +X elevation above the horizontal plane in `Spine6`.
+fn clavicle_elevation_deg(v: Vec3) -> f32 {
+    v.x.atan2((v.y * v.y + v.z * v.z).sqrt()).to_degrees()
+}
+
+/// Robust anterior arm measure: angle of the arm direction out of the coronal plane
+/// (`asin` of the forward component). Continuous and stable even for a vertical arm,
+/// unlike a horizontal azimuth.
+fn arm_anterior_deg(dir: Vec3) -> f32 {
+    dir.y.clamp(-1.0, 1.0).asin().to_degrees()
+}
+
+#[derive(Clone, Copy)]
+struct ClavicleAngles {
+    retraction_deg: f32,
+    depression_deg: f32,
+    arm_advance_deg: f32,
+    protraction_deg: f32,
+    elevation_deg: f32,
+}
+
+/// Computes the raw clavicle/arm angles plus the bounded `(protraction_deg, elevation_deg)`
+/// correction from the original animated local rotations and their bind defaults. Returns
+/// `None` for missing/non-finite data so callers keep the original pose untouched.
+fn clavicle_angles_deg(
+    hash: u32,
+    q_clavicle: Quat,
+    q_upperarm: Quat,
+    q_def_clavicle: Quat,
+    q_def_upperarm: Quat,
+) -> Option<ClavicleAngles> {
+    let side = clavicle_side(hash)?;
+    let inputs = [q_clavicle, q_upperarm, q_def_clavicle, q_def_upperarm];
+    for q in inputs {
+        if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite() && q.w.is_finite()) {
+            return None;
+        }
+        let n2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        if !n2.is_finite() || n2 <= 1e-8 {
+            return None;
+        }
+    }
+    let q_c = q_clavicle.normalize();
+    let q_u = q_upperarm.normalize();
+    let qd_c = q_def_clavicle.normalize();
+    let qd_u = q_def_upperarm.normalize();
+
+    let x_axis = Vec3::new(1.0, 0.0, 0.0);
+    let clav_anim = q_c.rotate_vec(x_axis);
+    let clav_ref = qd_c.rotate_vec(x_axis);
+    // Positive = animated clavicle is more retracted/depressed than bind.
+    let retraction_deg = wrap_clavicle_deg(
+        clavicle_azimuth_deg(clav_ref, side) - clavicle_azimuth_deg(clav_anim, side),
+    );
+    let depression_deg = wrap_clavicle_deg(
+        clavicle_elevation_deg(clav_ref) - clavicle_elevation_deg(clav_anim),
+    );
+
+    let arm_anim = q_c.mul(q_u).rotate_vec(x_axis);
+    let arm_ref = qd_c.mul(qd_u).rotate_vec(x_axis);
+    if !(arm_anim.len_sq() > 1e-8 && arm_ref.len_sq() > 1e-8) {
+        return None;
+    }
+    let arm_anim = arm_anim.normalize();
+    let arm_ref = arm_ref.normalize();
+    let arm_advance_deg = arm_anterior_deg(arm_anim) - arm_anterior_deg(arm_ref);
+
+    let raw = CLAVICLE_RETRACTION_RECOVERY * clavicle_excess(retraction_deg)
+        + CLAVICLE_PROTRACTION_GAIN * clavicle_excess(arm_advance_deg);
+    let lift = CLAVICLE_ELEVATION_RECOVERY * clavicle_excess(depression_deg);
+    let protraction_deg = CLAVICLE_MAX_PROTRACTION_DEG * (raw / CLAVICLE_MAX_PROTRACTION_DEG).tanh();
+    let elevation_deg = CLAVICLE_MAX_ELEVATION_DEG * (lift / CLAVICLE_MAX_ELEVATION_DEG).tanh();
+
+    if !(protraction_deg.is_finite() && elevation_deg.is_finite()) {
+        return None;
+    }
+    Some(ClavicleAngles {
+        retraction_deg,
+        depression_deg,
+        arm_advance_deg,
+        protraction_deg,
+        elevation_deg,
+    })
+}
+
+/// Computes `(protraction_deg, elevation_deg)` from the original animated clavicle/upper-arm
+/// local rotations and their bind defaults. Returns `None` for missing/non-finite data so the
+/// callers keep the original pose untouched.
+fn clavicle_correction_angles_deg(
+    hash: u32,
+    q_clavicle: Quat,
+    q_upperarm: Quat,
+    q_def_clavicle: Quat,
+    q_def_upperarm: Quat,
+) -> Option<(f32, f32)> {
+    clavicle_angles_deg(
+        hash,
+        q_clavicle,
+        q_upperarm,
+        q_def_clavicle,
+        q_def_upperarm,
+    )
+    .map(|a| (a.protraction_deg, a.elevation_deg))
+}
+
+/// Pre-multiplied world/parent-space delta `D` for a clavicle. The sign conventions and axis
+/// match the previously validated 5 deg correction: `Spine6` frame, `+X up, +Y forward,
+/// +Z left`, mirrored left/right around the chest.
+fn clavicle_correction_delta(
+    hash: u32,
+    q_clavicle: Quat,
+    q_upperarm: Quat,
+    q_def_clavicle: Quat,
+    q_def_upperarm: Quat,
+) -> Option<Quat> {
+    let side = clavicle_side(hash)?;
+    let (protraction_deg, elevation_deg) = clavicle_correction_angles_deg(
+        hash,
+        q_clavicle,
+        q_upperarm,
+        q_def_clavicle,
+        q_def_upperarm,
+    )?;
+    if protraction_deg <= 1e-5 && elevation_deg <= 1e-5 {
+        return Some(Quat::IDENTITY);
+    }
+    let protract_axis = Vec3::new(-side, 0.2 * side, 0.0).normalize();
+    // Raising the lateral clavicle direction toward +X: +Y for left, -Y for right.
+    let elevate_axis = Vec3::new(0.0, side, 0.0).normalize();
+    let d_protract = Quat::from_axis_angle(protract_axis, protraction_deg.to_radians());
+    let d_elevate = Quat::from_axis_angle(elevate_axis, elevation_deg.to_radians());
+    Some(d_elevate.mul(d_protract).normalize())
+}
+
+// MR1, Spine6 space: +X up, +Y forward, +Z left. Mirror around the chest.
+fn protract_clavicle(
+    hash: u32,
+    q_clavicle: Quat,
+    q_upperarm: Quat,
+    q_def_clavicle: Quat,
+    q_def_upperarm: Quat,
+) -> Quat {
+    match clavicle_correction_delta(
+        hash,
+        q_clavicle,
+        q_upperarm,
+        q_def_clavicle,
+        q_def_upperarm,
+    ) {
+        Some(delta) if delta != Quat::IDENTITY => delta.mul(q_clavicle).normalize(),
+        _ => q_clavicle,
+    }
+}
+
+const ARM_COMP_MAX_DEG: f32 = 24.0;
+const ARM_COMP_MAX_RAD: f32 = ARM_COMP_MAX_DEG * std::f32::consts::PI / 180.0;
+const ARM_COMP_MAX_HAND_DEG: f32 = 30.0;
+const ARM_COMP_MAX_HAND_RAD: f32 = ARM_COMP_MAX_HAND_DEG * std::f32::consts::PI / 180.0;
+// Limit measured wrist drift, including error from the upper-arm angular cap.
+const ARM_COMP_RESIDUAL_SOFT_LIMIT_M: f32 = 0.010;
+const ARM_COMP_MIN_CLAVICLE_SCALE: f32 = 0.10;
+
+#[derive(Clone, Copy)]
+struct ArmChainSample {
+    q_clavicle: Quat,
+    q_upperarm: Quat,
+    q_forearm: Quat,
+    q_hand: Quat,
+    t_clavicle: Vec3,
+    t_upperarm: Vec3,
+    t_forearm: Vec3,
+    t_hand: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct ArmChainState {
+    shoulder: Vec3,
+    elbow: Vec3,
+    wrist: Vec3,
+    hand_orientation: Quat,
+}
+
+#[derive(Clone, Copy)]
+struct ArmCompensation {
+    clavicle_delta: Quat,
+    upperarm_delta: Quat,
+    hand_delta: Quat,
+}
+
+#[derive(Clone, Copy)]
+struct ArmCompensationCandidate {
+    comp: ArmCompensation,
+    drift_after_m: f32,
+}
+
+fn finite_quat(q: Quat) -> bool {
+    q.x.is_finite() && q.y.is_finite() && q.z.is_finite() && q.w.is_finite()
+}
+
+fn unit_quat(q: Quat) -> Option<Quat> {
+    if !finite_quat(q) {
+        return None;
+    }
+    let n2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    if !n2.is_finite() || n2 <= 1e-8 {
+        return None;
+    }
+    Some(q.normalize())
+}
+
+fn finite_vec(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+fn unit_vec(v: Vec3) -> Option<Vec3> {
+    if !finite_vec(v) {
+        return None;
+    }
+    let n2 = v.len_sq();
+    if !n2.is_finite() || n2 <= 1e-12 {
+        return None;
+    }
+    Some(v.scale(1.0 / n2.sqrt()))
+}
+
+fn quat_angle_rad(q: Quat) -> f32 {
+    2.0 * q.w.abs().clamp(0.0, 1.0).acos()
+}
+
+/// Direct kinematics of Clavicle -> UpperArm -> Forearm -> Hand in `Spine6` (zero translation
+/// for `Spine6` itself). Returns `None` for invalid data so callers keep the original pose.
+fn arm_chain_fk(
+    sample: ArmChainSample,
+    q_clavicle: Quat,
+    q_upperarm: Quat,
+    q_forearm: Quat,
+    q_hand: Quat,
+) -> Option<ArmChainState> {
+    let q_c = unit_quat(q_clavicle)?;
+    let q_u = unit_quat(q_upperarm)?;
+    let q_f = unit_quat(q_forearm)?;
+    let q_h = unit_quat(q_hand)?;
+    if !finite_vec(sample.t_clavicle)
+        || !finite_vec(sample.t_upperarm)
+        || !finite_vec(sample.t_forearm)
+        || !finite_vec(sample.t_hand)
+        || sample.t_forearm.len_sq() <= 1e-10
+        || sample.t_hand.len_sq() <= 1e-10
+    {
+        return None;
+    }
+    let shoulder = sample.t_clavicle.add(q_c.rotate_vec(sample.t_upperarm));
+    let q_uc = q_c.mul(q_u).normalize();
+    let elbow = shoulder.add(q_uc.rotate_vec(sample.t_forearm));
+    let q_fc = q_uc.mul(q_f).normalize();
+    let wrist = elbow.add(q_fc.rotate_vec(sample.t_hand));
+    let hand_orientation = q_fc.mul(q_h).normalize();
+    if !finite_vec(shoulder)
+        || !finite_vec(elbow)
+        || !finite_vec(wrist)
+        || !finite_quat(hand_orientation)
+    {
+        return None;
+    }
+    Some(ArmChainState {
+        shoulder,
+        elbow,
+        wrist,
+        hand_orientation,
+    })
+}
+
+fn arm_bone_lengths_ok(state: &ArmChainState, sample: &ArmChainSample) -> bool {
+    let upper = state.elbow.sub(state.shoulder).len_sq().sqrt();
+    let fore = state.wrist.sub(state.elbow).len_sq().sqrt();
+    let expected_upper = sample.t_forearm.len_sq().sqrt();
+    let expected_fore = sample.t_hand.len_sq().sqrt();
+    (upper - expected_upper).abs() <= 1e-4 && (fore - expected_fore).abs() <= 1e-4
+}
+
+fn elbow_bend_cos(state: &ArmChainState) -> Option<f32> {
+    let upper = unit_vec(state.elbow.sub(state.shoulder))?;
+    let fore = unit_vec(state.wrist.sub(state.elbow))?;
+    let dot = upper.dot(fore);
+    if !dot.is_finite() {
+        return None;
+    }
+    Some(dot.clamp(-1.0, 1.0))
+}
+
+/// Builds the state D candidate for one side: applies the given clavicle delta, rotates the
+/// upper arm by the minimal (clamped) rotation aligning `S1->W1` onto `S1->W0`, and adds a
+/// local hand counter-rotation to restore the original world hand orientation. Returns `None`
+/// if any input is invalid, the compensation increases wrist drift, or it inverts the elbow,
+/// so the caller can keep state C (clavicle only) as the best valid fallback.
+fn arm_compensation_candidate(
+    sample: ArmChainSample,
+    clavicle_delta: Quat,
+) -> Option<ArmCompensationCandidate> {
+    let delta = unit_quat(clavicle_delta)?;
+    let q_clav = unit_quat(sample.q_clavicle)?;
+    let q_upper = unit_quat(sample.q_upperarm)?;
+    let q_fore = unit_quat(sample.q_forearm)?;
+    let q_hand = unit_quat(sample.q_hand)?;
+    let q_c = delta.mul(q_clav).normalize();
+    if !finite_quat(q_c) {
+        return None;
+    }
+    let state_a = arm_chain_fk(sample, q_clav, q_upper, q_fore, q_hand)?;
+    let state_c = arm_chain_fk(sample, q_c, q_upper, q_fore, q_hand)?;
+    if !arm_bone_lengths_ok(&state_a, &sample) || !arm_bone_lengths_ok(&state_c, &sample) {
+        return None;
+    }
+    let current = unit_vec(state_c.wrist.sub(state_c.shoulder))?;
+    let target = unit_vec(state_a.wrist.sub(state_c.shoulder))?;
+    let world_delta = quat_from_to_clamped(current, target, ARM_COMP_MAX_RAD);
+    if !finite_quat(world_delta)
+        || quat_angle_rad(world_delta) > ARM_COMP_MAX_RAD + 1e-3
+    {
+        return None;
+    }
+    // D_local = inverse(Qc) * D * Qc, then pre-multiplied on the local upper-arm rotation.
+    let local_delta = q_c.conj().mul(world_delta).mul(q_c).normalize();
+    if !finite_quat(local_delta) {
+        return None;
+    }
+    let q_upper_new = local_delta.mul(q_upper).normalize();
+    if !finite_quat(q_upper_new) {
+        return None;
+    }
+    let state_d = arm_chain_fk(sample, q_c, q_upper_new, q_fore, q_hand)?;
+    if !arm_bone_lengths_ok(&state_d, &sample) {
+        return None;
+    }
+    let drift_before_m = state_c.wrist.dist(state_a.wrist);
+    let drift_after_m = state_d.wrist.dist(state_a.wrist);
+    if !drift_before_m.is_finite()
+        || !drift_after_m.is_finite()
+        || drift_after_m > drift_before_m + 1e-6
+    {
+        return None;
+    }
+    // A pure upper-arm rotation preserves elbow flexion; also reject any elbow flip.
+    let bend_c = elbow_bend_cos(&state_c)?;
+    let bend_d = elbow_bend_cos(&state_d)?;
+    if (bend_d - bend_c).abs() > 1e-3 {
+        return None;
+    }
+    let upper_c = unit_vec(state_c.elbow.sub(state_c.shoulder))?;
+    let upper_d = unit_vec(state_d.elbow.sub(state_d.shoulder))?;
+    let upper_dot = upper_c.dot(upper_d);
+    if !upper_dot.is_finite() || upper_dot < ARM_COMP_MAX_RAD.cos() - 1e-5 {
+        return None;
+    }
+    // Local hand counter-rotation: restores `Qh0` without touching digits, wrist position or
+    // the existing wrist-twist helper distribution (those helpers stay untouched).
+    let base_q = q_c.mul(q_upper_new).normalize().mul(q_fore).normalize();
+    let hand_local = unit_quat(base_q.conj().mul(state_a.hand_orientation))?;
+    let hand_delta = bounded_hand_delta(unit_quat(hand_local.mul(q_hand.conj()))?);
+    Some(ArmCompensationCandidate {
+        comp: ArmCompensation {
+            clavicle_delta: delta,
+            upperarm_delta: local_delta,
+            hand_delta,
+        },
+        drift_after_m,
+    })
+}
+
+fn bounded_hand_delta(delta: Quat) -> Quat {
+    let angle = quat_angle_rad(delta);
+    if angle > ARM_COMP_MAX_HAND_RAD {
+        scaled_quat_delta(delta, ARM_COMP_MAX_HAND_RAD / angle)
+    } else {
+        delta
+    }
+}
+
+/// Preserve incomplete-track fallback. For valid chains, retry a smaller correction
+/// when the full solve fails or moves the wrist too far from the authored contact.
+fn solve_arm_compensation(
+    hash: u32,
+    sample: ArmChainSample,
+    q_def_clavicle: Quat,
+    q_def_upperarm: Quat,
+) -> Option<ArmCompensation> {
+    let q_clav = unit_quat(sample.q_clavicle)?;
+    let q_upper = unit_quat(sample.q_upperarm)?;
+    let q_def_c = unit_quat(q_def_clavicle)?;
+    let q_def_u = unit_quat(q_def_upperarm)?;
+    let corrected = unit_quat(protract_clavicle(
+        hash, q_clav, q_upper, q_def_c, q_def_u,
+    ))?;
+    let delta_c = unit_quat(corrected.mul(q_clav.conj()))?;
+    let fallback_c = ArmCompensation {
+        clavicle_delta: delta_c,
+        upperarm_delta: Quat::IDENTITY,
+        hand_delta: Quat::IDENTITY,
+    };
+    if unit_quat(sample.q_forearm).is_none() || unit_quat(sample.q_hand).is_none()
+        || unit_vec(sample.t_forearm).is_none() || unit_vec(sample.t_hand).is_none()
+    {
+        return Some(fallback_c);
+    }
+    let first = arm_compensation_candidate(sample, delta_c);
+    let scale = first.map_or(ARM_COMP_MIN_CLAVICLE_SCALE, |c| {
+        (ARM_COMP_RESIDUAL_SOFT_LIMIT_M / c.drift_after_m).clamp(ARM_COMP_MIN_CLAVICLE_SCALE, 1.0)
+    });
+    if scale < 1.0 {
+        let smaller = scaled_quat_delta(delta_c, scale);
+        if let Some(retry) = arm_compensation_candidate(sample, smaller) {
+            if first.is_none_or(|c| retry.drift_after_m <= c.drift_after_m) {
+                return Some(retry.comp);
+            }
+        }
+    }
+    first.map(|c| c.comp)
+}
+
+#[inline]
+fn scaled_quat_delta(delta: Quat, fraction: f32) -> Quat {
+    if !finite_quat(delta) || quat_angle_rad(delta) <= 1e-6 {
+        return Quat::IDENTITY;
+    }
+    Quat::IDENTITY
+        .slerp(delta, fraction.clamp(0.0, 1.0))
+        .normalize()
+}
+
+/// Converts a Spine6-frame delta into the local frame of a parent whose bind orientation
+/// relative to Spine6 is `q_parent_rel_spine6`: `D_local = Q_parent⁻¹ * D * Q_parent`.
+#[inline]
+fn parent_frame_delta(delta_spine6: Quat, q_parent_rel_spine6: Quat) -> Quat {
+    q_parent_rel_spine6
+        .conj()
+        .mul(delta_spine6)
+        .mul(q_parent_rel_spine6)
+        .normalize()
+}
+
+fn scapula_local_delta(
+    mode: ScapulaMode,
+    q_parent_rel_spine6: Quat,
+    clavicle_delta: Quat,
+) -> Quat {
+    match mode {
+        ScapulaMode::DriveSpine6 => parent_frame_delta(
+            scaled_quat_delta(clavicle_delta, SCAPULA_PROTRACTION_FRACTION),
+            q_parent_rel_spine6,
+        ),
+        _ => Quat::IDENTITY,
+    }
+}
+
+fn shoulder_local_delta(
+    mode: ShoulderHelperMode,
+    q_parent_rel_spine6: Quat,
+    clavicle_delta: Quat,
+) -> Quat {
+    match mode {
+        ShoulderHelperMode::DriveSpine6 => parent_frame_delta(
+            scaled_quat_delta(clavicle_delta, SHOULDER_HELPER_PROTRACTION_FRACTION),
+            q_parent_rel_spine6,
+        ),
+        _ => Quat::IDENTITY,
+    }
+}
+
+/// Temporary throttled diagnostic for the upper-back pinch investigation. Logs the raw
+/// clavicle/arm measurements, the animated-vs-bind clavicle delta, the `.panim` clavicle
+/// translation offset, and whether state D (`arm_compensation`) was solved/applied.
+#[allow(clippy::too_many_arguments)]
+fn log_clavicle_diagnostic(
+    actor_idx: usize,
+    side: &str,
+    frame: u64,
+    hash: u32,
+    sample: &ArmChainSample,
+    q_def_clavicle: Quat,
+    t_def_clavicle: Vec3,
+    q_def_upperarm: Quat,
+    comp: Option<ArmCompensation>,
+    applied: bool,
+    scapula: Option<&ScapulaRig>,
+    shoulders: Option<&ShoulderChainRig>,
+) {
+    let angles = clavicle_angles_deg(
+        hash,
+        sample.q_clavicle,
+        sample.q_upperarm,
+        q_def_clavicle,
+        q_def_upperarm,
+    );
+    let (retraction_deg, depression_deg, arm_advance_deg, protraction_deg, elevation_deg) =
+        angles.map_or(
+            (f32::NAN, f32::NAN, f32::NAN, f32::NAN, f32::NAN),
+            |a| {
+                (
+                    a.retraction_deg,
+                    a.depression_deg,
+                    a.arm_advance_deg,
+                    a.protraction_deg,
+                    a.elevation_deg,
+                )
+            },
+        );
+    let clav_def_delta_deg = quat_angle_rad(
+        sample
+            .q_clavicle
+            .mul(q_def_clavicle.conj())
+            .normalize(),
+    )
+    .to_degrees();
+    let t_clav_delta_mm = sample.t_clavicle.dist(t_def_clavicle) * 1000.0;
+    let full_delta = clavicle_correction_delta(
+        hash,
+        sample.q_clavicle,
+        sample.q_upperarm,
+        q_def_clavicle,
+        q_def_upperarm,
+    )
+    .unwrap_or(Quat::IDENTITY);
+    let full_delta_deg = quat_angle_rad(full_delta).to_degrees();
+    let (clavicle_scale, upperarm_delta_deg) = comp.map_or((0.0, 0.0), |c| {
+        let applied_deg = quat_angle_rad(c.clavicle_delta).to_degrees();
+        let scale = if full_delta_deg > 1e-4 {
+            applied_deg / full_delta_deg
+        } else {
+            1.0
+        };
+        (scale, quat_angle_rad(c.upperarm_delta).to_degrees())
+    });
+    let (scap_parent, scap_mode, scap_deg) = match scapula {
+        Some(rig) => {
+            let deg = match (rig.mode, comp) {
+                (ScapulaMode::InheritClavicle, Some(c)) => {
+                    quat_angle_rad(c.clavicle_delta).to_degrees()
+                }
+                (ScapulaMode::DriveSpine6, Some(c)) => quat_angle_rad(scapula_local_delta(
+                    rig.mode,
+                    rig.q_parent_rel_spine6,
+                    c.clavicle_delta,
+                ))
+                .to_degrees(),
+                _ => 0.0,
+            };
+            (rig.parent_name.as_str(), rig.mode.label(), deg)
+        }
+        None => ("missing", ScapulaMode::Missing.label(), 0.0),
+    };
+    let shoulder_summary = shoulders.map_or("missing", |s| s.summary.as_str());
+    tracing::info!(
+        target: "intimacy[clav_diag]",
+        "actor={actor_idx} side={side} frame={frame} ret={retraction_deg:.2} dep={depression_deg:.2} adv={arm_advance_deg:.2} prot={protraction_deg:.2} elev={elevation_deg:.2} clav_def={clav_def_delta_deg:.2} t_clav={t_clav_delta_mm:.2}mm solve={solve} applied={applied} clav_scale={clavicle_scale:.3} upper_delta={upperarm_delta_deg:.2} fore={fore} hand={hand} scap_parent={scap_parent} scap_mode={scap_mode} scap_deg={scap_deg:.2} shoulders={shoulder_summary}",
+        solve = comp.is_some(),
+        fore = finite_quat(sample.q_forearm),
+        hand = finite_quat(sample.q_hand),
+    );
+}
+
 /// Samples one resolved bone track with optional cross-fade from `prev_clip`.
 fn sample_resolved_bone(
     actor: &ActorPoseSlot,
@@ -1901,18 +5722,14 @@ fn sample_resolved_bone(
     f1: usize,
     alpha: f32,
     blend: f32,
-    prev_time_secs: f32,
-    fps: f32,
+    prev_cursor: (usize, usize, f32),
 ) -> (Option<Quat>, Option<Vec3>) {
-    let tr = &actor.clip.tracks[rb.track_idx];
-    let (mut q_tgt, mut t_tgt) = tr.sample(f0, f1, alpha);
+    let (mut q_tgt, mut t_tgt) = rb.sample_checked(&actor.clip, (f0, f1, alpha), actor.upper.period);
 
-    if blend < 0.999 {
+    if blend < 1.0 {
         if let Some(prev) = actor.prev_clip.as_ref() {
             if let Some(prb) = actor.prev_resolved.iter().find(|p| p.bone_idx == rb.bone_idx) {
-                let pfc = prev.tracks[prb.track_idx].rot.as_ref().map_or(1, |v| v.len() as u32);
-                let (pf0, pf1, palpha) = frame_cursor(prev_time_secs, fps, pfc, true);
-                let (pq, pt) = prev.tracks[prb.track_idx].sample(pf0, pf1, palpha);
+                let (pq, pt) = prb.sample_checked(prev, prev_cursor, actor.upper.previous_period);
                 if let (Some(a), Some(b)) = (pq, q_tgt) {
                     q_tgt = Some(a.slerp(b, blend));
                 }
@@ -1929,10 +5746,10 @@ fn sample_resolved_bone(
 /// buffer (`pose_buf + slot*0x30`, verified from `0x144DA5740` & `0x144DA50B0`).
 /// Keeps `SKEL_ROOT` (`idx 0`) at its vanilla bind pose and transfers root motion onto its only
 /// two children (`SKEL_Pelvis` + `SKEL_Spine_Root`) so `SKEL_ROOT`-referenced systems never detach.
-unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize, from_fresh_pose: bool) {
-    let Some(actor) = st.actors[actor_idx].as_ref() else { return };
+unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize, from_fresh_pose: bool) -> Option<u64> {
+    let actor = st.actors.get(actor_idx)?.as_ref()?;
     if actor.skel != skel || !is_ped_live(actor.ped) {
-        return;
+        return None;
     }
 
     // Keep entity & skeleton parent matrix synced smoothly across stage cross-fades so switching
@@ -1951,10 +5768,10 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
         unsafe { rd::<i32>(skel + 0x1D4) },
         unsafe { rd::<i32>(skel + 0x1D8) },
     ) else {
-        return;
+        return None;
     };
     if !is_valid_ptr(pose_buf) || total_bones <= 0 || active_slots <= 0 {
-        return;
+        return None;
     }
 
     let remap_base = pose_buf + (active_slots as usize) * 0x60 + 0x30;
@@ -1972,7 +5789,7 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
     let mut root_q_def = Quat::IDENTITY;
     let mut root_t_def = Vec3::ZERO;
     if let Some(root_rb) = actor.resolved.iter().find(|r| r.bone_hash == h_root) {
-        let (rq, rt) = sample_resolved_bone(actor, root_rb, f0, f1, alpha, blend, st.prev_time_secs, st.fps);
+        let (rq, rt) = sample_resolved_bone(actor, root_rb, f0, f1, alpha, blend, st.prev_cursor);
         let q_anim = rq.unwrap_or(root_rb.q_def).normalize();
         let t_anim = rt.unwrap_or(root_rb.t_def);
         root_q_def = root_rb.q_def.normalize();
@@ -1982,6 +5799,138 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
         root_t_rel = q_def_inv.rotate_vec(t_anim.sub(root_t_def));
     }
 
+    let expression = crate::oral_addon::oral_expression::current(actor_idx);
+    // Actor 0 is the male partner for every VISF scene (including penetration stages whose
+    // `oral_role` is `None`). No gender field is stored on `ActorPoseSlot`/`DriverState`, so keep
+    // the existing role convention instead of adding a per-frame native gender query here.
+    let protract = actor_idx == 0 || actor_idx == 1;
+    // Prepare the clavicle/upper-arm/hand corrections from the original animated sampled
+    // transforms (after interpolation and cross-fade), before any pose-buffer write and
+    // independently of `actor.resolved` track order. Missing/invalid side data leaves that
+    // side untouched (or falls back to the clavicle-only state C when arm data is incomplete).
+    let h_clav_l = 4217502645u32; // SKEL_L_Clavicle
+    let h_clav_r = 2972730844u32; // SKEL_R_Clavicle
+    let h_upper_l = joaat32("SKEL_L_UpperArm");
+    let h_upper_r = joaat32("SKEL_R_UpperArm");
+    let h_fore_l = joaat32("SKEL_L_Forearm");
+    let h_fore_r = joaat32("SKEL_R_Forearm");
+    let h_hand_l = joaat32("SKEL_L_Hand");
+    let h_hand_r = joaat32("SKEL_R_Hand");
+    let feet = [joaat32("SKEL_L_Foot"), joaat32("SKEL_R_Foot")];
+    // Evaluate once before compensation, using the same clavicle in both passes.
+    let upper = actor.upper.prepare(actor, st, actor_idx, root_q_rel, (f0, f1, alpha), blend);
+    let diagnostic_frame = from_fresh_pose && st.sim_frame % 60 == 0;
+    let mut clavicle_sources = [None; 2];
+    let mut arm_compensations: [Option<ArmCompensation>; 2] = [None, None];
+    if protract || diagnostic_frame {
+        let sides = [
+            (h_clav_l, h_upper_l, h_fore_l, h_hand_l),
+            (h_clav_r, h_upper_r, h_fore_r, h_hand_r),
+        ];
+        let invalid_q = Quat::new(f32::NAN, 0.0, 0.0, 0.0);
+        for (i, (clav_hash, arm_hash, fore_hash, hand_hash)) in sides.into_iter().enumerate() {
+            let side = if i == 0 { "L" } else { "R" };
+            let Some(clav_rb) = actor.resolved.iter().find(|r| r.bone_hash == clav_hash) else {
+                if diagnostic_frame {
+                    tracing::info!(
+                        target: "intimacy[clav_diag]",
+                        "actor={actor_idx} side={side} frame={} missing=clavicle",
+                        st.sim_frame,
+                    );
+                }
+                continue;
+            };
+            let Some(arm_rb) = actor.resolved.iter().find(|r| r.bone_hash == arm_hash) else {
+                if diagnostic_frame {
+                    tracing::info!(
+                        target: "intimacy[clav_diag]",
+                        "actor={actor_idx} side={side} frame={} missing=upperarm",
+                        st.sim_frame,
+                    );
+                }
+                continue;
+            };
+            let (q_clav, t_clav) = sample_resolved_bone(
+                actor,
+                clav_rb,
+                f0,
+                f1,
+                alpha,
+                blend,
+                st.prev_cursor,
+            );
+            clavicle_sources[i] = Some((clav_rb.bone_idx, q_clav.unwrap_or(clav_rb.q_def)));
+            let (q_arm, t_arm) = sample_resolved_bone(
+                actor,
+                arm_rb,
+                f0,
+                f1,
+                alpha,
+                blend,
+                st.prev_cursor,
+            );
+            let mut q_fore = invalid_q;
+            let mut t_fore = Vec3::ZERO;
+            if let Some(rb) = actor.resolved.iter().find(|r| r.bone_hash == fore_hash) {
+                let (q, t) = sample_resolved_bone(
+                    actor,
+                    rb,
+                    f0,
+                    f1,
+                    alpha,
+                    blend,
+                    st.prev_cursor,
+                );
+                q_fore = q.unwrap_or(rb.q_def);
+                t_fore = t.unwrap_or(rb.t_def);
+            }
+            let mut q_hand = invalid_q;
+            let mut t_hand = Vec3::ZERO;
+            if let Some(rb) = actor.resolved.iter().find(|r| r.bone_hash == hand_hash) {
+                let (q, t) = sample_resolved_bone(
+                    actor,
+                    rb,
+                    f0,
+                    f1,
+                    alpha,
+                    blend,
+                    st.prev_cursor,
+                );
+                q_hand = q.unwrap_or(rb.q_def);
+                t_hand = t.unwrap_or(rb.t_def);
+            }
+            let sample = ArmChainSample {
+                q_clavicle: actor.upper.rotation(&upper, clav_rb, &actor.resolved).or(q_clav).unwrap_or(clav_rb.q_def),
+                q_upperarm: q_arm.unwrap_or(arm_rb.q_def),
+                q_forearm: q_fore,
+                q_hand,
+                t_clavicle: t_clav.unwrap_or(clav_rb.t_def),
+                t_upperarm: t_arm.unwrap_or(arm_rb.t_def),
+                t_forearm: t_fore,
+                t_hand,
+            };
+            let comp = solve_arm_compensation(clav_hash, sample, clav_rb.q_def, arm_rb.q_def);
+            if protract {
+                arm_compensations[i] = comp;
+            }
+            if diagnostic_frame {
+                log_clavicle_diagnostic(
+                    actor_idx,
+                    side,
+                    st.sim_frame,
+                    clav_hash,
+                    &sample,
+                    clav_rb.q_def,
+                    clav_rb.t_def,
+                    arm_rb.q_def,
+                    comp,
+                    protract,
+                    actor.limb_helpers.scapulae[i].as_ref(),
+                    actor.limb_helpers.shoulders[i].as_ref(),
+                );
+            }
+        }
+    }
     for rb in &actor.resolved {
         if rb.bone_idx < 0 || rb.bone_idx >= total_bones {
             continue;
@@ -1995,14 +5944,46 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
             // Keep SKEL_ROOT at exact vanilla bind pose!
             (rb.q_def.normalize(), rb.t_def)
         } else {
-            let (q_tgt, t_tgt) = sample_resolved_bone(actor, rb, f0, f1, alpha, blend, st.prev_time_secs, st.fps);
-            let q_base = q_tgt.unwrap_or(rb.q_def).normalize();
+            let (q_tgt, t_tgt) = sample_resolved_bone(actor, rb, f0, f1, alpha, blend, st.prev_cursor);
+            let q_base = actor.upper.rotation(&upper, rb, &actor.resolved).or(q_tgt).unwrap_or(rb.q_def).normalize();
             let t_base = t_tgt.unwrap_or(rb.t_def);
             if rb.bone_hash == h_pelvis || rb.bone_hash == h_spine_root {
                 (root_q_rel.mul(q_base).normalize(), root_t_rel.add(root_q_rel.rotate_vec(t_base)))
             } else {
                 (q_base, t_base)
             }
+        };
+
+        let (q_final, t_final) = expression.map_or((q_final, t_final), |layer| {
+            layer.local(rb.bone_hash, q_final, t_final)
+        });
+        let correction = if protract {
+            if rb.bone_hash == h_clav_l {
+                arm_compensations[0].map(|c| c.clavicle_delta)
+            } else if rb.bone_hash == h_clav_r {
+                arm_compensations[1].map(|c| c.clavicle_delta)
+            } else if rb.bone_hash == h_upper_l {
+                arm_compensations[0].map(|c| c.upperarm_delta)
+            } else if rb.bone_hash == h_upper_r {
+                arm_compensations[1].map(|c| c.upperarm_delta)
+            } else if rb.bone_hash == h_hand_l {
+                arm_compensations[0].map(|c| c.hand_delta)
+            } else if rb.bone_hash == h_hand_r {
+                arm_compensations[1].map(|c| c.hand_delta)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let q_final = correction.map_or(q_final, |d| d.mul(q_final).normalize());
+
+        let q_final = if feet.contains(&rb.bone_hash) {
+            bound_distal(rb.q_def, q_final, true, true)
+        } else if [h_hand_l, h_hand_r].contains(&rb.bone_hash) {
+            bound_distal(rb.q_def, q_final, false, true)
+        } else {
+            q_final
         };
 
         if rb.bone_hash == h_pelvis && actor_idx < 2 {
@@ -2028,11 +6009,6 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
         }
     }
 
-    // Drive forearm/wrist twist roll bones (`RB_L/R_Wrist01..03`, `MH_L/R_Wrist`), toe/ankle
-    // mesh helpers (`BM_L/R_Toe`, `BM_L/R_AnkleCounter`), and reset stale vanilla footwear/heel/
-    // hand/limb helper bones to bind pose right before `rebuild_object_matrices_exact`.
-    unsafe { apply_limb_helpers(actor, pose_buf, remap_base, total_bones, active_slots) };
-
     // Fallback jaw/chin pose ONLY for generic peds without FaceEngine `FacialTranslation` DOFs.
     // For Mandy & hero peds, `hook_expr_process_all` (`0x14011B580`) drives Rockstar's native
     // `FaceEngine` expressions (`FacialTranslation` -> lips, jaw, teeth, tongue, AND GPU MorphShapes)
@@ -2041,6 +6017,7 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
         || (actor_idx == 0 && st.oral_role.male_gives_oral());
     if actor_giving_oral && EXPR_DOF_MATCHES[actor_idx].load(Ordering::Relaxed) == 0 {
         let mouth_open = st.prev_oral_mouth_open + (st.oral_mouth_open - st.prev_oral_mouth_open) * smoothstep(blend);
+        let mouth_open = expression.map_or(mouth_open, |layer| layer.fallback(mouth_open));
         if mouth_open > 0.005 {
             unsafe {
                 apply_oral_mouth_pose(
@@ -2090,6 +6067,22 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
                 );
             }
         }
+    }
+
+    let split = unsafe { rd::<i32>(skel + 0x1D0) }?.clamp(0, total_bones);
+    // Provisional FK only: contact targets need the animated joint positions.
+    // No muscle, scapula or roll output is generated until IK has finished.
+    unsafe { rebuild_object_matrices_range(skel, 0, split) };
+    let mut digits = DigitFrame {
+        contacts: [FingerContact::default(); 2],
+        cursor: (f0, f1, alpha),
+        previous: st.prev_cursor,
+        blend,
+    };
+    unsafe {
+        solve_contacts(st, actor_idx, actor, world_pos, world_yaw, &mut digits.contacts);
+        apply_limb_helpers(actor, &clavicle_sources, pose_buf, remap_base, total_bones, active_slots, digits);
+        Some(rebuild_object_matrices_range(skel, 0, split))
     }
 }
 
@@ -2219,14 +6212,17 @@ pub extern "system" fn hook_expr_process_all(
 }
 
 /// Drives forearm/wrist twist roll bones (`RB_L/R_Wrist03..01`, `MH_L/R_Wrist`), syncs toe/ankle
-/// mesh helpers (`BM_L/R_Toe`, `BM_L/R_AnkleCounter`), and resets stale vanilla footwear/heel/
-/// hand/limb helper bones to clean bind pose right before `rebuild_object_matrices_exact`.
+/// mesh helpers (`BM_L/R_Toe`, `BM_L/R_AnkleCounter`), drives `SKEL_L/R_Scapula` and
+/// `RB_L/R_Shoulder01..03` per their resolved parent branch, and resets stale vanilla footwear/
+/// heel/hand/limb helper bones to clean bind pose right before `rebuild_object_matrices_exact`.
 unsafe fn apply_limb_helpers(
     actor: &ActorPoseSlot,
+    clavicle_sources: &[Option<(i32, Quat)>; 2],
     pose_buf: usize,
     remap_base: usize,
     total_bones: i32,
     active_slots: i32,
+    digits: DigitFrame,
 ) {
     let write_local = |def: BreastBoneDef, q: Quat| {
         if def.bone_idx < 0 || def.bone_idx >= total_bones {
@@ -2255,12 +6251,15 @@ unsafe fn apply_limb_helpers(
             return None;
         }
         let raw = unsafe { rd::<[f32; 4]>(pose_buf + (slot as usize) * 0x30)? };
-        Some(Quat::new(raw[0], raw[1], raw[2], raw[3]).normalize())
+        unit_quat(Quat::new(raw[0], raw[1], raw[2], raw[3]))
     };
 
+    let tracked = |i| actor.resolved.iter().any(|b| b.bone_idx == i);
     // 1) Reset stale vanilla footwear/heel/phone/idle helper bones to clean bind pose.
     for &def in &actor.limb_helpers.reset_helpers {
-        write_local(def, def.q_def);
+        if !tracked(def.bone_idx) {
+            write_local(def, def.q_def);
+        }
     }
 
     // 2) Distribute SKEL_L/R_Hand forearm pronation/supination twist across RB_*_Wrist03..01 & MH_*_Wrist.
@@ -2284,6 +6283,9 @@ unsafe fn apply_limb_helpers(
         }
     }
 
+    // Use the final IK contacts and ankle, before the existing Toe0 mesh sync.
+    apply_digits(actor, digits, read_local_q, write_local);
+
     // 3) Sync sibling BM_L/R_Toe with SKEL_L/R_Toe0 and blend BM_L/R_AnkleCounter with SKEL_L/R_Foot.
     for f_opt in &actor.limb_helpers.feet {
         let Some(f) = f_opt else { continue };
@@ -2295,6 +6297,46 @@ unsafe fn apply_limb_helpers(
             let dq_foot = f.foot_q_def.conj().mul(q_foot).normalize();
             write_local(ankle_c, ankle_c.q_def.mul(Quat::IDENTITY.slerp(dq_foot, 0.50)).normalize());
         }
+    }
+
+    // Independent Spine6 roots receive the calibrated correction. Branches
+    // under the clavicle inherit it, retaining any authored scapula motion.
+    for side_idx in 0..2 {
+        // Compare with the authored clavicle, not bind: the scapula may
+        // already contain the clip's shoulder movement.
+        let clavicle_delta = clavicle_sources[side_idx]
+            .and_then(|(i, authored)| unit_quat(read_local_q(i)?.mul(authored.conj())))
+            .unwrap_or(Quat::IDENTITY);
+        if let Some(scap) = actor.limb_helpers.scapulae[side_idx].as_ref() {
+            if let Some(bridge) = scap.bridge {
+                write_local(bridge, bridge.q_def);
+            }
+            let d_local = scapula_local_delta(scap.mode, scap.q_parent_rel_spine6, clavicle_delta);
+            let source = if tracked(scap.def.bone_idx) {
+                read_local_q(scap.def.bone_idx).unwrap_or(scap.def.q_def)
+            } else { scap.def.q_def };
+            write_local(scap.def, d_local.mul(source).normalize());
+        }
+        if let Some(chain) = actor.limb_helpers.shoulders[side_idx].as_ref() {
+            for helper in &chain.helpers {
+                let d_local =
+                    shoulder_local_delta(helper.mode, helper.q_parent_rel_spine6, clavicle_delta);
+                if !actor.limb_helpers.rolls.iter().any(|l| l.bone.bone_idx == helper.def.bone_idx) {
+                    write_local(helper.def, d_local.mul(helper.def.q_def).normalize());
+                }
+            }
+        }
+    }
+    // Segment-linked helpers override the generic shoulder reset only
+    // when the runtime hierarchy proves that they follow the arm.
+    drive_final_rolls(&actor.limb_helpers.rolls, read_local_q, write_local);
+}
+
+fn drive_final_rolls(links: &[RollLink], read: impl Fn(i32) -> Option<Quat>,
+    write: impl Fn(BreastBoneDef, Quat)) {
+    for link in links {
+        let q = read(link.driver.bone_idx).and_then(|q| link.local(q));
+        write(link.bone, q.unwrap_or(link.bone.q_def));
     }
 }
 
@@ -3114,10 +7156,10 @@ pub extern "system" fn hook_pose_update(skel: usize, frame_data: usize, map: usi
             let idx = usize::from(skel == a1);
             POSE_HITS[idx].fetch_add(1, Ordering::Relaxed);
             crate::oral_addon::pose(idx);
-            if let Ok(st) = DRIVER.lock() {
-                unsafe { apply_pose_to_skeleton(skel, &st, idx, true) };
-            }
-            unsafe { rebuild_skeleton_with_physics(skel, idx, true) };
+            let rebuilt = DRIVER.lock().ok().and_then(|st| unsafe {
+                apply_pose_to_skeleton(skel, &st, idx, true)
+            });
+            unsafe { rebuild_skeleton_with_physics(skel, idx, true, rebuilt) };
         }
     }
 }
@@ -3130,10 +7172,10 @@ pub extern "C" fn hook_skel_update(skel: usize) {
         if skel == a0 || skel == a1 {
             let idx = usize::from(skel == a1);
             UPDATE_HITS[idx].fetch_add(1, Ordering::Relaxed);
-            if let Ok(st) = DRIVER.lock() {
-                unsafe { apply_pose_to_skeleton(skel, &st, idx, false) };
-            }
-            unsafe { rebuild_skeleton_with_physics(skel, idx, false) };
+            let rebuilt = DRIVER.lock().ok().and_then(|st| unsafe {
+                apply_pose_to_skeleton(skel, &st, idx, false)
+            });
+            unsafe { rebuild_skeleton_with_physics(skel, idx, false, rebuilt) };
             return;
         }
     }
@@ -3575,6 +7617,809 @@ pub extern "system" fn hook_secmo_init_node_flags(ctx: usize, node: usize) {
 mod tests {
     use super::*;
 
+    fn mr1_bind_quat(name: &str) -> Quat {
+        let bind: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tools/intimacy/rigs/gta6_mr1_bind.json"))
+                .expect("MR1 bind JSON");
+        let r = bind[name]["local_rot"].as_array().expect("local_rot");
+        Quat::new(
+            r[0].as_f64().unwrap() as f32,
+            r[1].as_f64().unwrap() as f32,
+            r[2].as_f64().unwrap() as f32,
+            r[3].as_f64().unwrap() as f32,
+        )
+        .normalize()
+    }
+
+    fn mr1_bind_pos(name: &str) -> Vec3 {
+        let bind: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tools/intimacy/rigs/gta6_mr1_bind.json"))
+                .expect("MR1 bind JSON");
+        let p = bind[name]["local_pos"].as_array().expect("local_pos");
+        Vec3::new(
+            p[0].as_f64().unwrap() as f32,
+            p[1].as_f64().unwrap() as f32,
+            p[2].as_f64().unwrap() as f32,
+        )
+    }
+
+    fn fr1_bind_quat(name: &str) -> Quat {
+        let bind: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tools/intimacy/rigs/gta6_fr1_bind.json"))
+                .expect("FR1 bind JSON");
+        let r = bind[name]["local_rot"].as_array().expect("local_rot");
+        Quat::new(
+            r[0].as_f64().unwrap() as f32,
+            r[1].as_f64().unwrap() as f32,
+            r[2].as_f64().unwrap() as f32,
+            r[3].as_f64().unwrap() as f32,
+        )
+        .normalize()
+    }
+
+    fn mr1_clavicle_rig(side: f32) -> (u32, u32, Quat, Quat) {
+        if side > 0.0 {
+            (
+                4217502645,
+                joaat32("SKEL_L_UpperArm"),
+                mr1_bind_quat("SKEL_L_Clavicle"),
+                mr1_bind_quat("SKEL_L_UpperArm"),
+            )
+        } else {
+            (
+                2972730844,
+                joaat32("SKEL_R_UpperArm"),
+                mr1_bind_quat("SKEL_R_Clavicle"),
+                mr1_bind_quat("SKEL_R_UpperArm"),
+            )
+        }
+    }
+
+    /// Rotates a bind clavicle rotation about `Spine6` +X to impose a known posterior
+    /// retraction (`retract_deg > 0`) or protraction (`retract_deg < 0`) relative to bind.
+    fn mr1_retracted_clavicle(side: f32, q_def: Quat, retract_deg: f32) -> Quat {
+        Quat::from_axis_angle(Vec3::new(side, 0.0, 0.0), retract_deg.to_radians())
+            .mul(q_def)
+            .normalize()
+    }
+
+    /// Rotates a bind clavicle rotation about `Spine6` mirrored +Y to impose depression.
+    fn mr1_depressed_clavicle(side: f32, q_def: Quat, depress_deg: f32) -> Quat {
+        Quat::from_axis_angle(Vec3::new(0.0, -side, 0.0), depress_deg.to_radians())
+            .mul(q_def)
+            .normalize()
+    }
+
+    /// Local upper-arm rotation that places the arm along `target_dir` in `Spine6` for the
+    /// given animated clavicle rotation.
+    fn arm_local_for_world_dir(q_clavicle: Quat, target_dir: Vec3) -> Quat {
+        let q_world = quat_from_to_clamped(
+            Vec3::new(1.0, 0.0, 0.0),
+            target_dir.normalize(),
+            std::f32::consts::PI,
+        );
+        q_clavicle.conj().mul(q_world).normalize()
+    }
+
+    fn mr1_arm_sample(
+        side: f32,
+        q_clav: Quat,
+        q_upper: Quat,
+        q_fore: Quat,
+        q_hand: Quat,
+    ) -> ArmChainSample {
+        let s = if side > 0.0 { "L" } else { "R" };
+        ArmChainSample {
+            q_clavicle: q_clav,
+            q_upperarm: q_upper,
+            q_forearm: q_fore,
+            q_hand,
+            t_clavicle: mr1_bind_pos(&format!("SKEL_{s}_Clavicle")),
+            t_upperarm: mr1_bind_pos(&format!("SKEL_{s}_UpperArm")),
+            t_forearm: mr1_bind_pos(&format!("SKEL_{s}_Forearm")),
+            t_hand: mr1_bind_pos(&format!("SKEL_{s}_Hand")),
+        }
+    }
+
+    /// MR1 bind-based arm scenario with a retracted/depressed clavicle and a bent arm.
+    fn mr1_arm_scenario(
+        side: f32,
+        retract: f32,
+        depress: f32,
+    ) -> (u32, Quat, Quat, ArmChainSample) {
+        let s = if side > 0.0 { "L" } else { "R" };
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(side);
+        let q_fore_def = mr1_bind_quat(&format!("SKEL_{s}_Forearm"));
+        let q_hand_def = mr1_bind_quat(&format!("SKEL_{s}_Hand"));
+        let q_clav =
+            mr1_depressed_clavicle(side, mr1_retracted_clavicle(side, q_def_clav, retract), depress);
+        let q_upper = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 25.0_f32.to_radians())
+            .mul(q_def_arm)
+            .normalize();
+        let q_fore = Quat::from_axis_angle(Vec3::new(0.0, side, 0.0), 45.0_f32.to_radians())
+            .mul(q_fore_def)
+            .normalize();
+        let q_hand = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 8.0_f32.to_radians())
+            .mul(q_hand_def)
+            .normalize();
+        (
+            hash,
+            q_def_clav,
+            q_def_arm,
+            mr1_arm_sample(side, q_clav, q_upper, q_fore, q_hand),
+        )
+    }
+
+    fn mirror_z_quat(q: Quat) -> Quat {
+        Quat::new(-q.x, -q.y, q.z, q.w)
+    }
+
+    fn mirror_z_vec(v: Vec3) -> Vec3 {
+        Vec3::new(v.x, v.y, -v.z)
+    }
+
+    fn mirror_arm_sample(s: ArmChainSample) -> ArmChainSample {
+        ArmChainSample {
+            q_clavicle: mirror_z_quat(s.q_clavicle),
+            q_upperarm: mirror_z_quat(s.q_upperarm),
+            q_forearm: mirror_z_quat(s.q_forearm),
+            q_hand: mirror_z_quat(s.q_hand),
+            t_clavicle: mirror_z_vec(s.t_clavicle),
+            t_upperarm: mirror_z_vec(s.t_upperarm),
+            t_forearm: mirror_z_vec(s.t_forearm),
+            t_hand: mirror_z_vec(s.t_hand),
+        }
+    }
+
+    fn solve_and_eval_arm(
+        hash: u32,
+        q_def_clav: Quat,
+        q_def_arm: Quat,
+        sample: ArmChainSample,
+    ) -> (ArmCompensation, ArmChainState, ArmChainState, ArmChainState) {
+        let comp = solve_arm_compensation(hash, sample, q_def_clav, q_def_arm).unwrap();
+        let q_clav_c =
+            protract_clavicle(hash, sample.q_clavicle, sample.q_upperarm, q_def_clav, q_def_arm);
+        let q_clav_d = comp.clavicle_delta.mul(sample.q_clavicle).normalize();
+        let q_upper_d = comp.upperarm_delta.mul(sample.q_upperarm).normalize();
+        let q_hand_d = comp.hand_delta.mul(sample.q_hand).normalize();
+        let a = arm_chain_fk(
+            sample,
+            sample.q_clavicle,
+            sample.q_upperarm,
+            sample.q_forearm,
+            sample.q_hand,
+        )
+        .unwrap();
+        let c = arm_chain_fk(
+            sample,
+            q_clav_c,
+            sample.q_upperarm,
+            sample.q_forearm,
+            sample.q_hand,
+        )
+        .unwrap();
+        let d = arm_chain_fk(sample, q_clav_d, q_upper_d, sample.q_forearm, q_hand_d).unwrap();
+        (comp, a, c, d)
+    }
+
+    fn assert_quat_unit(q: Quat) {
+        let n2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        assert!(finite_quat(q) && (n2 - 1.0).abs() < 1e-4, "q={q:?} n2={n2}");
+    }
+
+    #[test]
+    fn arm_compensation_reduces_wrist_drift_and_preserves_shoulder() {
+        for side in [1.0f32, -1.0] {
+            let (hash, q_def_clav, q_def_arm, sample) = mr1_arm_scenario(side, 16.0, 12.0);
+            let (comp, a, full, d) = solve_and_eval_arm(hash, q_def_clav, q_def_arm, sample);
+            // Compare against the actual (possibly attenuated) clavicle rotation.
+            let c = arm_chain_fk(sample, comp.clavicle_delta.mul(sample.q_clavicle),
+                sample.q_upperarm, sample.q_forearm, sample.q_hand).unwrap();
+            assert!(d.wrist.dist(a.wrist) <= full.wrist.dist(a.wrist) + 1e-5);
+            let drift_c = c.wrist.dist(a.wrist);
+            let drift_d = d.wrist.dist(a.wrist);
+            let residual =
+                (a.wrist.dist(c.shoulder) - c.wrist.dist(c.shoulder)).abs();
+            assert!(drift_c > 0.005, "side {side} drift_c={drift_c}");
+            assert!(
+                drift_d < drift_c * 0.5,
+                "side {side}: drift {drift_c} -> {drift_d}"
+            );
+            assert!(
+                (drift_d - residual).abs() <= 5e-4,
+                "side {side}: drift_d={drift_d} residual={residual}"
+            );
+            assert!(
+                d.shoulder.dist(c.shoulder) < 1e-5,
+                "side {side}: shoulder moved between C and D"
+            );
+            assert!(
+                (d.shoulder.dist(a.shoulder) - c.shoulder.dist(a.shoulder)).abs() < 1e-5,
+                "side {side}: corrected shoulder displacement changed"
+            );
+        }
+    }
+
+    #[test]
+    fn arm_compensation_preserves_bone_lengths_and_elbow_flexion() {
+        for side in [1.0f32, -1.0] {
+            let (hash, q_def_clav, q_def_arm, sample) = mr1_arm_scenario(side, 16.0, 12.0);
+            let (_, a, c, d) = solve_and_eval_arm(hash, q_def_clav, q_def_arm, sample);
+            let len_upper = |s: &ArmChainState| s.elbow.dist(s.shoulder);
+            let len_fore = |s: &ArmChainState| s.wrist.dist(s.elbow);
+            for (name, state) in [("A", &a), ("C", &c), ("D", &d)] {
+                assert!(
+                    (len_upper(state) - len_upper(&a)).abs() < 1e-5,
+                    "side {side} {name}: upper-arm length changed"
+                );
+                assert!(
+                    (len_fore(state) - len_fore(&a)).abs() < 1e-5,
+                    "side {side} {name}: forearm length changed"
+                );
+            }
+            let bend = |s: &ArmChainState| elbow_bend_cos(s).unwrap();
+            assert!((bend(&c) - bend(&a)).abs() < 1e-5);
+            assert!(
+                (bend(&d) - bend(&a)).abs() < 1e-5,
+                "side {side}: elbow flexion changed"
+            );
+        }
+    }
+
+    #[test]
+    fn arm_compensation_preserves_hand_orientation_and_wrist_position() {
+        for side in [1.0f32, -1.0] {
+            let (hash, q_def_clav, q_def_arm, sample) = mr1_arm_scenario(side, 16.0, 12.0);
+            let (comp, a, c, d) = solve_and_eval_arm(hash, q_def_clav, q_def_arm, sample);
+            let hand_err = |q: Quat| quat_angle_rad(q.mul(a.hand_orientation.conj()).normalize());
+            assert!(
+                hand_err(c.hand_orientation) > 0.02,
+                "side {side}: test pose should have a measurable hand orientation error"
+            );
+            assert!(
+                hand_err(d.hand_orientation) < 1e-4,
+                "side {side}: hand orientation not preserved ({})",
+                hand_err(d.hand_orientation)
+            );
+            let q_clav_d = comp.clavicle_delta.mul(sample.q_clavicle).normalize();
+            let q_upper_d = comp.upperarm_delta.mul(sample.q_upperarm).normalize();
+            let no_hand =
+                arm_chain_fk(sample, q_clav_d, q_upper_d, sample.q_forearm, sample.q_hand)
+                    .unwrap();
+            assert!(
+                d.wrist.dist(no_hand.wrist) < 1e-6,
+                "side {side}: hand compensation displaced the wrist"
+            );
+        }
+    }
+
+    #[test]
+    fn arm_compensation_is_symmetric_left_right() {
+        let (hash_l, q_def_clav_l, q_def_arm_l, sample_l) = mr1_arm_scenario(1.0, 16.0, 12.0);
+        let (hash_r, q_def_clav_r, q_def_arm_r, _) = mr1_arm_scenario(-1.0, 16.0, 12.0);
+        let sample_r = mirror_arm_sample(sample_l);
+        let (comp_l, a_l, c_l, d_l) = solve_and_eval_arm(hash_l, q_def_clav_l, q_def_arm_l, sample_l);
+        let (comp_r, a_r, c_r, d_r) = solve_and_eval_arm(hash_r, q_def_clav_r, q_def_arm_r, sample_r);
+        for (l, r) in [
+            (a_l.shoulder, a_r.shoulder),
+            (a_l.elbow, a_r.elbow),
+            (a_l.wrist, a_r.wrist),
+            (c_l.shoulder, c_r.shoulder),
+            (d_l.shoulder, d_r.shoulder),
+            (d_l.wrist, d_r.wrist),
+        ] {
+            assert!(
+                l.dist(mirror_z_vec(r)) < 1e-5,
+                "asymmetric position: {:?} vs mirrored {:?}",
+                l,
+                r
+            );
+        }
+        assert!((c_l.wrist.dist(a_l.wrist) - c_r.wrist.dist(a_r.wrist)).abs() < 1e-5);
+        assert!((d_l.wrist.dist(a_l.wrist) - d_r.wrist.dist(a_r.wrist)).abs() < 1e-5);
+        let angle_diff = |ql: Quat, qr: Quat| {
+            (quat_angle_rad(ql) - quat_angle_rad(qr)).abs()
+        };
+        assert!(angle_diff(comp_l.upperarm_delta, comp_r.upperarm_delta) < 1e-4);
+        assert!(angle_diff(comp_l.hand_delta, comp_r.hand_delta) < 1e-4);
+        assert!(angle_diff(comp_l.clavicle_delta, comp_r.clavicle_delta) < 1e-4);
+    }
+
+    #[test]
+    fn arm_compensation_handles_collinear_and_opposite_directions() {
+        let u = Vec3::new(1.0, 0.0, 0.0);
+        assert_eq!(
+            quat_from_to_clamped(u, u, ARM_COMP_MAX_RAD),
+            Quat::IDENTITY
+        );
+        let opposite = quat_from_to_clamped(u, u.scale(-1.0), ARM_COMP_MAX_RAD);
+        assert_quat_unit(opposite);
+        assert!((quat_angle_rad(opposite) - ARM_COMP_MAX_RAD).abs() < 1e-4);
+        assert_eq!(
+            opposite,
+            quat_from_to_clamped(u, u.scale(-1.0), ARM_COMP_MAX_RAD),
+            "opposite-direction axis must be deterministic"
+        );
+        assert!(finite_vec(opposite.rotate_vec(u)));
+
+        // Collinear/no-drift case: bind pose needs no arm compensation at all.
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let s = "L";
+        let sample = mr1_arm_sample(
+            1.0,
+            q_def_clav,
+            q_def_arm,
+            mr1_bind_quat(&format!("SKEL_{s}_Forearm")),
+            mr1_bind_quat(&format!("SKEL_{s}_Hand")),
+        );
+        let comp = solve_arm_compensation(hash, sample, q_def_clav, q_def_arm).unwrap();
+        assert!(quat_angle_rad(comp.clavicle_delta) < 1e-5);
+        assert!(quat_angle_rad(comp.upperarm_delta) < 1e-5);
+        assert!(quat_angle_rad(comp.hand_delta) < 1e-5);
+    }
+
+    #[test]
+    fn arm_compensation_is_numerically_stable_without_accumulation() {
+        let (hash, q_def_clav, q_def_arm, sample) = mr1_arm_scenario(-1.0, 18.0, 14.0);
+        let first = solve_arm_compensation(hash, sample, q_def_clav, q_def_arm).unwrap();
+        for _ in 0..3 {
+            let again = solve_arm_compensation(hash, sample, q_def_clav, q_def_arm).unwrap();
+            assert_eq!(again.clavicle_delta, first.clavicle_delta);
+            assert_eq!(again.upperarm_delta, first.upperarm_delta);
+            assert_eq!(again.hand_delta, first.hand_delta);
+        }
+        // A different pose in between must not leak any state.
+        let (_, _, bind_def_clav, bind_def_arm) = mr1_clavicle_rig(1.0);
+        let bind_sample = mr1_arm_sample(
+            1.0,
+            bind_def_clav,
+            bind_def_arm,
+            mr1_bind_quat("SKEL_L_Forearm"),
+            mr1_bind_quat("SKEL_L_Hand"),
+        );
+        let _ = solve_arm_compensation(4217502645, bind_sample, bind_def_clav, bind_def_arm);
+        let again = solve_arm_compensation(hash, sample, q_def_clav, q_def_arm).unwrap();
+        assert_eq!(again.clavicle_delta, first.clavicle_delta);
+        assert_eq!(again.upperarm_delta, first.upperarm_delta);
+        assert_eq!(again.hand_delta, first.hand_delta);
+
+        for q in [
+            first.clavicle_delta,
+            first.upperarm_delta,
+            first.hand_delta,
+        ] {
+            assert_quat_unit(q);
+        }
+        // Small input perturbation stays bounded and continuous.
+        let mut perturbed = sample;
+        perturbed.q_upperarm = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 1e-3)
+            .mul(sample.q_upperarm)
+            .normalize();
+        let p = solve_arm_compensation(hash, perturbed, q_def_clav, q_def_arm).unwrap();
+        assert_quat_unit(p.upperarm_delta);
+        let delta_upper = p
+            .upperarm_delta
+            .mul(first.upperarm_delta.conj())
+            .normalize();
+        assert!(quat_angle_rad(delta_upper) < 0.05);
+
+        // Missing/invalid forearm data falls back to state C, not to the original uncorrected pose.
+        let expected_q_clav = protract_clavicle(
+            hash,
+            sample.q_clavicle,
+            sample.q_upperarm,
+            q_def_clav,
+            q_def_arm,
+        );
+        let mut bad_fore = sample;
+        bad_fore.q_forearm = Quat::new(f32::NAN, 0.0, 0.0, 0.0);
+        let fallback = solve_arm_compensation(hash, bad_fore, q_def_clav, q_def_arm).unwrap();
+        assert_eq!(fallback.upperarm_delta, Quat::IDENTITY);
+        assert_eq!(fallback.hand_delta, Quat::IDENTITY);
+        let fallback_q = fallback.clavicle_delta.mul(sample.q_clavicle).normalize();
+        assert!(quat_angle_rad(fallback_q.mul(expected_q_clav.conj()).normalize()) < 1e-4);
+        let mut bad_translation = sample;
+        bad_translation.t_forearm = Vec3::ZERO;
+        let fallback_t =
+            solve_arm_compensation(hash, bad_translation, q_def_clav, q_def_arm).unwrap();
+        assert_eq!(fallback_t.upperarm_delta, Quat::IDENTITY);
+        assert_eq!(fallback_t.hand_delta, Quat::IDENTITY);
+
+        // Invalid clavicle data preserves the original pose for the whole side.
+        let mut bad_clav = sample;
+        bad_clav.q_clavicle = Quat::new(f32::NAN, 0.0, 0.0, 0.0);
+        assert!(solve_arm_compensation(hash, bad_clav, q_def_clav, q_def_arm).is_none());
+    }
+
+    #[test]
+    fn arm_compensation_degrades_clavicle_progressively_on_excessive_residual() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let s = "L";
+        let q_clav =
+            mr1_depressed_clavicle(1.0, mr1_retracted_clavicle(1.0, q_def_clav, 60.0), 80.0);
+        let q_upper = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), (-30.0_f32).to_radians())
+            .mul(Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 180.0_f32.to_radians()))
+            .mul(q_def_arm)
+            .normalize();
+        let q_fore = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 45.0_f32.to_radians())
+            .mul(mr1_bind_quat(&format!("SKEL_{s}_Forearm")))
+            .normalize();
+        let sample = mr1_arm_sample(
+            1.0,
+            q_clav,
+            q_upper,
+            q_fore,
+            mr1_bind_quat(&format!("SKEL_{s}_Hand")),
+        );
+        let (comp, a, c, d) = solve_and_eval_arm(hash, q_def_clav, q_def_arm, sample);
+        let delta_c = protract_clavicle(hash, q_clav, q_upper, q_def_clav, q_def_arm)
+            .mul(q_clav.conj())
+            .normalize();
+        let ratio = quat_angle_rad(comp.clavicle_delta) / quat_angle_rad(delta_c);
+        assert!(
+            (ARM_COMP_MIN_CLAVICLE_SCALE - 0.02..0.95).contains(&ratio),
+            "unexpected degradation ratio {ratio}"
+        );
+        let residual_c = (a.wrist.dist(c.shoulder) - c.wrist.dist(c.shoulder)).abs();
+        let residual_d = (a.wrist.dist(d.shoulder) - d.wrist.dist(d.shoulder)).abs();
+        assert!(residual_c > ARM_COMP_RESIDUAL_SOFT_LIMIT_M, "residual_c={residual_c}");
+        assert!(
+            residual_d < residual_c,
+            "degradation must reduce residual: {residual_c} -> {residual_d}"
+        );
+        assert!(d.shoulder.dist(a.shoulder) < c.shoulder.dist(a.shoulder));
+        assert_quat_unit(comp.clavicle_delta);
+        assert_quat_unit(comp.upperarm_delta);
+        assert_quat_unit(comp.hand_delta);
+    }
+
+    #[test]
+    fn hand_limit_preserves_counter_rotation_across_threshold() {
+        for deg in [29.9_f32, 30.0, 30.1, 45.0] {
+            let q = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), deg.to_radians());
+            let bounded = bounded_hand_delta(q);
+            assert_quat_unit(bounded);
+            assert!((quat_angle_rad(bounded).to_degrees() - deg.min(30.0)).abs() < 0.001);
+            assert!(bounded.y > 0.0);
+        }
+    }
+
+    #[test]
+    fn shoulder_onset_has_continuous_slope() {
+        for x in [2.0, 3.0, 4.0] {
+            let left = clavicle_excess(x) - clavicle_excess(x - 0.01);
+            let right = clavicle_excess(x + 0.01) - clavicle_excess(x);
+            assert!((left - right).abs() < 0.0001);
+        }
+        assert_eq!(clavicle_excess(1.9), 0.0);
+    }
+
+    #[test]
+    fn tight_poses_keep_wrist_close_on_both_sides() {
+        for side in [1.0, -1.0] {
+            for (ret, dep) in [(21.0, 8.0), (35.0, 21.6)] {
+                let (hash, qc, qu, sample) = mr1_arm_scenario(side, ret, dep);
+                let (comp, a, c, d) = solve_and_eval_arm(hash, qc, qu, sample);
+                let drift = d.wrist.dist(a.wrist);
+                assert!(drift < c.wrist.dist(a.wrist));
+                assert!(drift < 0.030);
+                assert!(quat_angle_rad(comp.clavicle_delta) > 0.01);
+                assert!((elbow_bend_cos(&a).unwrap() - elbow_bend_cos(&d).unwrap()).abs() < 1e-4);
+                assert!(quat_angle_rad(d.hand_orientation.mul(a.hand_orientation.conj())) < 0.002);
+            }
+        }
+    }
+
+    #[test]
+    fn fr1_tight_pose_preserves_both_arm_chains() {
+        let bind: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tools/intimacy/rigs/gta6_fr1_bind.json"
+        )).unwrap();
+        for (side, label) in [(1.0, "L"), (-1.0, "R")] {
+            let name = |bone: &str| format!("SKEL_{label}_{bone}");
+            let pos = |bone: &str| {
+                let p = &bind[name(bone)]["local_pos"];
+                let axis = |i: usize| p[i].as_f64().unwrap() as f32;
+                Vec3::new(axis(0), axis(1), axis(2))
+            };
+            let qc = fr1_bind_quat(&name("Clavicle"));
+            let qu = fr1_bind_quat(&name("UpperArm"));
+            let sample = ArmChainSample {
+                q_clavicle: mr1_depressed_clavicle(side, mr1_retracted_clavicle(side, qc, 35.0), 21.6),
+                q_upperarm: qu,
+                q_forearm: fr1_bind_quat(&name("Forearm")),
+                q_hand: fr1_bind_quat(&name("Hand")),
+                t_clavicle: pos("Clavicle"),
+                t_upperarm: pos("UpperArm"),
+                t_forearm: pos("Forearm"),
+                t_hand: pos("Hand"),
+            };
+            let hash = joaat32(&name("Clavicle"));
+            let (_, a, c, d) = solve_and_eval_arm(hash, qc, qu, sample);
+            assert!(d.wrist.dist(a.wrist) < c.wrist.dist(a.wrist));
+            assert!(d.wrist.dist(a.wrist) < 0.030);
+            assert!(arm_bone_lengths_ok(&d, &sample));
+            assert!(quat_angle_rad(d.hand_orientation.mul(a.hand_orientation.conj())) < 0.002);
+        }
+    }
+
+    #[test]
+    fn clavicles_move_forward_and_up_symmetrically() {
+        let x_axis = Vec3::new(1.0, 0.0, 0.0);
+        let mut corrected = [(Quat::IDENTITY, Vec3::ZERO); 2];
+        for (i, side) in [1.0f32, -1.0].into_iter().enumerate() {
+            let (hash, arm_hash, q_def_clav, q_def_arm) = mr1_clavicle_rig(side);
+            // Real MR1 bind rotations must produce zero correction.
+            let bind_angles =
+                clavicle_correction_angles_deg(hash, q_def_clav, q_def_arm, q_def_clav, q_def_arm)
+                    .unwrap();
+            assert!(bind_angles.0.abs() < 1e-4 && bind_angles.1.abs() < 1e-4);
+            assert_eq!(
+                protract_clavicle(hash, q_def_clav, q_def_arm, q_def_clav, q_def_arm),
+                q_def_clav
+            );
+
+            // A retracted/depressed animated clavicle must move forward and up relative to itself.
+            let q_anim = mr1_depressed_clavicle(
+                side,
+                mr1_retracted_clavicle(side, q_def_clav, 15.0),
+                12.0,
+            );
+            let q_corr = protract_clavicle(hash, q_anim, q_def_arm, q_def_clav, q_def_arm);
+            let v_anim = q_anim.rotate_vec(x_axis);
+            let v_corr = q_corr.rotate_vec(x_axis);
+            assert!(v_corr.y > v_anim.y, "side {side} forward: {:?} -> {:?}", v_anim, v_corr);
+            assert!(v_corr.x > v_anim.x, "side {side} up: {:?} -> {:?}", v_anim, v_corr);
+            // Reference rotation still points laterally on its side.
+            assert!(v_corr.z * side > 0.9);
+            assert_eq!(arm_hash, joaat32(if side > 0.0 { "SKEL_L_UpperArm" } else { "SKEL_R_UpperArm" }));
+            corrected[i] = (q_corr, v_corr);
+        }
+        let (ql, vl) = corrected[0];
+        let (qr, vr) = corrected[1];
+        assert!((vl.x - vr.x).abs() < 1e-5);
+        assert!((vl.y - vr.y).abs() < 1e-5);
+        assert!((vl.z + vr.z).abs() < 1e-5);
+        let angle_l = 2.0 * (ql.w.abs().clamp(-1.0, 1.0)).acos();
+        let angle_r = 2.0 * (qr.w.abs().clamp(-1.0, 1.0)).acos();
+        assert!((angle_l - angle_r).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mr1_bind_pose_clavicles_need_no_correction() {
+        for side in [1.0f32, -1.0] {
+            let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(side);
+            let angles =
+                clavicle_correction_angles_deg(hash, q_def_clav, q_def_arm, q_def_clav, q_def_arm)
+                    .unwrap();
+            assert_eq!(angles, (0.0, 0.0));
+            let q = protract_clavicle(hash, q_def_clav, q_def_arm, q_def_clav, q_def_arm);
+            assert_eq!(q, q_def_clav);
+            assert!((q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn clavicle_correction_is_symmetric_left_right() {
+        for retract in [8.0f32, 15.0, 25.0, 45.0] {
+            let mut angles = [(0.0f32, 0.0f32); 2];
+            let mut dirs = [Vec3::ZERO; 2];
+            for (i, side) in [1.0f32, -1.0].into_iter().enumerate() {
+                let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(side);
+                let q_anim = mr1_retracted_clavicle(side, q_def_clav, retract);
+                angles[i] = clavicle_correction_angles_deg(
+                    hash, q_anim, q_def_arm, q_def_clav, q_def_arm,
+                )
+                .unwrap();
+                let q_corr = protract_clavicle(hash, q_anim, q_def_arm, q_def_clav, q_def_arm);
+                dirs[i] = q_corr.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+            }
+            assert!(
+                (angles[0].0 - angles[1].0).abs() < 1e-4 && (angles[0].1 - angles[1].1).abs() < 1e-4,
+                "retract {retract}: {angles:?}"
+            );
+            assert!((dirs[0].x - dirs[1].x).abs() < 1e-5);
+            assert!((dirs[0].y - dirs[1].y).abs() < 1e-5);
+            assert!((dirs[0].z + dirs[1].z).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn clavicle_correction_recovers_strong_retraction_and_depression() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let q_retracted = mr1_retracted_clavicle(1.0, q_def_clav, 20.0);
+        let (prot, elev) =
+            clavicle_correction_angles_deg(hash, q_retracted, q_def_arm, q_def_clav, q_def_arm)
+                .unwrap();
+        assert!((11.0..=13.0).contains(&prot), "protraction={prot}");
+        assert!(elev.abs() < 1e-4, "elevation={elev}");
+
+        let q_depressed = mr1_depressed_clavicle(1.0, q_def_clav, 15.0);
+        let (_, elev_dep) =
+            clavicle_correction_angles_deg(hash, q_depressed, q_def_arm, q_def_clav, q_def_arm)
+                .unwrap();
+        assert!(elev_dep > 1.5 && elev_dep <= CLAVICLE_MAX_ELEVATION_DEG, "elev={elev_dep}");
+        let q_corr = protract_clavicle(hash, q_depressed, q_def_arm, q_def_clav, q_def_arm);
+        let v_anim = q_depressed.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+        let v_corr = q_corr.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+        assert!(v_corr.x > v_anim.x, "corrected elevation should rise");
+    }
+
+    #[test]
+    fn clavicle_correction_tracks_arm_advancement() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let q_clav = mr1_retracted_clavicle(1.0, q_def_clav, 15.0);
+        let rest = clavicle_correction_angles_deg(
+            hash, q_clav, q_def_arm, q_def_clav, q_def_arm,
+        )
+        .unwrap()
+        .0;
+        let q_arm_forward = arm_local_for_world_dir(q_clav, Vec3::new(0.0, 1.0, 0.0));
+        let forward = clavicle_correction_angles_deg(
+            hash,
+            q_clav,
+            q_arm_forward,
+            q_def_clav,
+            q_def_arm,
+        )
+        .unwrap()
+        .0;
+        assert!(forward > rest + 2.0, "forward={forward} rest={rest}");
+        assert!(forward <= CLAVICLE_MAX_PROTRACTION_DEG);
+        assert!((5.0..=9.0).contains(&rest), "rest={rest}");
+    }
+
+    #[test]
+    fn clavicle_correction_handles_vertical_arm_without_singularity() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let q_clav = mr1_retracted_clavicle(1.0, q_def_clav, 15.0);
+        let rest = clavicle_correction_angles_deg(
+            hash, q_clav, q_def_arm, q_def_clav, q_def_arm,
+        )
+        .unwrap();
+        let verticals = [
+            Vec3::new(-1.0, 0.0, 0.0),     // straight down
+            Vec3::new(1.0, 0.0, 0.0),      // straight up
+            Vec3::new(-1.0, 1e-4, 0.0),    // near-vertical, tiny forward
+            Vec3::new(-1.0, -1e-4, 0.0),   // near-vertical, tiny backward
+        ];
+        for dir in verticals {
+            let q_arm = arm_local_for_world_dir(q_clav, dir);
+            let angles = clavicle_correction_angles_deg(
+                hash, q_clav, q_arm, q_def_clav, q_def_arm,
+            )
+            .unwrap();
+            assert!(angles.0.is_finite() && angles.1.is_finite(), "dir={dir:?} angles={angles:?}");
+            assert!(
+                (angles.0 - rest.0).abs() < 1e-3 && (angles.1 - rest.1).abs() < 1e-3,
+                "vertical dir must not add forward term: dir={dir:?} angles={angles:?} rest={rest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clavicle_correction_does_not_invert_protraction() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let q_protracted = mr1_retracted_clavicle(1.0, q_def_clav, -20.0);
+        // Same arm direction as bind, only the clavicle is already protracted: no backward pull.
+        let q_arm_same_dir = q_protracted
+            .conj()
+            .mul(q_def_clav.mul(q_def_arm))
+            .normalize();
+        let angles = clavicle_correction_angles_deg(
+            hash,
+            q_protracted,
+            q_arm_same_dir,
+            q_def_clav,
+            q_def_arm,
+        )
+        .unwrap();
+        assert_eq!(angles, (0.0, 0.0));
+        assert_eq!(
+            protract_clavicle(hash, q_protracted, q_arm_same_dir, q_def_clav, q_def_arm),
+            q_protracted
+        );
+
+        // Even with a forward arm, an already-protracted clavicle must never be rotated backward.
+        let q_arm_forward = arm_local_for_world_dir(q_protracted, Vec3::new(0.0, 1.0, 0.0));
+        let (prot, elev) = clavicle_correction_angles_deg(
+            hash,
+            q_protracted,
+            q_arm_forward,
+            q_def_clav,
+            q_def_arm,
+        )
+        .unwrap();
+        assert!((0.0..=CLAVICLE_MAX_PROTRACTION_DEG).contains(&prot), "prot={prot}");
+        assert!((0.0..=CLAVICLE_MAX_ELEVATION_DEG).contains(&elev), "elev={elev}");
+        let q_corr = protract_clavicle(
+            hash,
+            q_protracted,
+            q_arm_forward,
+            q_def_clav,
+            q_def_arm,
+        );
+        // Mirrored azimuth must move forward (increase), never backward.
+        let side = 1.0f32;
+        let v_anim = q_protracted.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+        let v_corr = q_corr.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+        assert!(
+            wrap_clavicle_deg(
+                clavicle_azimuth_deg(v_corr, side) - clavicle_azimuth_deg(v_anim, side)
+            ) >= -1e-4
+        );
+    }
+
+    #[test]
+    fn clavicle_correction_respects_angular_limits_and_keeps_differences() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        let mut previous = -1.0f32;
+        for retract in [15.0f32, 30.0, 60.0, 120.0] {
+            let q_clav = mr1_depressed_clavicle(
+                1.0,
+                mr1_retracted_clavicle(1.0, q_def_clav, retract),
+                80.0,
+            );
+            let q_arm = arm_local_for_world_dir(q_clav, Vec3::new(0.0, 1.0, 0.0));
+            let (prot, elev) = clavicle_correction_angles_deg(
+                hash, q_clav, q_arm, q_def_clav, q_def_arm,
+            )
+            .unwrap();
+            assert!((0.0..=CLAVICLE_MAX_PROTRACTION_DEG).contains(&prot), "prot={prot}");
+            assert!((0.0..=CLAVICLE_MAX_ELEVATION_DEG).contains(&elev), "elev={elev}");
+            assert!(elev <= CLAVICLE_MAX_ELEVATION_DEG + 1e-6);
+            assert!(prot > previous, "progressive saturation must preserve ordering: {previous} -> {prot}");
+            previous = prot;
+        }
+    }
+
+    #[test]
+    fn clavicle_correction_is_finite_normalized_and_preserves_invalid_or_other_bones() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(1.0);
+        for retract in [-60.0f32, 0.0, 10.0, 45.0, 179.0, 200.0] {
+            let q_clav = mr1_retracted_clavicle(1.0, q_def_clav, retract);
+            let q_corr = protract_clavicle(hash, q_clav, q_def_arm, q_def_clav, q_def_arm);
+            assert!(q_corr.x.is_finite() && q_corr.y.is_finite() && q_corr.z.is_finite() && q_corr.w.is_finite());
+            let n2 = q_corr.x * q_corr.x + q_corr.y * q_corr.y + q_corr.z * q_corr.z + q_corr.w * q_corr.w;
+            assert!((n2 - 1.0).abs() < 1e-5, "norm^2={n2} retract={retract}");
+        }
+        // Invalid quaternion data: preserve original pose untouched.
+        let q_orig = mr1_retracted_clavicle(1.0, q_def_clav, 15.0);
+        let nan = Quat::new(f32::NAN, 0.0, 0.0, 1.0);
+        assert_eq!(protract_clavicle(hash, q_orig, nan, q_def_clav, q_def_arm), q_orig);
+        assert_eq!(protract_clavicle(hash, q_orig, q_def_arm, Quat::new(0.0, 0.0, 0.0, 0.0), q_def_arm), q_orig);
+        assert!(clavicle_correction_delta(hash, q_orig, nan, q_def_clav, q_def_arm).is_none());
+
+        // Other bones are never touched.
+        for other in ["SKEL_Spine6", "SKEL_L_UpperArm", "SKEL_L_Scapula", "RB_L_Shoulder01"] {
+            let h = joaat32(other);
+            let q_corr = protract_clavicle(h, q_orig, q_def_arm, q_def_clav, q_def_arm);
+            assert_eq!(q_corr, q_orig, "other bone {other} modified");
+            assert!(clavicle_correction_delta(h, q_orig, q_def_arm, q_def_clav, q_def_arm).is_none());
+        }
+    }
+
+    #[test]
+    fn clavicle_correction_has_no_frame_accumulation() {
+        let (hash, _, q_def_clav, q_def_arm) = mr1_clavicle_rig(-1.0);
+        let q_orig = mr1_retracted_clavicle(-1.0, q_def_clav, 18.0);
+        let first = protract_clavicle(hash, q_orig, q_def_arm, q_def_clav, q_def_arm);
+        for _ in 0..5 {
+            let again = protract_clavicle(hash, q_orig, q_def_arm, q_def_clav, q_def_arm);
+            assert_eq!(first, again);
+        }
+        // A different pose in between must not leak state into the next call.
+        let _ = protract_clavicle(hash, q_def_clav, q_def_arm, q_def_clav, q_def_arm);
+        assert_eq!(
+            protract_clavicle(hash, q_orig, q_def_arm, q_def_clav, q_def_arm),
+            first
+        );
+        let v0 = q_orig.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+        let v1 = first.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+        assert!(v1.y > v0.y);
+    }
+
     #[test]
     fn breast_spring_bounces_and_settles_cleanly() {
         let mut side = BreastSpringSide::new();
@@ -3828,6 +8673,7 @@ mod tests {
         let skel_ptr = skel.as_ptr() as usize;
 
         let actor = ActorPoseSlot {
+            upper: UpperRig::default(),
             ped: 0,
             skel: skel_ptr,
             clip: ActorClip {
@@ -3845,8 +8691,13 @@ mod tests {
             breast_rig: [None, None],
             butt_rig: ButtRig::empty(),
             limb_helpers: LimbHelperRig {
+                digits: DigitRig::default(),
+                rolls: Vec::new(),
+                contacts: ContactRig::resolve(0),
                 wrists: [None, None],
                 feet: [None, None],
+                scapulae: [None, None],
+                shoulders: [None, None],
                 reset_helpers: Vec::new(),
             },
             oral_rig: OralMouthRig::empty(),
@@ -3866,7 +8717,7 @@ mod tests {
             frame_count: 1,
             looping: true,
             time_secs: 0.0,
-            prev_time_secs: 0.0,
+            prev_cursor: (0, 0, 0.0),
             blend: 1.0,
             blend_duration: 0.35,
             stage_penis_bend_deg: 0.0,
@@ -4131,6 +8982,149 @@ mod tests {
     }
 
     #[test]
+    fn clavicle_axis_convention_is_valid_on_fr1() {
+        let mut protractions = [0.0f32; 2];
+        let mut elevations = [0.0f32; 2];
+        let mut dirs = [Vec3::ZERO; 2];
+        for (i, side) in [1.0f32, -1.0].into_iter().enumerate() {
+            let s = if side > 0.0 { "L" } else { "R" };
+            let hash = if side > 0.0 { 4217502645 } else { 2972730844 };
+            let q_def_clav = fr1_bind_quat(&format!("SKEL_{s}_Clavicle"));
+            let q_def_arm = fr1_bind_quat(&format!("SKEL_{s}_UpperArm"));
+            // FR1 bind must also need zero correction.
+            let bind_angles = clavicle_correction_angles_deg(
+                hash,
+                q_def_clav,
+                q_def_arm,
+                q_def_clav,
+                q_def_arm,
+            )
+            .unwrap();
+            assert!(bind_angles.0.abs() < 1e-4 && bind_angles.1.abs() < 1e-4);
+            // Same Spine6 retraction/depression axes as MR1 must recover forward + up on FR1.
+            let q_anim = Quat::from_axis_angle(Vec3::new(0.0, -side, 0.0), 12.0_f32.to_radians())
+                .mul(Quat::from_axis_angle(
+                    Vec3::new(side, 0.0, 0.0),
+                    15.0_f32.to_radians(),
+                ))
+                .mul(q_def_clav)
+                .normalize();
+            let angles =
+                clavicle_angles_deg(hash, q_anim, q_def_arm, q_def_clav, q_def_arm).unwrap();
+            assert!(angles.retraction_deg > 10.0, "FR1 {s}: ret={}", angles.retraction_deg);
+            assert!(angles.depression_deg > 8.0, "FR1 {s}: dep={}", angles.depression_deg);
+            assert!(angles.protraction_deg > 1.0, "FR1 {s}: prot={}", angles.protraction_deg);
+            assert!(angles.elevation_deg > 0.5, "FR1 {s}: elev={}", angles.elevation_deg);
+            let q_corr =
+                protract_clavicle(hash, q_anim, q_def_arm, q_def_clav, q_def_arm);
+            let v_anim = q_anim.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+            let v_corr = q_corr.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
+            assert!(v_corr.y > v_anim.y, "FR1 {s}: protraction must move forward");
+            assert!(v_corr.x > v_anim.x, "FR1 {s}: elevation must move up");
+            assert_quat_unit(q_corr);
+            protractions[i] = angles.protraction_deg;
+            elevations[i] = angles.elevation_deg;
+            dirs[i] = v_corr;
+        }
+        assert!((protractions[0] - protractions[1]).abs() < 1e-4);
+        assert!((elevations[0] - elevations[1]).abs() < 1e-4);
+        assert!((dirs[0].x - dirs[1].x).abs() < 1e-5);
+        assert!((dirs[0].y - dirs[1].y).abs() < 1e-5);
+        assert!((dirs[0].z + dirs[1].z).abs() < 1e-5);
+    }
+
+    #[test]
+    fn scapula_and_shoulder_helpers_scale_and_reparent_clavicle_delta() {
+        let (hash, q_def_clav, q_def_arm, sample) = mr1_arm_scenario(1.0, 16.0, 12.0);
+        let comp = solve_arm_compensation(hash, sample, q_def_clav, q_def_arm).unwrap();
+        let delta = comp.clavicle_delta;
+        let full_deg = quat_angle_rad(delta).to_degrees();
+        assert!(full_deg > 1.0, "full delta must be non-trivial: {full_deg}");
+
+        let scap_scaled = scaled_quat_delta(delta, SCAPULA_PROTRACTION_FRACTION);
+        assert_quat_unit(scap_scaled);
+        assert!(
+            (quat_angle_rad(scap_scaled).to_degrees() - full_deg * SCAPULA_PROTRACTION_FRACTION)
+                .abs()
+                < 1e-3
+        );
+        let shoulder_scaled = scaled_quat_delta(delta, SHOULDER_HELPER_PROTRACTION_FRACTION);
+        assert_quat_unit(shoulder_scaled);
+        assert!(
+            (quat_angle_rad(shoulder_scaled).to_degrees()
+                - full_deg * SHOULDER_HELPER_PROTRACTION_FRACTION)
+                .abs()
+                < 1e-3
+        );
+
+        let q_parent =
+            Quat::from_axis_angle(Vec3::new(0.3, 0.5, -0.2).normalize(), 0.7).normalize();
+        let d_local = scapula_local_delta(ScapulaMode::DriveSpine6, q_parent, delta);
+        assert_quat_unit(d_local);
+        // Conjugation into the parent frame preserves the rotation angle and yields
+        // `Q_parent * D_local == D_spine6 * Q_parent`.
+        assert!((quat_angle_rad(d_local) - quat_angle_rad(scap_scaled)).abs() < 1e-4);
+        let lhs = q_parent.mul(d_local).normalize();
+        let rhs = scap_scaled.mul(q_parent).normalize();
+        assert!(
+            quat_angle_rad(lhs.mul(rhs.conj()).normalize()) < 1e-4,
+            "scapula parent-frame conversion mismatch"
+        );
+        for mode in [
+            ScapulaMode::InheritClavicle,
+            ScapulaMode::BindOther,
+            ScapulaMode::Missing,
+        ] {
+            assert_eq!(scapula_local_delta(mode, q_parent, delta), Quat::IDENTITY);
+        }
+
+        let sh_local = shoulder_local_delta(ShoulderHelperMode::DriveSpine6, q_parent, delta);
+        assert_quat_unit(sh_local);
+        assert!(
+            (quat_angle_rad(sh_local).to_degrees()
+                - full_deg * SHOULDER_HELPER_PROTRACTION_FRACTION)
+                .abs()
+                < 1e-3
+        );
+        let sh_lhs = q_parent.mul(sh_local).normalize();
+        let sh_rhs = shoulder_scaled.mul(q_parent).normalize();
+        assert!(quat_angle_rad(sh_lhs.mul(sh_rhs.conj()).normalize()) < 1e-4);
+        for mode in [
+            ShoulderHelperMode::BindInherited,
+            ShoulderHelperMode::BindSpineDescendant,
+            ShoulderHelperMode::BindOther,
+        ] {
+            assert_eq!(shoulder_local_delta(mode, q_parent, delta), Quat::IDENTITY);
+        }
+
+        // Parent-branch classification: Clavicle chain wins, Spine6 is only driven when not a
+        // descendant of another driven shoulder helper.
+        assert_eq!(classify_scapula_mode(true, true), ScapulaMode::InheritClavicle);
+        assert_eq!(classify_scapula_mode(false, true), ScapulaMode::DriveSpine6);
+        assert_eq!(classify_scapula_mode(false, false), ScapulaMode::BindOther);
+        assert_eq!(
+            classify_shoulder_mode(true, false, true, false),
+            ShoulderHelperMode::BindInherited
+        );
+        assert_eq!(
+            classify_shoulder_mode(false, true, true, false),
+            ShoulderHelperMode::BindInherited
+        );
+        assert_eq!(
+            classify_shoulder_mode(false, false, true, true),
+            ShoulderHelperMode::BindSpineDescendant
+        );
+        assert_eq!(
+            classify_shoulder_mode(false, false, true, false),
+            ShoulderHelperMode::DriveSpine6
+        );
+        assert_eq!(
+            classify_shoulder_mode(false, false, false, false),
+            ShoulderHelperMode::BindOther
+        );
+    }
+
+    #[test]
     fn object_transform_round_trips_into_rage_local_slot() {
         // Parent objet : rotation, translation et échelle non uniformes (base du pénis).
         let pq = Quat::from_axis_angle(Vec3::new(0.2, -0.5, 0.84).normalize(), 0.7);
@@ -4184,5 +9178,325 @@ mod tests {
         assert!((t[0] - rt.x).abs() < 1e-6 && (t[2] - rt.z).abs() < 1e-6);
         assert_eq!(t[3], 0.37, "t_w (+0x1C) doit être préservé");
         assert_eq!(read(&slot, 0x20), [1.02, 0.98, 1.04, -1.0], "échelle locale et s_w intacts");
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+    #[test]
+    fn complete_actor_frame_zero_stores_eleventh_capsule() {
+        let mut body = Body::default();
+        let spine = [0., 0.08, 0.16, 0.24, 0.32, 0.38, 0.55, 0.43]
+            .map(|z| Some((Quat::IDENTITY, Vec3::new(0., 0., z))));
+        body.add_torso(spine, 1.);
+        assert_eq!(body.iter().count(), 7); // four spine, pelvis, neck, head
+        for (side, x) in [-0.09, 0.09].into_iter().enumerate() {
+            body.add_thigh(side, Vec3::new(x, 0., 0.), Vec3::new(x, 0., -0.4), 1.);
+        }
+        assert_eq!(body.frame, 0);
+        assert_eq!(body.iter().count(), 11);
+        assert_eq!(body.iter().nth(10).unwrap().r, 0.096);
+        assert_eq!(body.thighs.iter().flatten().count(), 2);
+        assert!(body.iter().any(|c| c.r == 0.066));
+    }
+
+    #[test]
+    fn full_body_rejects_excess_capsules_and_bounds_reads() {
+        let mut b = Body::default();
+        for i in 0..MAX_BODY_CAPSULES + 3 {
+            b.add(Vec3::ZERO, Vec3::ONE, i as f32);
+        }
+        assert_eq!(b.len, 16);
+        assert_eq!(b.iter().last().unwrap().r, 15.);
+        b.add_thigh(usize::MAX, Vec3::ZERO, Vec3::ONE, 1.);
+        b.add_thigh(0, Vec3::ZERO, Vec3::ONE, 1.);
+        assert_eq!(b.thighs[0].unwrap().r, 0.085);
+        assert_eq!(b.iter().count(), 16);
+        b.len = usize::MAX;
+        b.add(Vec3::ZERO, Vec3::ONE, 99.);
+        assert_eq!(b.iter().count(), 16);
+        assert_eq!(b.iter().last().unwrap().r, 15.);
+    }
+
+    #[test]
+    fn invalid_digit_indices_and_empty_channels_are_safe() {
+        let q = Quat::IDENTITY;
+        assert_eq!(finger_pose(q, 1, usize::MAX, 0, FingerContact::default(), 1.).w, q.w);
+        let hash = joaat32("SKEL_L_Finger11");
+        let rb = ResolvedBone {
+            reference: None, bone_hash: hash, track_idx: 0, bone_idx: 1,
+            q_def: q, t_def: Vec3::ZERO, s_def: Vec3::ONE,
+        };
+        let mut clip = ActorClip {
+            root_offset: Vec3::ZERO, root_yaw: 0., rig_kind: 0, tracks: Vec::new(),
+        };
+        let cursor = (usize::MAX, usize::MAX, 0.5);
+        assert!(rb.sample_checked(&clip, cursor, None).0.is_none());
+        clip.tracks.push(crate::pack::BoneTrack {
+            bone_hash: hash, rot: Some(vec![]), trans: Some(vec![]),
+        });
+        assert!(rb.sample_checked(&clip, cursor, None).0.is_none());
+        clip.tracks[0].rot = Some(vec![q]);
+        assert_eq!(rb.sample_checked(&clip, cursor, None).0.unwrap().w, q.w);
+    }
+
+    fn arm() -> ArmChainState {
+        ArmChainState {
+            shoulder: Vec3::ZERO,
+            elbow: Vec3::new(0.24, 0.18, 0.),
+            wrist: Vec3::new(0.46, 0., 0.),
+            hand_orientation: Quat::IDENTITY,
+        }
+    }
+    #[test]
+    fn wrist_and_palm_clear_self_or_partner() {
+        let a = arm();
+        let palm = Vec3::new(0.062, 0., 0.);
+        for i in 0..2 {
+            let mut bodies = [Body::default(); 2];
+            bodies[i].add(
+                Vec3::new(0.50, -0.09, -0.2),
+                Vec3::new(0.50, -0.09, 0.2),
+                0.105,
+            );
+            let goal = contact_goal(a, palm, &bodies, HandHistory::default(), 0.016, -1.).unwrap();
+            let c = bodies[i].capsules[0];
+            for (p, r) in [(goal.wrist, 0.026), (goal.wrist.add(palm), 0.035)] {
+                assert!(p.dist(Vec3::new(0.50, -0.09, p.z)) >= c.r + r - 1e-5);
+            }
+            assert!(goal.elbow.y > 0.);
+            let du = quat_from_to_clamped(a.elbow, goal.elbow, std::f32::consts::PI);
+            let df = quat_from_to_clamped(
+                a.wrist.sub(a.elbow),
+                goal.wrist.sub(goal.elbow),
+                std::f32::consts::PI,
+            );
+            let actual = du
+                .rotate_vec(a.elbow)
+                .add(df.rotate_vec(a.wrist.sub(a.elbow)));
+            assert!(actual.dist(goal.wrist) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn release_is_continuous_and_reach_preserves_lengths() {
+        let a = arm();
+        let mut h = HandHistory {
+            offset: Vec3::new(0., 0.035, 0.),
+            ..Default::default()
+        };
+        for _ in 0..15 {
+            let g = contact_goal(a, Vec3::ZERO, &[Body::default(); 2], h, 0.016, -1.).unwrap();
+            let next = g.wrist.sub(a.wrist);
+            assert!(next.dist(h.offset) < 0.010 && next.len_sq() < h.offset.len_sq());
+            assert!(g.pole.y > 0.);
+            h.offset = next;
+            h.pole = g.pole;
+        }
+        for d in [0.001, 0.35, 2.] {
+            let g = reach(a.shoulder, a.elbow, a.wrist, Vec3::new(d, 0., 0.), h.pole).unwrap();
+            assert!((g.elbow.dist(a.shoulder) - 0.30).abs() < 1e-5);
+            assert!((g.elbow.dist(g.wrist) - a.elbow.dist(a.wrist)).abs() < 1e-5);
+            assert!(g.elbow.y > 0.);
+        }
+    }
+
+    #[test]
+    fn mirrored_roll_preserves_bind_and_accounts_for_parent() {
+        let axis = Vec3::new(1., 0., 0.);
+        for sign in [-1., 1.] {
+            let bind = Quat::from_axis_angle(Vec3::new(0., 1., 0.), sign * 0.7);
+            let driver = BreastBoneDef {
+                bone_idx: 1,
+                q_def: bind,
+                t_def: Vec3::ZERO,
+                s_def: Vec3::ONE,
+            };
+            let twist = |v: f32| Quat::from_axis_angle(axis, v * sign);
+            let mut link = RollLink {
+                bone: driver,
+                driver,
+                axis,
+                parent_bind: bind,
+                parent_weight: 1.,
+                weight: 0.25,
+                bend: false,
+                parent_bend: false,
+            };
+            let check = |q: Quat, r: Quat| {
+                assert!(
+                    q.rotate_vec(Vec3::new(0., 1., 0.))
+                        .dist(r.rotate_vec(Vec3::new(0., 1., 0.)))
+                        < 1e-5
+                )
+            };
+            check(link.local(bind).unwrap(), bind);
+            check(
+                link.local(bind.mul(twist(1.))).unwrap(),
+                twist(-0.75).mul(bind),
+            );
+            link.parent_weight = -1.;
+            link.parent_bind = Quat::IDENTITY;
+            check(
+                link.local(bind.mul(twist(1.))).unwrap(),
+                bind.mul(twist(0.25)),
+            );
+        }
+    }
+
+    #[test]
+    fn capsule_axis_and_straight_arm_have_stable_fallbacks() {
+        let c = Capsule {
+            a: Vec3::ZERO,
+            b: Vec3::new(0., 0., 1.),
+            r: 0.1,
+        };
+        let p = Vec3::new(0., 0., 0.5);
+        let push = c.push(p, 0.026, c.b);
+        assert!(finite_vec(push) && push.len_sq() > 0.126 * 0.126);
+        let pole = Vec3::new(0., 1., 0.);
+        let g = reach(
+            Vec3::ZERO,
+            Vec3::new(0.3, 0., 0.),
+            Vec3::new(0.55, 0., 0.),
+            Vec3::new(0.53, 0., 0.),
+            pole,
+        )
+        .unwrap();
+        assert!(g.pole.dot(pole) > 0.999);
+        assert!(
+            contact_goal(
+                arm(),
+                Vec3::ZERO,
+                &[Body::default(); 2],
+                HandHistory::default(),
+                0.016,
+                -1.
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn floor_wins_over_filter_and_displacement_budget() {
+        for palm in [Vec3::ZERO, Vec3::new(0.02, 0., -0.055)] {
+            let a = ArmChainState {
+                shoulder: Vec3::new(0., 0., 2.40),
+                elbow: Vec3::new(0., 0., 2.10),
+                wrist: Vec3::new(0., 0., 1.84),
+                hand_orientation: Quat::IDENTITY,
+            };
+            let g = contact_goal(a, palm, &[Body::default(); 2], HandHistory::default(), 0.016, 2.).unwrap();
+            assert!(g.wrist.z >= 2.030 && g.wrist.add(palm).z >= 2.035);
+            assert!((g.elbow.dist(a.shoulder) - 0.30).abs() < 1e-5);
+            assert!((g.elbow.dist(g.wrist) - 0.26).abs() < 1e-5);
+            assert!(g.elbow.y.abs() > 0.01);
+        }
+    }
+
+    #[test]
+    fn floor_survives_reach_and_downward_history() {
+        let a = ArmChainState {
+            shoulder: Vec3::new(0., 0., 0.02),
+            elbow: Vec3::new(0.30, 0., 0.02),
+            wrist: Vec3::new(0.56, 0., 0.02),
+            hand_orientation: Quat::IDENTITY,
+        };
+        let history = HandHistory {
+            offset: Vec3::new(0.09, 0., -0.1),
+            ..Default::default()
+        };
+        let g = contact_goal(a, Vec3::new(0., 0., -0.062), &[Body::default(); 2],
+            history, 0.016, 0.).unwrap();
+        assert!(g.wrist.z >= 0.097);
+        assert!(g.wrist.dist(a.shoulder) < 0.56);
+    }
+
+    #[test]
+    fn neck_capsule_clears_partner_jaw() {
+        let mut partner = Body::default();
+        partner.neck(Vec3::new(0.46, -0.04, -0.08), Vec3::new(0.46, -0.04, 0.08), 1.);
+        let g = contact_goal(arm(), Vec3::ZERO, &[Body::default(), partner],
+            HandHistory::default(), 0.016, -1.).unwrap();
+        assert!(g.wrist.y >= 0.066 + 0.035 - 0.04 - 1e-5);
+    }
+
+    #[test]
+    fn ankle_and_wrist_limits_are_bind_relative() {
+        for (name, ankle, swing, twist) in [
+            ("SKEL_L_Foot", true, 52., 24.), ("SKEL_R_Foot", true, 52., 24.),
+            ("SKEL_L_Hand", false, 80., 68.), ("SKEL_R_Hand", false, 80., 68.),
+        ] {
+            let bind = reference_bind(1).unwrap()[&joaat32(name)].q();
+            for (axis, cap) in [(Vec3::new(1., 0., 0.), twist), (Vec3::new(0., 0., 1.), swing)] {
+                for angle in [-2.7_f32, -0.20, 0.20, 2.7] {
+                    let local = bind.mul(Quat::from_axis_angle(axis, angle));
+                    let q = bound_distal(bind, local, ankle, true);
+                    let actual = quat_angle_rad(bind.conj().mul(q)).to_degrees();
+                    assert!(actual <= cap + 0.01);
+                    assert!((actual - angle.abs().to_degrees().min(cap)).abs() < 0.02);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_extension_only_changes_the_last_degrees() {
+        for (a, b) in [(0.30, 0.26), (0.42, 0.41)] {
+            let e = Vec3::new(a, 0., 0.);
+            let w = Vec3::new(a + b, 0., 0.);
+            let g = reach(Vec3::ZERO, e, w, w, Vec3::new(0., 1., 0.)).unwrap();
+            let cos = g.elbow.normalize().dot(g.wrist.sub(g.elbow).normalize());
+            assert!((cos.acos().to_degrees() - 6.).abs() < 0.01);
+            assert!(g.wrist.dist(w) < 0.0015);
+        }
+        let a = arm();
+        let g = reach(a.shoulder, a.elbow, a.wrist, a.wrist, Vec3::ZERO).unwrap();
+        assert!(g.elbow.dist(a.elbow) < 1e-5 && g.wrist.dist(a.wrist) < 1e-5);
+    }
+
+    #[test]
+    fn animated_offsets_cannot_stretch_target_chains() {
+        let offset = Vec3::new(0.1, -0.2, 0.3);
+        for b in reference_bind(0).unwrap().values() {
+            let dst = &reference_bind(1).unwrap()[&b.hash];
+            let mut rb = ResolvedBone {
+                reference: None, bone_hash: b.hash, track_idx: 0, bone_idx: 1,
+                q_def: dst.q(), t_def: dst.t(), s_def: Vec3::ONE,
+            };
+            for known in [false, true] {
+                if known && b.hash != joaat32("SKEL_ROOT") {
+                    rb.reference = Some((dst.q().mul(b.q().conj()), b.t()));
+                }
+                let t = rb.rebase((None, Some(b.t().add(offset)))).1.unwrap();
+                if [joaat32("SKEL_ROOT"), joaat32("SKEL_Pelvis")].contains(&b.hash) {
+                    assert!(t.dist(dst.t()) > 0.3);
+                } else {
+                    assert_eq!(t.dist(dst.t()), 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn different_rig_rest_maps_to_runtime_bind() {
+        for kind in [0, 1] {
+            let map = reference_bind(kind).unwrap();
+            assert_eq!(map.len(), 78);
+            let b = &map[&joaat32("SKEL_L_Thigh")];
+            let dst = &reference_bind(1 - kind).unwrap()[&b.hash];
+            let rb = ResolvedBone {
+                reference: Some((dst.q().mul(b.q().conj()), b.t())),
+                bone_hash: b.hash,
+                track_idx: 0,
+                bone_idx: 1,
+                q_def: dst.q(),
+                t_def: dst.t(),
+                s_def: Vec3::ONE,
+            };
+            let (q, t) = rb.rebase((Some(b.q()), Some(b.t())));
+            assert!(quat_angle_rad(q.unwrap().mul(dst.q().conj())) < 0.001);
+            assert!(t.unwrap().dist(dst.t()) < 1e-6);
+        }
     }
 }

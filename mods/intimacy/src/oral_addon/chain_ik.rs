@@ -3,11 +3,12 @@
 //! - Dossier d'instance, par priorité : `VISF_PROBE_INSTANCE_DIR` runtime, dossier réel de
 //!   `bbc_mods.dll` s'il contient un `config.toml`, puis `option_env!` / `CARGO_MANIFEST_DIR`.
 //! - Activation : `schema == 1 && enabled && !probe_only`. Sinon le solveur ne fait aucun pas.
-//! - `config.toml` est relu en tâche de fond dès que son `mtime` bouge (~250 ms). Une relecture
+//! - `config.toml` est relu en tâche de fond dès que son `mtime` bouge (~500 ms). Une relecture
 //!   invalide est ignorée en silence : la dernière configuration valide reste en vigueur.
 //! - Le solveur et ses caches vivent derrière un `Mutex` ; `skeleton.rs` appelle [`step`] une
 //!   seule fois par tick de pose, `face.rs` ne lit que des `AtomicU32` (bits `f32`), sans verrou.
 
+use super::oral_expression;
 use chain_ik_solver::{Input, Quat, ScalarOutputs, Solver, Transform48, Vec3};
 use serde::Deserialize;
 use std::{
@@ -22,7 +23,7 @@ use std::{
 };
 
 /// Cadence de surveillance du `mtime` de `config.toml`.
-const POLL: Duration = Duration::from_millis(250);
+const POLL: Duration = Duration::from_millis(500);
 /// Une ligne de diagnostic toutes les 30 frames résolues.
 const LOG_EVERY: u64 = 30;
 /// Au-delà, le journal local est tronqué plutôt que de grossir indéfiniment.
@@ -68,6 +69,7 @@ pub(crate) fn quat(q: crate::math::Quat) -> Quat {
 /// Entrée d'un tick de pose, déjà exprimée dans le repère monde translaté à la base du pénis.
 pub(crate) struct Frame {
     pub actor: usize,
+    pub partner_local: Option<crate::math::Vec3>,
     pub base: Vec3,
     pub rotation: Quat,
     pub entrance: Vec3,
@@ -163,6 +165,8 @@ fn default_base_aim_weight() -> f32 {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChainIk {
+    #[serde(default)]
+    expression: oral_expression::Config,
     #[serde(default = "default_up")]
     mouth_offset_up_m: f32,
     #[serde(default)]
@@ -187,6 +191,7 @@ impl Config {
 
 /// Configuration validée, prête à être publiée.
 struct Loaded {
+    expression: oral_expression::Config,
     mouth: [f32; 3],
     armed: bool,
     debug_log: bool,
@@ -208,7 +213,11 @@ fn read(path: &Path) -> Option<Loaded> {
         || mouth[1].abs() > 0.04 || mouth[2].abs() > 45.0 {
         return None;
     }
+    if !cfg.chain_ik.expression.valid() {
+        return None;
+    }
     Some(Loaded {
+        expression: cfg.chain_ik.expression,
         mouth,
         armed: cfg.armed(),
         debug_log: cfg.debug_log,
@@ -221,6 +230,7 @@ fn read(path: &Path) -> Option<Loaded> {
 
 /// Six derniers `Transform48` résolus, plus la dérivée première du mouvement.
 struct ChainState {
+    expression: oral_expression::Controller,
     mouth: [f32; 3],
     solver: Solver,
     face: FaceRanges,
@@ -254,6 +264,7 @@ impl ChainState {
         let _ = solver.configure(&loaded.solver_toml);
         let log = dir.join("chain_ik.log");
         let state = Self {
+            expression: oral_expression::Controller::new(loaded.expression),
             solver,
             mouth: loaded.mouth,
             face: loaded.face,
@@ -278,6 +289,7 @@ impl ChainState {
         if self.solver.configure(&loaded.solver_toml).is_err() {
             return;
         }
+        self.expression.configure(loaded.expression);
         self.mouth = loaded.mouth;
         self.face = loaded.face;
         self.channel_radius_m = loaded.channel_radius_m;
@@ -339,6 +351,9 @@ impl ChainState {
         };
         self.solver.step(dt, input);
         self.solved = self.solver.transforms().copied();
+        let metrics = self.solved.as_ref().map(|_| *self.solver.metrics()).unwrap_or_default();
+        let expression = self.expression.step(metrics, frame.partner_local, dt);
+        oral_expression::publish(expression);
         self.bones = frame.bones;
         ACTOR.store(frame.actor as u32, Release);
         self.publish_outputs();
@@ -389,6 +404,8 @@ impl ChainState {
             ..Input::default()
         };
         self.solver.step(0., input);
+        self.expression.reset();
+        oral_expression::publish(oral_expression::Pose::default());
         self.solved = None;
         self.motion = None;
         self.publish_outputs();
@@ -396,7 +413,7 @@ impl ChainState {
 
     fn log_frame(&mut self, frame: &Frame) {
         self.frames = self.frames.wrapping_add(1);
-        if !self.debug_log || self.frames % LOG_EVERY != 0 {
+        if !self.debug_log || !self.frames.is_multiple_of(LOG_EVERY) {
             return;
         }
         let metrics = *self.solver.metrics();
@@ -524,17 +541,24 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Relecture en tâche de fond : toute erreur est silencieuse et laisse l'état en place.
-fn watch(path: PathBuf) {
-    let mut seen = mtime(&path);
+/// Une seule lecture pour toute la chaîne, y compris `[chain_ik.expression]`.
+/// Les fichiers invalides sont ignorés jusqu'à la prochaine sauvegarde.
+/// Une écriture concurrente pendant la lecture sera reprise au prochain tour.
+fn read_changed(path: &Path, seen: &mut Option<SystemTime>) -> Option<Loaded> {
+    let stamp = mtime(path);
+    if stamp == *seen {
+        return None;
+    }
+    *seen = stamp;
+    stamp?;
+    let loaded = read(path)?;
+    (mtime(path) == stamp).then_some(loaded)
+}
+
+fn watch(path: PathBuf, mut seen: Option<SystemTime>) {
     loop {
         std::thread::sleep(POLL);
-        let now = mtime(&path);
-        if now == seen {
-            continue;
-        }
-        seen = now;
-        let Some(loaded) = read(&path) else { continue };
+        let Some(loaded) = read_changed(&path, &mut seen) else { continue };
         let Ok(mut guard) = STATE.lock() else { continue };
         if let Some(state) = guard.as_mut() {
             state.apply(loaded);
@@ -555,6 +579,7 @@ pub(crate) fn init() {
 /// sans toucher l'état : le hot-reload garde la dernière configuration valide connue.
 fn boot(dir: &Path, watch_config: bool) -> bool {
     let path = dir.join("config.toml");
+    let seen = mtime(&path);
     let Some(loaded) = read(&path) else { return false };
     let armed = loaded.armed;
     let Ok(mut guard) = STATE.lock() else { return false };
@@ -566,7 +591,7 @@ fn boot(dir: &Path, watch_config: bool) -> bool {
     if watch_config {
         let _ = std::thread::Builder::new()
             .name("visf-chain-ik-config".into())
-            .spawn(move || watch(path));
+            .spawn(move || watch(path, seen));
     }
     armed
 }
@@ -759,6 +784,46 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn expression_reload_tracks_saved_edits_and_recovers_from_invalid_toml() {
+        let dir = scratch("expression-reload");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut profile: toml::Value = toml::from_str(include_str!("../../../../config.toml")).unwrap();
+        profile["chain_ik"].as_table_mut().unwrap().remove("expression");
+        let profile = toml::to_string(&profile).unwrap();
+        let save = |seconds: u64, text: &str| {
+            fs::write(&path, format!("{profile}\n[chain_ik.expression]\n{text}\n")).unwrap();
+            let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+            fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        };
+        let mut seen = None;
+        save(0, "jaw_gain = 0.30\nsquint = 0.40\nactive_hz = 0.65");
+        let first = read_changed(&path, &mut seen).unwrap().expression;
+        let mut layer = oral_expression::Controller::new(first);
+        assert!(read_changed(&path, &mut seen).is_none());
+        let metrics = chain_ik_solver::Metrics {
+            engagement: 1., depth_m: 0.12, ..Default::default()
+        };
+        let step = |layer: &mut oral_expression::Controller| {
+            layer.step(metrics, None, 1. / 60.).fallback(0.)
+        };
+        for _ in 0..60 {
+            step(&mut layer);
+        }
+        for (i, broken) in [(1, "jaw_gain = ["), (2, "squint = 2.0"), (3, "active_hz = nan")] {
+            save(i, broken);
+            assert!(read_changed(&path, &mut seen).is_none());
+            assert!((step(&mut layer) - 0.30).abs() < 0.001);
+        }
+        save(4, "jaw_gain = 0.12\nsquint = 0.20\nactive_hz = 0.45");
+        let edit = read_changed(&path, &mut seen).unwrap();
+        layer.configure(edit.expression);
+        // Le ressort déjà stabilisé n'est pas réinitialisé par la relecture.
+        assert!((step(&mut layer) - 0.12).abs() < 0.001);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

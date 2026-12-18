@@ -13,6 +13,7 @@ use std::{
 };
 #[allow(dead_code)] // API lue par `skeleton.rs` / `face.rs`, pas encore câblée partout.
 pub(crate) mod chain_ik;
+pub(crate) mod oral_expression;
 mod sample;
 use sample::*;
 #[cfg(test)]
